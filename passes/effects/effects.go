@@ -69,6 +69,9 @@ type Inferred struct {
 	// 0, that NoPanic assumes aren't nil, in order. A direct call keeps NoPanic only
 	// where the caller proves them; any other use doesn't keep it.
 	NonNil []int
+	// Ensures lists the postconditions that every return meets, given the
+	// function's declared Requires, from the templates in candidates.
+	Ensures []contract.Pred
 	// Results describes the func results that every return gives as a
 	// closure of the function, sorted by index.
 	Results []ResultEffects
@@ -89,6 +92,13 @@ func (i *Inferred) String() string {
 	s := fmt.Sprintf("inferred(%v", i.Effects) + funcsString(i.Funcs, " ")
 	for _, k := range i.NonNil {
 		s += fmt.Sprintf(" nonnil%d", k)
+	}
+	if len(i.Ensures) > 0 {
+		var srcs []string
+		for _, p := range i.Ensures {
+			srcs = append(srcs, p.Src)
+		}
+		s += " ensures(" + strings.Join(srcs, "; ") + ")"
 	}
 	for _, r := range i.Results {
 		s += fmt.Sprintf(" res%d=%v", r.Index, r.Effects)
@@ -224,6 +234,23 @@ func (r *Inferences) Requires(callee *ssa.Function) []contract.Pred {
 		out = append(out, nonNil(fn, i))
 	}
 	return out
+}
+
+// Ensures returns the postconditions inferred for a static call to callee.
+func (r *Inferences) Ensures(callee *ssa.Function) []contract.Pred {
+	fn, ok := declared(callee)
+	if !ok {
+		return nil
+	}
+	if inf := r.inferredOf(fn); inf != nil {
+		return inf.Ensures
+	}
+	return nil
+}
+
+// NoWrite reports whether fn keeps NoWrite, by its contract or its body.
+func (r *Inferences) NoWrite(fn *types.Func) bool {
+	return r.Effects(fn)&contract.NoWrite != 0
 }
 
 // declared returns the function that callee's body comes from, when its
@@ -524,7 +551,79 @@ func runInfer(pass *analysis.Pass) (any, error) {
 	// have to prove. Either outcome weakens what callers can rely on, so
 	// they are proved again, until nothing changes: a function's assumptions
 	// only grow, until it loses NoPanic.
-	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 }, infs.Requires)
+	p := prove.New(pass, cres, infs)
+
+	// Ensures, by Houdini's algorithm: each function starts with every
+	// candidate postcondition and loses those that some return doesn't meet,
+	// taking callees' remaining candidates, its own included, as facts. A
+	// function that loses one has its callers checked again, until nothing
+	// changes. What is left holds together: each return meets them all when
+	// every call returns what its callee's set says. They only need NoWrite,
+	// so they are settled before NoPanic, which uses them.
+	// cands holds each function's remaining candidates; its Ensures, which
+	// callers see, leaves out those that others imply.
+	cands := map[*ssa.Function][]contract.Pred{}
+	var houdini []*ssa.Function
+	toCheck := map[*ssa.Function]bool{}
+	check := func(fns ...*ssa.Function) {
+		for _, fn := range fns {
+			if !toCheck[fn] && len(cands[fn]) > 0 {
+				toCheck[fn] = true
+				houdini = append(houdini, fn)
+			}
+		}
+	}
+	for _, fn := range fns {
+		if c := candidates(fn); len(c) > 0 {
+			cands[fn] = c
+			infs.inferred[fn.Object().(*types.Func)].Ensures = implied(c)
+		}
+	}
+	// Callees first, so that most functions are checked once.
+	check(calleesFirst(fns, callers)...)
+	for len(houdini) > 0 {
+		fn := houdini[0]
+		houdini = houdini[1:]
+		toCheck[fn] = false
+		obj := fn.Object().(*types.Func)
+		var requires []contract.Pred
+		if c := cres.Contracts[obj]; c != nil {
+			requires = c.Requires
+		}
+		// The prover only needs the candidates that the returned values
+		// don't settle.
+		cs := cands[fn]
+		decided := decide(fn, cs)
+		var open []contract.Pred
+		for i, d := range decided {
+			if d == 0 {
+				open = append(open, cs[i])
+			}
+		}
+		var holds []bool
+		if len(open) > 0 {
+			holds = p.Holds(fn, requires, open)
+		}
+		var kept []contract.Pred
+		k := 0
+		for i, d := range decided {
+			switch d {
+			case 1:
+				kept = append(kept, cs[i])
+			case 0:
+				if holds[k] {
+					kept = append(kept, cs[i])
+				}
+				k++
+			}
+		}
+		if len(kept) < len(cs) {
+			cands[fn] = kept
+			infs.inferred[obj].Ensures = implied(kept)
+			check(callers[obj]...)
+		}
+	}
+
 	implicit := func(fn *ssa.Function, own *contract.Contract) bool {
 		for i, b := range bodies(cres, fn) {
 			if i > 0 {
@@ -626,7 +725,10 @@ func runInfer(pass *analysis.Pass) (any, error) {
 			}
 		}
 		inf.Results = kept
-		if inf.Effects != 0 || inf.Funcs != nil || inf.Results != nil {
+		if len(inf.Ensures) == 0 {
+			inf.Ensures = nil
+		}
+		if inf.Effects != 0 || inf.Funcs != nil || inf.Results != nil || inf.Ensures != nil {
 			pass.ExportObjectFact(obj, inf)
 		}
 	}
@@ -1154,6 +1256,34 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 		}
 	}
 	return 0, ""
+}
+
+// calleesFirst orders fns so that each comes after the functions it calls,
+// apart from calls within a cycle, by a depth-first walk in fns' order.
+func calleesFirst(fns []*ssa.Function, callers map[*types.Func][]*ssa.Function) []*ssa.Function {
+	callees := map[*ssa.Function][]*ssa.Function{}
+	for _, fn := range fns {
+		for _, c := range callers[fn.Object().(*types.Func)] {
+			callees[c] = append(callees[c], fn)
+		}
+	}
+	var out []*ssa.Function
+	seen := map[*ssa.Function]bool{}
+	var walk func(fn *ssa.Function)
+	walk = func(fn *ssa.Function) {
+		if seen[fn] {
+			return
+		}
+		seen[fn] = true
+		for _, c := range callees[fn] {
+			walk(c)
+		}
+		out = append(out, fn)
+	}
+	for _, fn := range fns {
+		walk(fn)
+	}
+	return out
 }
 
 // pointerParams returns the indexes of fn's pointer parameters, counting the

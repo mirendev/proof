@@ -34,19 +34,28 @@ type Prover struct {
 	pass    *analysis.Pass
 	cres    *contract.Result
 	assumes map[token.Pos]*contract.Assumption
-	noWrite func(*types.Func) bool
-	needs   func(*ssa.Function) []contract.Pred
+	inf     Inferred
 }
 
-// New returns a prover for pass. noWrite reports whether a static callee keeps
-// NoWrite, by its contract or its body. needs returns the preconditions that
-// a static call has to establish for the NoPanic inferred for its callee.
-func New(pass *analysis.Pass, cres *contract.Result, noWrite func(*types.Func) bool, needs func(*ssa.Function) []contract.Pred) *Prover {
+// Inferred is what inference says about callees, which this package can't
+// import.
+type Inferred interface {
+	// NoWrite reports whether fn keeps NoWrite, by its contract or its body.
+	NoWrite(fn *types.Func) bool
+	// Requires returns the preconditions that a static call has to
+	// establish for the NoPanic inferred for its callee.
+	Requires(callee *ssa.Function) []contract.Pred
+	// Ensures returns the postconditions inferred for a static callee.
+	Ensures(callee *ssa.Function) []contract.Pred
+}
+
+// New returns a prover for pass.
+func New(pass *analysis.Pass, cres *contract.Result, inf Inferred) *Prover {
 	assumes := map[token.Pos]*contract.Assumption{}
 	for call, a := range cres.Assumes {
 		assumes[call.Lparen] = a
 	}
-	return &Prover{pass: pass, cres: cres, assumes: assumes, noWrite: noWrite, needs: needs}
+	return &Prover{pass: pass, cres: cres, assumes: assumes, inf: inf}
 }
 
 // A Diag is an obligation that the prover couldn't prove.
@@ -75,6 +84,22 @@ func (p *Prover) NoPanic(fn *ssa.Function, own *contract.Contract) bool {
 	return len(p.Check(fn, own, true, false)) == 0
 }
 
+// Holds reports, for each of ensures, whether it holds at every return of
+// fn, given requires. Callees' postconditions, fn's own included for
+// recursive calls, are taken as facts.
+func (p *Prover) Holds(fn *ssa.Function, requires, ensures []contract.Pred) []bool {
+	out := make([]bool, len(ensures))
+	if fn.Recover != nil || hasDefer(fn) {
+		return out // a deferred call may change the results after a return
+	}
+	a := &analyzer{Prover: p, fn: fn, own: &contract.Contract{Requires: requires, Ensures: ensures}, rejected: map[hypKey]bool{}}
+	a.analyze()
+	for i := range out {
+		out[i] = !a.failed[i]
+	}
+	return out
+}
+
 type analyzer struct {
 	*Prover
 	fn         *ssa.Function
@@ -95,6 +120,8 @@ type analyzer struct {
 	local map[*ssa.BasicBlock]facts
 	hyps  []hyp
 	diags []Diag
+	// failed lists the indexes of own's Ensures that failed on a return.
+	failed map[int]bool
 }
 
 // A hyp is an inductive loop bound on a phi: phi - y <= c, or y - phi <= c for
@@ -128,7 +155,7 @@ func (a *analyzer) analyze() []Diag {
 		}
 		if callee := common.StaticCallee(); callee != nil {
 			if obj, ok := callee.Object().(*types.Func); ok {
-				return a.noWrite(obj)
+				return a.inf.NoWrite(obj)
 			}
 		}
 		return false
@@ -142,6 +169,7 @@ func (a *analyzer) analyze() []Diag {
 		a.local = map[*ssa.BasicBlock]facts{}
 		a.hyps = nil
 		a.diags = nil
+		a.failed = nil
 		if a.own != nil {
 			for _, p := range a.own.Requires {
 				a.apply(a.at(a.fn.Blocks[0]), p, a.paramSlot, a.mem.entry)
@@ -1085,7 +1113,7 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		return common.Args[s.Index]
 	}
 	if callee := common.StaticCallee(); a.noPanic && callee != nil {
-		if needs := a.needs(callee); len(needs) > 0 {
+		if needs := a.inf.Requires(callee); len(needs) > 0 {
 			cx := ctx()
 			for _, p := range needs {
 				if !a.proves(cx, p, args, a.mem.before[call]) {
@@ -1095,19 +1123,20 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		}
 	}
 	c := a.contractOf(common)
-	if c == nil {
-		if fn := common.StaticCallee(); fn != nil {
-			if obj, ok := fn.Object().(*types.Func); ok {
-				if std := a.cres.Std[obj.Origin()]; std != nil && len(std.Ensures) > 0 {
-					c = &contract.Contract{Ensures: std.Ensures}
-				}
+	var ensures []contract.Pred
+	if c != nil {
+		ensures = c.Ensures
+	} else if fn := common.StaticCallee(); fn != nil {
+		if obj, ok := fn.Object().(*types.Func); ok {
+			if std := a.cres.Std[obj.Origin()]; std != nil {
+				ensures = std.Ensures
 			}
 		}
 	}
-	if c == nil {
-		return
+	if callee := common.StaticCallee(); callee != nil {
+		ensures = append(slices.Clip(ensures), a.inf.Ensures(callee)...)
 	}
-	if len(c.Requires) > 0 {
+	if c != nil && len(c.Requires) > 0 {
 		cx := ctx()
 		for _, p := range c.Requires {
 			if !a.proves(cx, p, args, a.mem.before[call]) {
@@ -1133,7 +1162,7 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		}
 		return nil
 	}
-	for _, p := range c.Ensures {
+	for _, p := range ensures {
 		a.apply(a.at(v.Block()), p, results, a.mem.after(v))
 	}
 }
@@ -1197,9 +1226,16 @@ func (a *analyzer) ret(ctx facts, r *ssa.Return) {
 		}
 		return a.paramSlot(s)
 	}
-	for _, p := range a.own.Ensures {
+	for i, p := range a.own.Ensures {
+		if a.failed[i] {
+			continue // one failing return is enough
+		}
 		if !a.proves(ctx, p, slot, a.mem.before[r]) {
 			a.report(r, "cannot prove postcondition %s on this return", p.Src)
+			if a.failed == nil {
+				a.failed = map[int]bool{}
+			}
+			a.failed[i] = true
 		}
 	}
 }
@@ -1243,13 +1279,14 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 			if !held[j] {
 				continue
 			}
+			key, c := hypKey{phi, sd.y, sd.upper}, cs[j]
 			if sd.upper {
-				a.at(b).le(p, lin{sd.y, 0}, cs[j])
+				a.at(b).le(p, lin{sd.y, 0}, c)
 			} else {
-				a.at(b).le(lin{sd.y, 0}, p, cs[j])
+				a.at(b).le(lin{sd.y, 0}, p, c)
 			}
 			if len(backs) > 0 {
-				a.hyps = append(a.hyps, hyp{key: hypKey{phi, sd.y, sd.upper}, c: cs[j], backs: backs})
+				a.hyps = append(a.hyps, hyp{key: key, c: c, backs: backs})
 			}
 		}
 	}

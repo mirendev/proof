@@ -384,3 +384,27 @@ func GetCellOK(c *cell) int {
 	constrain.NoPanic()
 	return c.get()
 }
+
+// A callee without a contract gets its postconditions inferred.
+func idxOf(xs []int, v int) int {
+	for i, x := range xs {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func GetIdx(xs []int) int {
+	constrain.NoPanic()
+	if i := idxOf(xs, 1); i >= 0 {
+		return xs[i]
+	}
+	return 0
+}
+
+func GetIdxUnchecked(xs []int) int {
+	constrain.NoPanic()
+	return xs[idxOf(xs, 1)] // want `NoPanic: cannot prove the index is in range`
+}
+

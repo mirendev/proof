@@ -243,7 +243,7 @@ func (n *Node) SafeVal() int { // want SafeVal:`^inferred\(NoBlock\|NoPanic\|NoA
 
 func (n *Node) Chain() int { return n.Val() } // want Chain:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
 
-func (n *Node) Len() int { // want Len:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+func (n *Node) Len() int { // want Len:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0 ensures\(0 <= r0\)\)$`
 	if n.next == nil {
 		return 1
 	}
@@ -286,3 +286,73 @@ func CallsBothNil(a *Node) int { return Both(a, nil) } // want CallsBothNil:`^in
 
 // A precondition about a field can't be stated, so nothing is assumed.
 func ViaField(o Outer) int { return o.Node.v } // want ViaField:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+// Ensures: each function keeps the candidate postconditions that every
+// return meets. With an empty xs, clamp returns 0 or -1, so neither
+// 0 <= r0 nor r0 < len(xs) holds.
+func clamp(xs []int, i int) int { // want clamp:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite ensures\(r0 <= len\(xs\)\)\)$`
+	if i < 0 {
+		return 0
+	}
+	if i >= len(xs) {
+		return len(xs) - 1
+	}
+	return i
+}
+
+func find(xs []int, v int) int { // want find:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite ensures\(r0 < len\(xs\); r0 == -1 \|\| 0 <= r0 && r0 < len\(xs\)\)\)$`
+	for i, x := range xs {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+// A caller proves its index from find's postcondition.
+func UseFind(xs []int) int { // want UseFind:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if i := find(xs, 3); i >= 0 {
+		return xs[i]
+	}
+	return 0
+}
+
+// A bool result guards what holds when it is true.
+func lookup(xs []int, k int) (int, bool) { // want lookup:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite ensures\(r0 < len\(xs\); r0 == -1 \|\| 0 <= r0 && r0 < len\(xs\); !r1 \|\| 0 <= r0; !r1 \|\| r0 <= k\)\)$`
+	if k < 0 || k >= len(xs) {
+		return -1, false
+	}
+	return k, true
+}
+
+func UseLookup(xs []int, k int) int { // want UseLookup:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if i, ok := lookup(xs, k); ok {
+		return xs[i]
+	}
+	return 0
+}
+
+// evenLen breaks 0 <= r0. Callees come first, so oddLen is checked first,
+// assuming evenLen keeps it, and loses it when checked again.
+func evenLen(n int) int { // want evenLen:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if n <= 0 {
+		return -1
+	}
+	return oddLen(n - 1)
+}
+
+func oddLen(n int) int { // want oddLen:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if n <= 0 {
+		return 0
+	}
+	return evenLen(n - 1)
+}
+
+// A deferred call may change the results after the return.
+func deferred() (n int) { // want deferred:`^inferred\(NoBlock\|NoPanic\|NoWrite\)$`
+	defer func() { n = -1 }()
+	return 0
+}
+
+// Results that are fresh allocations aren't nil, without the prover.
+func fresh() *Node { return &Node{} } // want fresh:`^inferred\(NoBlock\|NoPanic\|NoWrite ensures\(r0 != nil\)\)$`
