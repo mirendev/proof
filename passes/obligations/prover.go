@@ -108,11 +108,26 @@ func shift(c int64, x, y lin) (int64, bool) {
 	return add(c, y.k)
 }
 
+// solved holds the facts as a graph with an arc from y to x of weight c for
+// each x - y <= c, so the shortest path from y to x bounds x - y. Callers ask
+// for a few pairs, so paths are found per source on demand, not for all pairs.
 type solved struct {
 	idx        map[term]int
-	d          [][]int64 // shortest path weight, valid where has is set
-	has        [][]bool
+	adj        [][]arc
+	paths      map[int]*paths
 	infeasible bool
+}
+
+type arc struct {
+	to int
+	w  int64
+}
+
+// paths holds the shortest path weight from one source to each node it
+// reaches.
+type paths struct {
+	d   []int64
+	has []bool
 }
 
 // solve closes the facts, plus the type bounds of every term they or extra
@@ -155,42 +170,55 @@ func solve(f facts, sizes types.Sizes, extra ...term) *solved {
 			}
 		}
 	}
-	n := len(terms)
-	s.d = make([][]int64, n)
-	s.has = make([][]bool, n)
-	for i := range n {
-		s.d[i] = make([]int64, n)
-		s.has[i] = make([]bool, n)
-		s.has[i][i] = true
-	}
-	relax := func(i, j int, w int64) {
-		if !s.has[i][j] || w < s.d[i][j] {
-			s.d[i][j], s.has[i][j] = w, true
-		}
-	}
+	s.adj = make([][]arc, len(terms))
+	s.paths = map[int]*paths{}
 	for _, e := range edges {
-		relax(s.idx[e.y], s.idx[e.x], e.c)
+		i := s.idx[e.y]
+		s.adj[i] = append(s.adj[i], arc{s.idx[e.x], e.c})
 	}
-	for k := range n {
-		for i := range n {
-			if !s.has[i][k] {
+	// The facts are infeasible when the graph has a negative cycle. Paths
+	// from a virtual source with an arc of weight 0 to every node reach
+	// every cycle.
+	all := make([]int, len(terms))
+	for i := range all {
+		all[i] = i
+	}
+	_, s.infeasible = s.shortest(all)
+	return s
+}
+
+// shortest finds the shortest paths from the sources, each at weight 0, by
+// queue-based Bellman-Ford. It reports a negative cycle once a shortest path
+// has as many arcs as there are nodes, so it repeats one.
+func (s *solved) shortest(sources []int) (*paths, bool) {
+	n := len(s.adj)
+	p := &paths{d: make([]int64, n), has: make([]bool, n)}
+	queued := make([]bool, n)
+	arcs := make([]int, n)
+	queue := slices.Clone(sources)
+	for _, i := range sources {
+		p.has[i], queued[i] = true, true
+	}
+	for len(queue) > 0 {
+		u := queue[0]
+		queue = queue[1:]
+		queued[u] = false
+		for _, e := range s.adj[u] {
+			w, ok := satAdd(p.d[u], e.w)
+			if !ok || p.has[e.to] && w >= p.d[e.to] {
 				continue
 			}
-			for j := range n {
-				if s.has[k][j] {
-					if p, ok := satAdd(s.d[i][k], s.d[k][j]); ok {
-						relax(i, j, p)
-					}
-				}
+			p.d[e.to], p.has[e.to] = w, true
+			if arcs[e.to] = arcs[u] + 1; arcs[e.to] >= n {
+				return p, true
+			}
+			if !queued[e.to] {
+				queued[e.to] = true
+				queue = append(queue, e.to)
 			}
 		}
 	}
-	for i := range n {
-		if s.d[i][i] < 0 {
-			s.infeasible = true
-		}
-	}
-	return s
+	return p, false
 }
 
 // maxLen bounds the length of a slice by the address space: the runtime
@@ -198,7 +226,7 @@ func solve(f facts, sizes types.Sizes, extra ...term) *solved {
 // unsafe.Slice. This is an assumption about the runtime, not about Go.
 func maxLen(t types.Type, sizes types.Sizes, maxInt int64) int64 {
 	s, ok := t.Underlying().(*types.Slice)
-	if !ok {
+	if !ok || !sized(s.Elem()) {
 		return maxInt
 	}
 	size := sizes.Sizeof(s.Elem())
@@ -213,6 +241,28 @@ func maxLen(t types.Type, sizes types.Sizes, maxInt int64) int64 {
 	return maxInt
 }
 
+// sized reports whether t has a size before instantiation. types.Sizes
+// panics on a type parameter held by value, directly or through an array or
+// struct field; behind a pointer, slice, map, chan, func, or interface it
+// takes one or two words.
+func sized(t types.Type) bool {
+	switch u := types.Unalias(t).(type) {
+	case *types.TypeParam:
+		return false
+	case *types.Named:
+		return sized(u.Underlying())
+	case *types.Array:
+		return sized(u.Elem())
+	case *types.Struct:
+		for f := range u.Fields() {
+			if !sized(f.Type()) {
+				return false
+			}
+		}
+	}
+	return true
+}
+
 // bound returns the tightest c such that x - y <= c.
 func (s *solved) bound(x, y term) (int64, bool) {
 	if s.infeasible {
@@ -223,10 +273,19 @@ func (s *solved) bound(x, y term) (int64, bool) {
 	}
 	i, ok1 := s.idx[y]
 	j, ok2 := s.idx[x]
-	if !ok1 || !ok2 || !s.has[i][j] {
+	if !ok1 || !ok2 {
 		return 0, false
 	}
-	return s.d[i][j], true
+	p := s.paths[i]
+	if p == nil {
+		// Without a negative cycle, the search from one source ends.
+		p, _ = s.shortest([]int{i})
+		s.paths[i] = p
+	}
+	if !p.has[j] {
+		return 0, false
+	}
+	return p.d[j], true
 }
 
 // holds reports whether x <= y + c follows from the facts.

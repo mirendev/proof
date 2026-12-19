@@ -18,6 +18,33 @@ func Find(xs []int, v int) (int, bool) {
 	return len(xs), false
 }
 
+// The element size of []T depends on T, so the slice length gets only the
+// int bound. These used to crash the prover.
+func FindAny[T comparable](xs []T, v T) (int, bool) {
+	constrain.Ensures(func(i int, ok bool) bool { return !ok || 0 <= i && i < len(xs) })
+	for j := 0; j < len(xs); j++ {
+		if xs[j] == v {
+			return j, true
+		}
+	}
+	return len(xs), false
+}
+
+type pair[T any] struct {
+	a T
+	n int
+}
+
+func FindPair[T any](xs []pair[T], n int) (int, bool) {
+	constrain.Ensures(func(i int, ok bool) bool { return !ok || 0 <= i && i < len(xs) })
+	for j := 0; j < len(xs); j++ {
+		if xs[j].n == n {
+			return j, true
+		}
+	}
+	return len(xs), false
+}
+
 func WrongFind(xs []int) (int, bool) {
 	constrain.Ensures(func(i int, ok bool) bool { return !ok || 0 <= i && i < len(xs) })
 	return len(xs), true // want `cannot prove postcondition`
