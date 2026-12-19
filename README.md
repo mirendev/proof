@@ -1,0 +1,167 @@
+# proof
+
+proof is a prototype proof system for Go. You state contracts at the top of a function with calls to the `constrain` package: what callers must establish, what the function guarantees, which locks it needs, and effects it never has, such as panicking or blocking. Then `proofvet` checks them under `go vet`. The contract calls have empty bodies, so they cost nothing at run time, and the analyzers read them from the source.
+
+```go
+func At(xs []int, i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
+	constrain.NoPanic()
+	return xs[i]
+}
+
+func Last(xs []int) int {
+	constrain.NoPanic()
+	if len(xs) == 0 {
+		return 0
+	}
+	return At(xs, len(xs)-1) // proved: the branch shows 0 <= len(xs)-1 < len(xs)
+}
+```
+
+Each function is checked once, against its own contract and the contracts of what it calls. go vet passes contracts between packages as facts and caches them, so a check covers your dependencies without a whole-program step.
+
+**This is a research prototype.** It finds real bugs and states invariants precisely, but don't treat a clean run as certification yet. Its soundness rests on the assumptions that `proofreport` prints, listed under [Limits](#limits), and new holes still turn up and get fixed.
+
+## Install
+
+proof needs Go 1.27.5 or newer.
+
+```sh
+go install miren.dev/proof/cmd/proofvet@latest
+go install miren.dev/proof/cmd/proofreport@latest
+go get miren.dev/proof/constrain
+```
+
+Then, in your module:
+
+```sh
+go vet -vettool=$(which proofvet) ./...
+```
+
+A package that doesn't import `constrain` gets no findings, so you can add contracts one package at a time. Across the standard library and 47 popular modules, `proofvet` reports nothing for code without contracts.
+
+go vet caches each package's results, including what proofvet infers about your dependencies. The first run over a large dependency tree takes a minute or two; later runs reanalyze only the packages that changed. Rebuilding `proofvet` invalidates that cache, so pin one version in CI.
+
+## Try the example
+
+[`example/`](example) is a small module with two packages: `lib` declares contracts, and `app` relies on them. Every kind of contract appears at least once, and seven calls are wrong on purpose, each marked with a comment that says why.
+
+```sh
+cd example
+go vet -vettool=$(which proofvet) ./...
+```
+
+```text
+app/app.go:45:15: reads r.items without holding r.mu
+app/app.go:51:7: NoBlock: calls (*example/lib.Counter).Inc, which does not promise NoBlock
+app/each.go:10:34: NoBlock: channel send may block and synchronizes
+app/ring.go:19:19: cannot prove Peek's precondition r != nil && 0 <= i && i < len(r.buf)
+app/sink.go:25:7: NoBlock: converts example/app.Chan to example/lib.Sink, but (example/app.Chan).Record does not promise NoBlock
+app/sum.go:20:19: cannot prove At's precondition 0 <= i && i < len(xs)
+app/term.go:13:32: Terminates: calls example/lib.Count, which does not promise Terminates
+```
+
+## Writing contracts
+
+A contract is the run of `constrain` calls at the start of a function body. The first statement that isn't one ends it, and a `constrain` call anywhere else is an error, apart from `Assume`.
+
+| Call | Meaning |
+| --- | --- |
+| `Requires(func() bool { ... })` | A precondition. Every caller must prove it. |
+| `Ensures(func(results...) bool { ... })` | A postcondition over the results. Every return must meet it, and callers may rely on it. |
+| `NoPanic()` | No explicit panic, no implicit one (index, slice, nil dereference, division, shift, map write, failed type assertion), and only calls to functions that promise the same. |
+| `NoBlock()` | No channel operation that can wait, no lock, no I/O. |
+| `NoAlloc()` | No heap allocation. |
+| `NoWrite()` | No writes to memory that existed before the call. Callers keep what they knew about fields across the call. |
+| `Terminates()` | Every call returns: every loop has a counter that each pass moves by at least 1, and there is no recursion. |
+| `Holds(func() *sync.Mutex { return &x.mu })`, `HoldsRead` | The caller holds this lock. |
+| `Acquires`, `AcquiresRead`, `Releases`, `ReleasesRead` | The function returns holding, or having released, this lock. Use these for lock wrappers. |
+| `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
+| `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
+| `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |
+| `Trusted("reason")` | The function's contract is taken without proof. |
+
+Predicates are closures, not plain `bool` arguments, because Go evaluates arguments: `Requires(i < len(v.xs))` would dereference `v` at run time. A closure that is never called compiles to nothing at the call site.
+
+A predicate compares integers, `len` and `cap` of parameters, results and their fields (`r.buf`), and constants, with `<`, `<=`, `==`, `!=` and the like, combined with `&&`, `||` and `!`. It can also test `x == nil`, `x != nil` and `bool` values, as in `!ok || i < len(xs)`. The checker reads predicates as mathematics, so `i+1 < len(xs)` can't wrap. Anything outside this fragment, such as multiplication or a method call, is reported rather than ignored.
+
+Rules about types go in `func _()` blocks, which Go allows any number of and never runs:
+
+```go
+func _() {
+	var c Counter
+	constrain.GuardedBy(&c.n, &c.mu) // read or write c.n only while holding c.mu
+	constrain.LockLevel(&c.mu, 1)    // take locks from higher levels to lower
+
+	var s Sink
+	constrain.Method(s.Record, constrain.NoBlock) // every Sink's Record must be NoBlock
+}
+```
+
+The [`constrain` package documentation](constrain/constrain.go) describes each call in full.
+
+## Code without contracts
+
+You don't have to write contracts for your dependencies. For every function that isn't `Trusted`, proofvet infers what its body keeps:
+
+- `NoBlock`, `NoAlloc`, `NoWrite` and `NoPanic`, by the same checks that prove declared contracts. A `NoPanic` can depend on some pointer parameters not being nil, which each caller then has to prove.
+- Which func parameters are only called during the call, as if marked `Scoped`.
+- Postconditions from a fixed set of templates, such as `0 <= n`, `n <= len(p)`, `len(r) == len(s)`, `r != nil`, `i == -1 || 0 <= i && i < len(s)`, and the same guarded by `!ok ||` or `err != nil ||`. A candidate is kept when every return meets it.
+
+So the off-by-one below is caught although `find` has no contract:
+
+```go
+func find(xs []int, v int) int { // inferred: r0 == -1 || 0 <= r0 && r0 < len(xs)
+	for i, x := range xs {
+		if x == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func Get(xs []int) int {
+	constrain.NoPanic()
+	if i := find(xs, 3); i >= 0 {
+		return xs[i] // proved
+	}
+	return xs[0] // flagged: cannot prove the index is in range, since xs may be empty
+}
+```
+
+Inferred facts describe the version of a dependency that was built, not a promise about the next one. `proofreport` lists the calls that rely on inferred effects so that a reviewer can see them.
+
+## Reading findings
+
+Most findings mean one of three things. A precondition isn't established, as in `cannot prove At's precondition ...`: add the missing check before the call, or pass the requirement up with your own `Requires`. A callee promises less than you do, as in `calls X, which does not promise NoBlock`: add the effect to `X`'s contract, call something else, or weaken your own contract. Or the prover can't see a fact that is true. Then state it with `Assume`, or mark the function `Trusted` with a reason, and a reviewer will see both in `proofreport`.
+
+## What a proof rests on
+
+```sh
+proofreport ./...
+```
+
+`proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
+
+## Limits
+
+The checkers prove properties of the program that go/types and go/ssa describe, which leaves real gaps:
+
+- `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model. Calls into them count as unknown.
+- Data races, stack overflow and running out of memory are out of scope. `NoPanic` doesn't cover a goroutine the function starts.
+- A call through an interface keeps only what the interface's `Method` contract promises, and only interfaces in your own packages can have one. A func value is understood only as a parameter with a `Func` contract, or as an iterator from `maps`, `slices` or your own package.
+- What is known about a field ends at any write that might reach it, since there is no alias analysis. Slice elements and map contents aren't tracked.
+- Facts relate at most two values (`x - y <= c`), so some true bounds can't be stated.
+- `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
+- Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
+- The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted.
+
+## Development
+
+```sh
+go vet ./... && go test ./...
+```
+
+The analyzers are in [`passes/`](passes): `contract` reads contracts, `effects` checks and infers effects, `obligations` proves preconditions, postconditions and implicit panics with the prover in `passes/internal/prove`, and `locks` checks locking. Test cases are under `passes/testdata/src`.
+
+[`corpus/`](corpus) runs `proofvet` over the standard library and popular modules and compares the findings with a committed baseline. `go run .` checks that code without contracts gets no findings. `go run . -probe NoPanic` gives every function `NoPanic`, which runs the prover on real code; its findings measure what can't be proved without contracts, not bugs.
