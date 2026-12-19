@@ -165,3 +165,7 @@ go vet ./... && go test ./...
 The analyzers are in [`passes/`](passes): `contract` reads contracts, `effects` checks and infers effects, `obligations` proves preconditions, postconditions and implicit panics with the prover in `passes/internal/prove`, and `locks` checks locking. Test cases are under `passes/testdata/src`.
 
 [`corpus/`](corpus) runs `proofvet` over the standard library and popular modules and compares the findings with a committed baseline. `go run .` checks that code without contracts gets no findings. `go run . -probe NoPanic` gives every function `NoPanic`, which runs the prover on real code; its findings measure what can't be proved without contracts, not bugs.
+
+## License
+
+proof is licensed under the [Apache License 2.0](LICENSE).
