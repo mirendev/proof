@@ -143,14 +143,14 @@ Most findings mean one of three things. A precondition isn't established, as in 
 proofreport ./...
 ```
 
-`proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
+`proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, the `NoPanic` functions that can call themselves, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
 
 ## Limits
 
 The checkers prove properties of the program that go/types and go/ssa describe, which leaves real gaps:
 
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model. Calls into them count as unknown.
-- Data races, stack overflow and running out of memory are out of scope. `NoPanic` doesn't cover a goroutine the function starts.
+- Data races, stack overflow and running out of memory are out of scope. A stack overflow kills the process and `recover` can't catch it, so `proofreport` lists each `NoPanic` function that can call itself through static calls in its package. Check what bounds its depth, especially on input from outside the process. `NoPanic` doesn't cover a goroutine the function starts.
 - A call through an interface keeps only what the interface's `Method` contract promises, and only interfaces in your own packages can have one. A func value is understood only as a parameter with a `Func` contract, or as an iterator from `maps`, `slices` or your own package.
 - What is known about a field ends at any write that might reach it, since there is no alias analysis. Slice elements and map contents aren't tracked.
 - Facts relate at most two values (`x - y <= c`), so some true bounds can't be stated.

@@ -49,6 +49,8 @@ These shapes come up in most real code, and each one turns a finding on correct 
 
 Add one only after the other responses have failed, write the reason in the code, either as the `Trusted` string or a comment above the `Assume`, and list every one you added in your summary so the user can review it. Never add one to make a finding you don't understand go away. If you can't tell whether a finding is a bug or a missing fact, report it as an open question instead of suppressing it.
 
+`NoPanic` doesn't cover stack overflow, which kills the process and can't be recovered. `proofreport` lists every `NoPanic` function that can call itself. For each one, find what bounds the recursion depth. If input from outside the process sets that depth, as with nested tags in a decoder, cap it in the code and report it as a bug, since a large input crashes the process.
+
 ## Check that a contract does something
 
 A contract that produces no findings might be proving something, or might not be checked at all. For each new kind of rule, break it once on purpose and confirm proofvet reports it, then restore it. For example, weaken a helper's `Holds` to `HoldsRead` and check that its writes are reported, or call an `At` with `len(xs)` and check that the precondition fails. Do this in a scratch edit; don't commit the break.

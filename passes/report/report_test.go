@@ -70,6 +70,27 @@ func TestReport(t *testing.T) {
 	}
 }
 
+func TestRecursive(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	r, out := run(t, testdata, "rec")
+	want := []string{
+		"rec/rec.go:8:6: rec.Decode can call itself",
+		"rec/rec.go:17:6: rec.Even can call itself through rec.Odd",
+		"rec/rec.go:24:6: rec.Odd can call itself through rec.Even",
+		"rec/rec.go:34:16: (*rec.node).Depth can call itself",
+	}
+	var got []string
+	for _, it := range r.Recursive {
+		got = append(got, strings.TrimPrefix(it.Pos.String(), filepath.Join(testdata, "src")+"/")+": "+it.Text)
+	}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Errorf("recursive functions:\n%s\nwant:\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
+	}
+	if !strings.Contains(out, "NoPanic functions that can recurse, which NoPanic doesn't protect from stack overflow (4)\n") {
+		t.Errorf("report lacks the section:\n%s", out)
+	}
+}
+
 func TestConstrainMustBeEmpty(t *testing.T) {
 	gopath := t.TempDir()
 	write := func(path, src string) {

@@ -1,6 +1,7 @@
 // Package report lists what the proofs rest on: functions taken as Trusted,
 // facts stated with Assume, calls whose effects come from the trusted table of
-// standard library packages, and the assumptions every proof shares. This is
+// standard library packages, NoPanic functions that can recurse, and the
+// assumptions every proof shares. This is
 // the part of a program a reviewer has to read, as Rattle prints its axioms.
 //
 // The report doesn't check proofs; proofvet does. It does check one piece of
@@ -50,6 +51,7 @@ type Report struct {
 	TrustedCalls []Item // calls whose effects come from the trusted table
 	Inferred     []Item // calls whose effects were inferred from the callee's body
 	StdEnsures   []Item // standard library results and callbacks taken from the trusted tables
+	Recursive    []Item // NoPanic functions that can call themselves, so may overflow the stack
 	Problems     []Item // checks of the trusted base that failed
 }
 
@@ -113,10 +115,21 @@ func Collect(g *checker.Graph) *Report {
 			for _, ic := range res.InferredCalls {
 				r.Inferred = append(r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
 			}
+			for _, rc := range res.Recursive {
+				text := rc.Fn.FullName() + " can call itself"
+				if len(rc.Via) > 0 {
+					var names []string
+					for _, f := range rc.Via {
+						names = append(names, f.FullName())
+					}
+					text += " through " + strings.Join(names, ", ")
+				}
+				r.Recursive = append(r.Recursive, Item{fset.Position(rc.Pos), text})
+			}
 		}
 	}
 	r.Problems = checkConstrain(rootPackages(g))
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Problems} {
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
 			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
 		})
@@ -179,6 +192,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Calls trusted for their effects", "none", r.TrustedCalls)
 	section("Calls relying on inferred effects", "none", r.Inferred)
 	section("Standard library contracts trusted", "none", r.StdEnsures)
+	section("NoPanic functions that can recurse, which NoPanic doesn't protect from stack overflow", "none", r.Recursive)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {
 		fmt.Fprintf(w, "  %s\n", g)

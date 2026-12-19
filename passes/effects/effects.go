@@ -43,11 +43,23 @@ var Infer = &analysis.Analyzer{
 }
 
 // Result lists the calls whose effects were taken from the trusted table or
-// inferred from the callee's body.
+// inferred from the callee's body, and the NoPanic functions that can recurse.
 type Result struct {
 	TrustedCalls  []TrustedCall
 	InferredCalls []TrustedCall
+	Recursive     []Recursive
 	*Inferences
+}
+
+// Recursive is a function that keeps NoPanic, by contract or by inference, and
+// can call itself through Via, the shortest cycle of static calls back to it,
+// which is empty when it calls itself directly. NoPanic doesn't rule out a
+// stack overflow, which recover can't catch, so a reviewer should check what
+// bounds the depth.
+type Recursive struct {
+	Pos token.Pos
+	Fn  *types.Func
+	Via []*types.Func
 }
 
 // Inferences tells later passes what functions promise, by contract or by
@@ -338,7 +350,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		check(res, cres, fn, c.Effects&^contract.NoLock, rep, nil)
 	}
-	recursion(pass, cres, ssaRes)
+	res.Recursive = recursion(pass, res, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
 		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
 			if c := cres.Contracts[obj]; c != nil && c.Trusted == "" {
@@ -736,12 +748,13 @@ func runInfer(pass *analysis.Pass) (any, error) {
 }
 
 // recursion refuses calls by a Terminates function to a function of this
-// package that can call it back. The call graph has an edge for every static
+// package that can call it back, and returns the NoPanic functions that can
+// call themselves. The call graph has an edge for every static
 // call, with a closure's calls counted as its enclosing function's, which only
 // adds edges. A cycle can't leave the package through static calls, because
 // imports are acyclic, nor through dynamic calls, which Terminates functions
 // can't make and only Terminates functions can be called.
-func recursion(pass *analysis.Pass, cres *contract.Result, ssaRes *buildssa.SSA) {
+func recursion(pass *analysis.Pass, res *Result, cres *contract.Result, ssaRes *buildssa.SSA) []Recursive {
 	top := func(fn *ssa.Function) *types.Func {
 		for fn.Parent() != nil {
 			fn = fn.Parent()
@@ -813,6 +826,44 @@ func recursion(pass *analysis.Pass, cres *contract.Result, ssaRes *buildssa.SSA)
 			}
 		}
 	}
+	var out []Recursive
+	for fn := range calls {
+		noPanic := res.Effects(fn)&contract.NoPanic != 0
+		if inf := res.inferredOf(fn); inf != nil && inf.Effects&contract.NoPanic != 0 {
+			noPanic = true // also when it needs non-nil pointers
+		}
+		if !noPanic {
+			continue
+		}
+		// The shortest cycle, by a breadth-first search from fn's callees.
+		prev := map[*types.Func]*types.Func{}
+		queue := []*types.Func{fn}
+		found := false
+		for len(queue) > 0 && !found {
+			f := queue[0]
+			queue = queue[1:]
+			for g := range calls[f] {
+				if g == fn {
+					prev[fn] = f
+					found = true
+					break
+				}
+				if _, seen := prev[g]; !seen {
+					prev[g] = f
+					queue = append(queue, g)
+				}
+			}
+		}
+		if !found {
+			continue
+		}
+		var via []*types.Func
+		for f := prev[fn]; f != fn; f = prev[f] {
+			via = append([]*types.Func{f}, via...)
+		}
+		out = append(out, Recursive{fn.Pos(), fn, via})
+	}
+	return out
 }
 
 // scoped proves a Scoped promise: v, a func parameter, is only called, deferred,
