@@ -1,0 +1,55 @@
+# Modules required by at least 17 of 28 popular Go projects' go.mod files
+# (kubernetes, terraform, moby, etcd, caddy, hugo, minio, grafana, gitea,
+# prometheus, consul, vault, traefik, cli/cli, containerd, helm, argo-cd,
+# istio, cockroach, syncthing, rclone, telegraf, jaeger, mattermost,
+# nats-server, tailscale, ollama and miren runtime), surveyed 2026-12-19.
+# Left out: the AWS SDK and generated Google API stubs, which are large and
+# repetitive. "std" is the standard library.
+std
+golang.org/x/sys
+golang.org/x/crypto
+golang.org/x/net
+golang.org/x/text
+golang.org/x/sync
+golang.org/x/time
+golang.org/x/mod
+golang.org/x/term
+golang.org/x/oauth2
+golang.org/x/exp
+golang.org/x/tools
+google.golang.org/protobuf
+google.golang.org/grpc
+github.com/google/uuid
+github.com/cespare/xxhash/v2
+go.yaml.in/yaml/v3
+gopkg.in/yaml.v3
+go.opentelemetry.io/otel
+go.opentelemetry.io/otel/trace
+go.opentelemetry.io/otel/metric
+github.com/go-logr/logr
+github.com/prometheus/client_golang
+github.com/prometheus/client_model
+github.com/prometheus/common
+github.com/prometheus/procfs
+github.com/beorn7/perks
+github.com/munnerz/goautoneg
+github.com/stretchr/testify
+github.com/davecgh/go-spew
+github.com/google/go-cmp
+github.com/spf13/pflag
+github.com/spf13/cobra
+github.com/mattn/go-isatty
+github.com/mattn/go-colorable
+github.com/fatih/color
+github.com/klauspost/compress
+github.com/pkg/errors
+github.com/sirupsen/logrus
+github.com/fsnotify/fsnotify
+github.com/gorilla/websocket
+github.com/dustin/go-humanize
+github.com/golang-jwt/jwt/v5
+github.com/fxamacker/cbor/v2
+github.com/x448/float16
+github.com/felixge/httpsnoop
+go.uber.org/zap
+go.uber.org/multierr
