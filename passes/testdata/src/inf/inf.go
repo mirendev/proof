@@ -15,9 +15,9 @@ var (
 	keep func()
 )
 
-func Pure(n int) int { return n + 1 } // want Pure:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func Pure(n int) int { return n + 1 } // want Pure:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 
-func Writes(n int) { g = n } // want Writes:`^inferred\(NoBlock\|NoAlloc\)$`
+func Writes(n int) { g = n } // want Writes:`^inferred\(NoBlock\|NoPanic\|NoAlloc\)$`
 
 // Callers come before their callees, so one pass in source order would get
 // these wrong.
@@ -28,19 +28,19 @@ func CallsSender(n int) int { // want CallsSender:`^inferred\(NoAlloc\)$`
 
 func send(n int) { ch <- n } // want send:`^inferred\(NoAlloc\)$`
 
-func CallsPure(n int) int { return Pure(n) + b.Id(n) } // want CallsPure:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func CallsPure(n int) int { return Pure(n) + b.Id(n) } // want CallsPure:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 
-func Allocates(xs []int) []int { return append(xs, 1) } // want Allocates:`^inferred\(NoBlock\)$`
+func Allocates(xs []int) []int { return append(xs, 1) } // want Allocates:`^inferred\(NoBlock\|NoPanic\)$`
 
 // A cycle keeps an effect only when nothing in it breaks the effect.
-func even(n int) bool { // want even:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func even(n int) bool { // want even:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 	if n == 0 {
 		return true
 	}
 	return odd(n - 1)
 }
 
-func odd(n int) bool { // want odd:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func odd(n int) bool { // want odd:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 	if n == 0 {
 		return false
 	}
@@ -69,9 +69,9 @@ func Through(s Shape) int { return s.Area() }
 
 type Box struct{ n int }
 
-func (x Box) Get() int { return x.n } // want Get:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func (x Box) Get() int { return x.n } // want Get:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 
-func First[T any](xs []T, d T) T { // want First:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func First[T any](xs []T, d T) T { // want First:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 	if len(xs) == 0 {
 		return d
 	}
@@ -100,20 +100,20 @@ func Forwards(f func()) { // want Forwards:`^inferred\( func0=Scoped\)$`
 }
 
 // Passing f to a function, defined later, that keeps it loses Scoped.
-func ForwardsToKeeper(f func()) { // want ForwardsToKeeper:`^inferred\(NoBlock\|NoAlloc\)$`
+func ForwardsToKeeper(f func()) { // want ForwardsToKeeper:`^inferred\(NoBlock\|NoPanic\|NoAlloc\)$`
 	keeper(f)
 }
 
-func keeper(f func()) { keep = f } // want keeper:`^inferred\(NoBlock\|NoAlloc\)$`
+func keeper(f func()) { keep = f } // want keeper:`^inferred\(NoBlock\|NoPanic\|NoAlloc\)$`
 
 // Capturing f allocates a closure, which runs only when the caller calls
 // it; the closure calls f through a captured variable, so its result gets
 // nothing.
-func Captures(f func()) func() { // want Captures:`^inferred\(NoBlock\|NoWrite\)$`
+func Captures(f func()) func() { // want Captures:`^inferred\(NoBlock\|NoPanic\|NoWrite\)$`
 	return func() { f() }
 }
 
-func Starts(f func()) { // want Starts:`^inferred\(NoBlock\)$`
+func Starts(f func()) { // want Starts:`^inferred\(NoBlock\|NoPanic\)$`
 	go f()
 }
 
@@ -124,10 +124,10 @@ func asm(n int) int
 func CallsAsm(n int) int { return asm(n) }
 
 // A closure that is only returned doesn't run in the function that makes
-// it, so keysOf keeps NoBlock and NoWrite. Calling its result keeps
-// NoBlock, NoAlloc and NoWrite apart from yield, which it calls only during
+// it, so keysOf keeps everything but NoAlloc. Calling its result keeps
+// everything apart from what yield does, since it calls yield only during
 // the call.
-func keysOf(m map[string]int) func(func(string) bool) { // want keysOf:`^inferred\(NoBlock\|NoWrite res0=NoBlock\|NoAlloc\|NoWrite\(func0=Scoped\)\)$`
+func keysOf(m map[string]int) func(func(string) bool) { // want keysOf:`^inferred\(NoBlock\|NoPanic\|NoWrite res0=NoBlock\|NoPanic\|NoAlloc\|NoWrite\(func0=Scoped\)\)$`
 	return func(yield func(string) bool) {
 		for k := range m {
 			if !yield(k) {
@@ -138,7 +138,7 @@ func keysOf(m map[string]int) func(func(string) bool) { // want keysOf:`^inferre
 }
 
 // Every return must give a closure whose call keeps the effect.
-func either(b bool) func() { // want either:`^inferred\(NoBlock\|NoAlloc\|NoWrite res0=NoAlloc\)$`
+func either(b bool) func() { // want either:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite res0=NoAlloc\)$`
 	if b {
 		return func() { g++ }
 	}
@@ -146,7 +146,7 @@ func either(b bool) func() { // want either:`^inferred\(NoBlock\|NoAlloc\|NoWrit
 }
 
 // A result that isn't always a closure of this function gets nothing.
-func passThrough(f func()) func() { return f } // want passThrough:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func passThrough(f func()) func() { return f } // want passThrough:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 
 // A closure that the function also calls runs in it.
 func callsAndReturns() func() { // want callsAndReturns:`^inferred\(NoAlloc res0=NoAlloc\)$`
@@ -170,3 +170,53 @@ func WriteKeys(m map[string]int) { // want WriteKeys:`^inferred\(NoBlock\)$`
 		g = len(k)
 	}
 }
+
+// NoPanic also needs the prover: an index it can't bound loses NoPanic, and
+// so do callers, even those that come first.
+func CallsAt(xs []int) int { return at(xs, 0) } // want CallsAt:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func at(xs []int, i int) int { return xs[i] } // want at:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func AtOK(xs []int, i int) int { // want AtOK:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if i < 0 || i >= len(xs) {
+		return 0
+	}
+	return xs[i]
+}
+
+// A Requires is assumed in the body and must be proved by each caller.
+func atReq(xs []int, i int) int { // want atReq:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
+	return xs[i]
+}
+
+func CallsAtReq(xs []int) int { return atReq(xs, 0) } // want CallsAtReq:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func CallsAtReqOK(xs []int) int { // want CallsAtReqOK:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if len(xs) == 0 {
+		return 0
+	}
+	return atReq(xs, 0)
+}
+
+// A closure that runs in the function is proved with it; one that is only
+// returned is proved for its result.
+func InlineAt(xs []int) int { // want InlineAt:`^inferred\(NoBlock\|NoWrite\)$`
+	return func() int { return xs[0] }()
+}
+
+func indexer(xs []int) func(int) int { // want indexer:`^inferred\(NoBlock\|NoPanic\|NoWrite res0=NoBlock\|NoAlloc\|NoWrite\)$`
+	return func(i int) int { return xs[i] }
+}
+
+// Comparing or hashing interfaces panics when the dynamic type isn't
+// comparable, unless one side is nil or of a comparable type.
+func Same(a, b any) bool { return a == b } // want Same:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func IsNil(err error) bool { return err == nil } // want IsNil:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+
+func IsSeven(a any) bool { return a == 7 } // want IsSeven:`^inferred\(NoBlock\|NoPanic\|NoWrite\)$`
+
+func Eq[T comparable](a, b T) bool { return a == b } // want Eq:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func Keyed(m map[any]int, k any) int { return m[k] } // want Keyed:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`

@@ -19,6 +19,7 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/internal/prove"
 )
 
 var Analyzer = &analysis.Analyzer{
@@ -147,10 +148,11 @@ func (r *Inferences) FuncResult(v ssa.Value) (FuncResult, bool) {
 	return FuncResult{}, false
 }
 
-// inferable lists the effects that this pass can infer from a body alone.
-// NoPanic also needs the proofs in obligations that indexes and dereferences
-// can't panic, and Terminates needs its proofs that loops end.
-const inferable = contract.NoBlock | contract.NoAlloc | contract.NoWrite
+// inferable lists the effects that this pass infers. NoPanic also needs the
+// prover to show that indexes and dereferences can't panic. Terminates isn't
+// inferred: it would need the prover's proofs that loops end and the check
+// for recursion.
+const inferable = contract.NoBlock | contract.NoAlloc | contract.NoWrite | contract.NoPanic
 
 // inferredOf returns what was inferred for fn, in this package or another.
 func (r *Inferences) inferredOf(fn *types.Func) *Inferred {
@@ -304,7 +306,8 @@ func runInfer(pass *analysis.Pass) (any, error) {
 		if c := cres.Contracts[obj]; c != nil && c.Trusted != "" {
 			continue // its contract is what callers get
 		}
-		infs.inferred[obj] = &Inferred{Effects: inferable}
+		// A declared NoPanic is proved where it is declared.
+		infs.inferred[obj] = &Inferred{Effects: inferable &^ (contractOf(cres, obj) & contract.NoPanic)}
 		fns = append(fns, fn)
 		var calls func(f *ssa.Function)
 		calls = func(f *ssa.Function) {
@@ -390,54 +393,96 @@ func runInfer(pass *analysis.Pass) (any, error) {
 		}
 	}
 
-	queue := slices.Clone(fns)
 	queued := map[*ssa.Function]bool{}
-	for _, fn := range fns {
-		queued[fn] = true
+	var queue []*ssa.Function
+	enqueue := func(fns ...*ssa.Function) {
+		for _, fn := range fns {
+			if !queued[fn] {
+				queued[fn] = true
+				queue = append(queue, fn)
+			}
+		}
 	}
-	for len(queue) > 0 {
-		fn := queue[0]
-		queue = queue[1:]
-		queued[fn] = false
+	propagate := func() {
+		for len(queue) > 0 {
+			fn := queue[0]
+			queue = queue[1:]
+			queued[fn] = false
+			obj := fn.Object().(*types.Func)
+			inf := infs.inferred[obj]
+			changed := false
+			if inf.Effects != 0 {
+				var lost contract.Effect
+				check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, nil)
+				if lost &= inf.Effects; lost != 0 {
+					inf.Effects &^= lost
+					changed = true
+				}
+			}
+			for j := range inf.Results {
+				re := &inf.Results[j]
+				for _, c := range results[fn][re.Index] {
+					if re.Effects == 0 {
+						break
+					}
+					free := map[ssa.Value]bool{}
+					for k := range re.Funcs {
+						free[c.Params[k]] = true
+					}
+					var lost contract.Effect
+					check(res, cres, c, re.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, free)
+					if lost &= re.Effects; lost != 0 {
+						re.Effects &^= lost
+						changed = true
+					}
+				}
+			}
+			if changed {
+				enqueue(callers[obj]...)
+			}
+		}
+	}
+	enqueue(fns...)
+	propagate()
+
+	// What is left of NoPanic holds for explicit panics and calls. The
+	// prover shows there are no implicit ones either, using NoWrite, which
+	// is now settled because no other effect's loss can remove it. A body
+	// that fails loses NoPanic, and so may its callers.
+	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 })
+	implicit := func(fn *ssa.Function, own *contract.Contract) bool {
+		for i, b := range bodies(cres, fn) {
+			if i > 0 {
+				own = nil // a closure has no contract of its own
+			}
+			if !p.NoPanic(b, own) {
+				return false
+			}
+		}
+		return true
+	}
+	for _, fn := range fns {
 		obj := fn.Object().(*types.Func)
 		inf := infs.inferred[obj]
-		changed := false
-		if inf.Effects != 0 {
-			var lost contract.Effect
-			check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, nil)
-			if lost &= inf.Effects; lost != 0 {
-				inf.Effects &^= lost
-				changed = true
-			}
+		lost := false
+		if inf.Effects&contract.NoPanic != 0 && !implicit(fn, cres.Contracts[obj]) {
+			inf.Effects &^= contract.NoPanic
+			lost = true
 		}
 		for j := range inf.Results {
 			re := &inf.Results[j]
 			for _, c := range results[fn][re.Index] {
-				if re.Effects == 0 {
-					break
-				}
-				free := map[ssa.Value]bool{}
-				for k := range re.Funcs {
-					free[c.Params[k]] = true
-				}
-				var lost contract.Effect
-				check(res, cres, c, re.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, free)
-				if lost &= re.Effects; lost != 0 {
-					re.Effects &^= lost
-					changed = true
+				if re.Effects&contract.NoPanic != 0 && !implicit(c, nil) {
+					re.Effects &^= contract.NoPanic
+					lost = true
 				}
 			}
 		}
-		if !changed {
-			continue
-		}
-		for _, c := range callers[obj] {
-			if !queued[c] {
-				queued[c] = true
-				queue = append(queue, c)
-			}
+		if lost {
+			enqueue(callers[obj]...)
 		}
 	}
+	propagate()
 
 	for _, fn := range fns {
 		obj := fn.Object().(*types.Func)
@@ -812,6 +857,15 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.
 // check reports what fn does that want forbids. Calls to the parameters in
 // free are left to fn's caller, as calls to an iterator's yield are.
 func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
+	for _, f := range bodies(cres, fn) {
+		checkBody(res, cres, f, want, rep, free)
+	}
+}
+
+// bodies returns fn and the closures in it that may run during a call to
+// it, which a call to fn is checked with.
+func bodies(cres *contract.Result, fn *ssa.Function) []*ssa.Function {
+	out := []*ssa.Function{fn}
 	returned := returnedOnly(fn)
 	for _, anon := range fn.AnonFuncs {
 		if lit, ok := anon.Syntax().(*ast.FuncLit); ok && cres.Predicates[lit] {
@@ -820,8 +874,12 @@ func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.E
 		if returned[anon] {
 			continue // it runs only when the caller calls the result
 		}
-		check(res, cres, anon, want, rep, free)
+		out = append(out, bodies(cres, anon)...)
 	}
+	return out
+}
+
+func checkBody(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			pos := position(instr, fn)

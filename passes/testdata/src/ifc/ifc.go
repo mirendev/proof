@@ -55,7 +55,7 @@ type Holder struct{ Reader }
 
 type Size struct{}
 
-func (Size) Size() int { return 1 }
+func (Size) Size() int { panic("unsized") }
 
 type GoodSize struct{}
 
