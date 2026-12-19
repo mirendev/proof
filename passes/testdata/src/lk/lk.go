@@ -686,3 +686,64 @@ func (c *Counter) RangeWaiting() { // want RangeWaiting:`acquires\(max=2 unknown
 	}
 	c.mu.Unlock()
 }
+
+// A lock reached through a pointer field: each f.d is a new load, but they
+// name one lock while nothing in the function assigns d.
+type disk struct {
+	mu sync.Mutex
+	n  int
+}
+
+func _() {
+	var d disk
+	constrain.GuardedBy(&d.n, &d.mu)
+}
+
+type file struct{ d, other *disk }
+
+func (f *file) Bump() {
+	f.d.mu.Lock()
+	defer f.d.mu.Unlock()
+	f.d.n++
+}
+
+func (f *file) Swap() {
+	f.d.mu.Lock()
+	f.d = f.other
+	f.d.mu.Unlock() // want `unlocks f.d.mu, which it doesn't hold`
+} // want `may return holding f.d.mu`
+
+func (f *file) Mixed() {
+	f.d.mu.Lock()
+	f.other.n++ // want `f.other.n without holding f.other.mu`
+	f.d.mu.Unlock()
+}
+
+// A method on a struct embedded by value checks its own accesses, so
+// calling it through the field isn't an access by the caller.
+type table struct {
+	mu sync.Mutex
+	m  map[int]int
+}
+
+func _() {
+	var t table
+	constrain.GuardedBy(&t.m, &t.mu)
+}
+
+func (t *table) set(k int) {
+	t.mu.Lock()
+	t.m[k] = 1
+	t.mu.Unlock()
+}
+
+func touch(m *map[int]int) {}
+
+type engine struct{ tab table }
+
+func (e *engine) Set() { e.tab.set(1) }
+
+func (e *engine) Direct() {
+	e.tab.m = nil   // want `writes e.tab.m without holding e.tab.mu`
+	touch(&e.tab.m) // want `writes e.tab.m without holding e.tab.mu`
+}

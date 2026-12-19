@@ -33,6 +33,15 @@ Each finding is one of three kinds, and each kind has its own response:
 - **A wrong contract.** Your contract claims more than the code does, or the wrong thing. Typical cases are `Holds` where callers hold only a read lock (use `HoldsRead`), a `Requires` that callers don't meet and weren't meant to, or `NoBlock` on a function that legitimately waits. Fix the contract to match the code.
 - **A true fact the prover can't see.** The code is correct but the proof needs a fact the checker doesn't have. First try to give it the fact: add `Requires` or `Ensures` to the helper involved, mark a getter `NoWrite` so field facts survive the call, or restructure slightly, such as checking `len` before a loop. Use `Assume` or `Trusted` only when that fails, and treat them as described below.
 
+## Idioms that make proofs go through
+
+These shapes come up in most real code, and each one turns a finding on correct code into a proof without `Assume`:
+
+- **Bounds checks in the int domain.** A conversion such as `int(x)` from a `uint64` keeps no facts, because it can wrap. Convert first and check the result: `n := int(x); if n < 0 || n > len(b) { return errShort }`. After that check, `b[:n]` proves.
+- **Fill guarded maps through locals.** A constructor that writes a guarded field before the value is shared is still flagged, since the checker has no notion of "not yet published". Build the map or slice in a local variable and assign it to the field once, under the lock, or take the uncontended lock in the constructor.
+- **Copy a pointer field you lock through when the function also assigns it.** `f.d.mu.Lock()` and a later `f.d.mu.Unlock()` name one lock as long as nothing in the function assigns `f.d`. If the function does, write `d := f.d` and lock through `d`.
+- **Test files are checked too.** go vet checks a package together with its `_test.go` files, so once a package imports `constrain`, its tests and test fakes get lock checking as well. Expect findings in test helpers that lock for their caller, and give them `Acquires` or `Releases`.
+
 ## Assume and Trusted need a human
 
 `constrain.Assume(func() bool { ... })` states a fact without proof at one point, and `constrain.Trusted("reason")` takes a whole function's contract without proof. Both are holes in the proof that a reviewer has to check by hand, and `proofreport` lists them for that reason.

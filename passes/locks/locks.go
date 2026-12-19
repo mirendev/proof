@@ -122,6 +122,18 @@ type checker struct {
 	// is no way to state a lock handoff, such as a helper that locks for
 	// its caller, so lock balance isn't checked.
 	contracts bool
+	// loads names each pointer loaded from a field path, as in f.d, by the
+	// first load of that path from the same base, so that f.d.mu.Lock()
+	// and a later f.d.mu.Unlock() name one lock.
+	loads map[loadKey]ssa.Value
+	// stored holds, for each top-level function, the fields that it or its
+	// closures assign; a load of such a field names only itself.
+	stored map[*ssa.Function]map[*types.Var]bool
+}
+
+type loadKey struct {
+	base ssa.Value
+	path string
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -132,6 +144,8 @@ func run(pass *analysis.Pass) (any, error) {
 		info:      map[lock]lockInfo{},
 		summaries: map[*ssa.Function]*Acquires{},
 		inherit:   map[*ssa.Function]map[lock]mode{},
+		loads:     map[loadKey]ssa.Value{},
+		stored:    map[*ssa.Function]map[*types.Var]bool{},
 	}
 	for _, imp := range pass.Pkg.Imports() {
 		c.contracts = c.contracts || imp.Path() == "miren.dev/proof/constrain"
@@ -192,6 +206,15 @@ func (c *checker) canon(v ssa.Value) ssa.Value {
 				break
 			}
 			switch addr := x.X.(type) {
+			case *ssa.FieldAddr:
+				if f := field(addr); f != nil && !c.assigns(x.Parent())[f] {
+					base, path := c.fieldPath(addr)
+					k := loadKey{base, key(path)}
+					if first, ok := c.loads[k]; ok {
+						return first
+					}
+					c.loads[k] = x
+				}
 			case *ssa.Alloc:
 				if s := ssavars.Frozen(addr, c.isPred); s != nil {
 					v = s
@@ -211,6 +234,63 @@ func (c *checker) canon(v ssa.Value) ssa.Value {
 		}
 		return v
 	}
+}
+
+// field returns the struct field that fa addresses.
+func field(fa *ssa.FieldAddr) *types.Var {
+	p, ok := fa.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil
+	}
+	st, ok := p.Elem().Underlying().(*types.Struct)
+	if !ok {
+		return nil
+	}
+	return st.Field(fa.Field).Origin()
+}
+
+// assigns returns the fields that the top-level function around fn, or any
+// closure in it, stores to, apart from initializing a composite literal.
+// Reloading any other field reads the value of the first load, unless a
+// callee assigns it, which the pass assumes doesn't happen while a lock
+// taken through it is held.
+func (c *checker) assigns(fn *ssa.Function) map[*types.Var]bool {
+	for fn != nil && fn.Parent() != nil {
+		fn = fn.Parent()
+	}
+	if out, ok := c.stored[fn]; ok {
+		return out
+	}
+	out := map[*types.Var]bool{}
+	c.stored[fn] = out
+	var walk func(f *ssa.Function)
+	walk = func(f *ssa.Function) {
+		for _, b := range f.Blocks {
+			for _, instr := range b.Instrs {
+				st, ok := instr.(*ssa.Store)
+				if !ok {
+					continue
+				}
+				fa, ok := st.Addr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				if a, ok := fa.X.(*ssa.Alloc); ok && a.Comment == "complit" {
+					continue
+				}
+				if v := field(fa); v != nil {
+					out[v] = true
+				}
+			}
+		}
+		for _, anon := range f.AnonFuncs {
+			walk(anon)
+		}
+	}
+	if fn != nil {
+		walk(fn)
+	}
+	return out
 }
 
 // fieldPath splits an address into a base pointer and a path of fields.
@@ -323,6 +403,12 @@ func sourceName(v ssa.Value) string {
 			return ""
 		}
 		switch y := x.X.(type) {
+		case *ssa.FieldAddr:
+			if f := field(y); f != nil {
+				if n := sourceName(y.X); n != "" {
+					return n + "." + f.Name() // a pointer loaded from a field
+				}
+			}
 		case *ssa.Alloc, *ssa.FreeVar, *ssa.Global:
 			return sourceName(y) // the variable's value
 		case *ssa.Parameter:
@@ -977,11 +1063,15 @@ func (c *checker) accesses(instr ssa.Instruction, s state, report reporter) {
 		}
 	}
 	// Any other use of a field's address, such as passing it to a
-	// function, may read or write the field.
+	// function, may read or write the field. Passing the address of a
+	// struct that holds a guarded field, as in e.cats.assign(), lets the
+	// callee reach the field only through that struct's type, whose guard
+	// the callee's body is checked against.
+	_, isCall := instr.(ssa.CallInstruction)
 	for _, op := range instr.Operands(nil) {
 		switch a := (*op).(type) {
 		case *ssa.FieldAddr:
-			c.access(instr, a, write, s, report)
+			c.accessIn(instr, a, write, isCall, s, report)
 		case *ssa.IndexAddr:
 			c.access(instr, element(a), write, s, report)
 		}
@@ -1047,6 +1137,13 @@ func writesThrough(v ssa.Value) bool {
 }
 
 func (c *checker) access(instr ssa.Instruction, addr ssa.Value, m mode, s state, report reporter) {
+	c.accessIn(instr, addr, m, false, s, report)
+}
+
+// accessIn checks an access to the fields at addr. When enclosing is set, it
+// skips guarded fields that lie inside the struct at addr rather than at or
+// above it.
+func (c *checker) accessIn(instr ssa.Instruction, addr ssa.Value, m mode, enclosing bool, s state, report reporter) {
 	base, path := c.fieldPath(addr)
 	if alloc, ok := base.(*ssa.Alloc); ok && (!alloc.Heap || c.initializes(alloc, instr)) {
 		return // no other goroutine can see it yet
@@ -1062,6 +1159,9 @@ func (c *checker) access(instr ssa.Instruction, addr ssa.Value, m mode, s state,
 		}
 		for _, g := range tc.Guards {
 			rest := path[k:]
+			if enclosing && len(rest) < len(g.Field) {
+				continue
+			}
 			n := min(len(rest), len(g.Field))
 			if !slices.Equal(rest[:n], g.Field[:n]) {
 				continue
