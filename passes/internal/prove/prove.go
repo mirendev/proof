@@ -107,6 +107,15 @@ type analyzer struct {
 	noPanic    bool
 	terminates bool
 	rejected   map[hypKey]bool
+	// The bound from the entry edges can be too tight to be inductive, as
+	// i <= len(xs) - 201 is when len(xs) is 200 and i starts at -1. When a
+	// back edge breaks it, the hypothesis is left out for one run, in which
+	// probing measures what the back edges keep without it, and then
+	// widened to that, which is weaker, so the entry edges still keep it.
+	probing    map[hypKey]bool
+	widened    map[hypKey]int64
+	probes     []hyp // this run's hypotheses left out, with their entry bound
+	probed     bool  // a run has already probed; there is only one
 	mem        *memory
 	frozenVars map[*ssa.Alloc]ssa.Value
 
@@ -168,6 +177,7 @@ func (a *analyzer) analyze() []Diag {
 		a.global = map[*ssa.BasicBlock]*facts{}
 		a.local = map[*ssa.BasicBlock]facts{}
 		a.hyps = nil
+		a.probes = nil
 		a.diags = nil
 		a.failed = nil
 		if a.own != nil {
@@ -1280,6 +1290,13 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 				continue
 			}
 			key, c := hypKey{phi, sd.y, sd.upper}, cs[j]
+			if len(backs) > 0 && a.probing[key] {
+				a.probes = append(a.probes, hyp{key: key, c: c, backs: backs})
+				continue
+			}
+			if w, ok := a.widened[key]; ok && len(backs) > 0 && w > c {
+				c = w // weaker, so the entry edges still keep it
+			}
 			if sd.upper {
 				a.at(b).le(p, lin{sd.y, 0}, c)
 			} else {
@@ -1426,6 +1443,38 @@ func (a *analyzer) validate() bool {
 		byPhi[h.key.phi] = append(byPhi[h.key.phi], h)
 	}
 	ok := true
+	if len(a.probes) > 0 {
+		a.probed = true
+	}
+	for _, h := range a.probes {
+		// What the back edges keep, without the hypothesis, becomes its
+		// bound for the next run; or it is rejected if they keep none.
+		b := h.key.phi.Block()
+		c, all := h.c, true
+		for _, i := range h.backs {
+			_, done := a.local[b.Preds[i]]
+			if !done {
+				all = false
+				break
+			}
+			cs, held := a.edgeBounds(b, h.key.phi, []int{i}, []side{{h.key.y, h.key.upper}})
+			if !held[0] {
+				all = false
+				break
+			}
+			c = max(c, cs[0])
+		}
+		delete(a.probing, h.key)
+		if all {
+			if a.widened == nil {
+				a.widened = map[hypKey]int64{}
+			}
+			a.widened[h.key] = c
+		} else {
+			a.rejected[h.key] = true
+		}
+		ok = false
+	}
 	for _, phi := range phis {
 		hs := byPhi[phi]
 		b := phi.Block()
@@ -1441,7 +1490,19 @@ func (a *analyzer) validate() bool {
 				cs, held = a.edgeBounds(b, phi, []int{i}, sides)
 			}
 			for j, h := range hs {
-				if !done || !held[j] || cs[j] > h.c {
+				switch {
+				case done && held[j] && cs[j] <= h.c:
+				case done && held[j]:
+					if !a.probed {
+						if a.probing == nil {
+							a.probing = map[hypKey]bool{}
+						}
+						a.probing[h.key] = true
+						ok = false
+						continue
+					}
+					fallthrough
+				default:
 					a.rejected[h.key] = true
 					ok = false
 				}

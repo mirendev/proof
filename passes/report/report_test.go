@@ -49,7 +49,7 @@ func TestReport(t *testing.T) {
 		"Calls trusted for their effects (4)\n",
 		"the iterator from maps.All is taken to be NoBlock|NoWrite",
 		"strings.LastIndex is taken to be NoPanic\n",
-		"Calls relying on inferred effects (18)\n",
+		"Calls relying on inferred effects (19)\n",
 		"strings.HasPrefix keeps NoPanic|NoWrite by its body",
 		"a/a.go:18:21: strings.ToUpper keeps NoBlock by its body, not a contract",
 		"b.Id keeps NoWrite by its body",

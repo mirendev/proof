@@ -408,3 +408,19 @@ func GetIdxUnchecked(xs []int) int {
 	return xs[idxOf(xs, 1)] // want `NoPanic: cannot prove the index is in range`
 }
 
+// Knowing a length exactly makes the loop bound from the entry edge too
+// tight to be inductive; the prover widens it to what the back edge keeps.
+func exactly200() []int {
+	constrain.Ensures(func(r []int) bool { return len(r) == 200 })
+	return make([]int, 200)
+}
+
+func SumExact() int {
+	constrain.NoPanic()
+	xs := exactly200()
+	s := 0
+	for i := range xs {
+		s += xs[i]
+	}
+	return s
+}

@@ -5,8 +5,8 @@ github.com/beorn7/perks	obligations	NoPanic: a send panics if the channel is clo
 github.com/beorn7/perks	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/beorn7/perks	obligations	NoPanic: cannot prove map is not nil	1
 github.com/beorn7/perks	obligations	NoPanic: cannot prove pointer is not nil	3
-github.com/beorn7/perks	obligations	NoPanic: cannot prove pointer to struct is not nil	66
-github.com/beorn7/perks	obligations	NoPanic: cannot prove the index is in range	38
+github.com/beorn7/perks	obligations	NoPanic: cannot prove pointer to struct is not nil	65
+github.com/beorn7/perks	obligations	NoPanic: cannot prove the index is in range	34
 github.com/beorn7/perks	obligations	NoPanic: cannot prove the slice bounds are in range	4
 github.com/beorn7/perks	obligations	NoPanic: close panics if the channel is nil or closed	1
 github.com/cespare/xxhash/v2	effects	NoPanic: calls X, which does not promise NoPanic	5
@@ -15,8 +15,7 @@ github.com/cespare/xxhash/v2	effects	NoPanic: explicit panic	20
 github.com/cespare/xxhash/v2	effects	NoPanic: type assertion without ok may panic	1
 github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove pointer is not nil	2
-github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove pointer to struct is not nil	30
-github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove the index is in range	5
+github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove pointer to struct is not nil	29
 github.com/cespare/xxhash/v2	obligations	NoPanic: cannot prove the slice bounds are in range	10
 github.com/davecgh/go-spew	effects	NoPanic: calls X through an interface, which does not promise NoPanic	143
 github.com/davecgh/go-spew	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	1
@@ -24,13 +23,13 @@ github.com/davecgh/go-spew	effects	NoPanic: dynamic call through X; its effects 
 github.com/davecgh/go-spew	effects	NoPanic: explicit panic	4
 github.com/davecgh/go-spew	obligations	NoPanic: cannot prove map is not nil	2
 github.com/davecgh/go-spew	obligations	NoPanic: cannot prove pointer is not nil	10
-github.com/davecgh/go-spew	obligations	NoPanic: cannot prove pointer to struct is not nil	58
-github.com/davecgh/go-spew	obligations	NoPanic: cannot prove the index is in range	21
+github.com/davecgh/go-spew	obligations	NoPanic: cannot prove pointer to struct is not nil	57
+github.com/davecgh/go-spew	obligations	NoPanic: cannot prove the index is in range	19
 github.com/dustin/go-humanize	effects	NoPanic: explicit panic	7
 github.com/dustin/go-humanize	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/dustin/go-humanize	obligations	NoPanic: cannot prove pointer to struct is not nil	79
 github.com/dustin/go-humanize	obligations	NoPanic: cannot prove the divisor is not zero	1
-github.com/dustin/go-humanize	obligations	NoPanic: cannot prove the index is in range	44
+github.com/dustin/go-humanize	obligations	NoPanic: cannot prove the index is in range	24
 github.com/dustin/go-humanize	obligations	NoPanic: cannot prove the slice bounds are in range	9
 github.com/fatih/color	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	2
 github.com/fatih/color	effects	NoPanic: dynamic call through X, X{}) string; its effects are unknown	1
@@ -38,7 +37,7 @@ github.com/fatih/color	effects	NoPanic: dynamic call through X; its effects are 
 github.com/fatih/color	effects	NoPanic: explicit panic	4
 github.com/fatih/color	obligations	NoPanic: cannot prove map is not nil	1
 github.com/fatih/color	obligations	NoPanic: cannot prove pointer to struct is not nil	44
-github.com/fatih/color	obligations	NoPanic: cannot prove the index is in range	8
+github.com/fatih/color	obligations	NoPanic: cannot prove the index is in range	2
 github.com/felixge/httpsnoop	effects	NoPanic: calls X through an interface, which does not promise NoPanic	549
 github.com/felixge/httpsnoop	effects	NoPanic: calls X, which does not promise NoPanic	1
 github.com/felixge/httpsnoop	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	513
@@ -47,8 +46,8 @@ github.com/felixge/httpsnoop	effects	NoPanic: dynamic call through X; its effect
 github.com/felixge/httpsnoop	effects	NoPanic: explicit panic	15
 github.com/felixge/httpsnoop	effects	NoPanic: type assertion without ok may panic	24
 github.com/felixge/httpsnoop	obligations	NoPanic: a send panics if the channel is closed	1
-github.com/felixge/httpsnoop	obligations	NoPanic: cannot prove pointer to struct is not nil	594
-github.com/felixge/httpsnoop	obligations	NoPanic: cannot prove the index is in range	8
+github.com/felixge/httpsnoop	obligations	NoPanic: cannot prove pointer to struct is not nil	592
+github.com/felixge/httpsnoop	obligations	NoPanic: cannot prove the index is in range	3
 github.com/felixge/httpsnoop	obligations	NoPanic: cannot prove the slice bounds are in range	3
 github.com/fsnotify/fsnotify	effects	NoPanic: calls X through an interface, which does not promise NoPanic	13
 github.com/fsnotify/fsnotify	effects	NoPanic: calls X, which does not promise NoPanic	10
@@ -67,9 +66,9 @@ github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove make's length and
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove map is not nil	5
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove pointer is not nil	1
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove pointer to array is not nil	2
-github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove pointer to struct is not nil	217
+github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove pointer to struct is not nil	202
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove the channel size is not negative	1
-github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove the index is in range	60
+github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove the index is in range	46
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove the slice bounds are in range	24
 github.com/fsnotify/fsnotify	obligations	NoPanic: close panics if the channel is nil or closed	6
 github.com/fxamacker/cbor/v2	effects	NoPanic: a map key whose dynamic type isn't comparable panics	129
@@ -85,12 +84,12 @@ github.com/fxamacker/cbor/v2	effects	NoPanic: dynamic call through X error; its 
 github.com/fxamacker/cbor/v2	effects	NoPanic: dynamic call through X; its effects are unknown	29
 github.com/fxamacker/cbor/v2	effects	NoPanic: explicit panic	83
 github.com/fxamacker/cbor/v2	effects	NoPanic: type assertion without ok may panic	52
-github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove make's length and capacity are valid	22
+github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove make's length and capacity are valid	20
 github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove map is not nil	7
-github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove pointer is not nil	78
+github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove pointer is not nil	61
 github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove pointer to array is not nil	1
 github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove pointer to struct is not nil	564
-github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove the index is in range	249
+github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove the index is in range	62
 github.com/fxamacker/cbor/v2	obligations	NoPanic: cannot prove the slice bounds are in range	60
 github.com/go-logr/logr	effects	NoPanic: calls X through an interface, which does not promise NoPanic	111
 github.com/go-logr/logr	effects	NoPanic: calls X, which does not promise NoPanic	1
@@ -115,7 +114,7 @@ github.com/go-logr/logr	effects	NoPanic: type assertion without ok may panic	4
 github.com/go-logr/logr	obligations	NoPanic: cannot prove make's length and capacity are valid	7
 github.com/go-logr/logr	obligations	NoPanic: cannot prove pointer is not nil	4
 github.com/go-logr/logr	obligations	NoPanic: cannot prove pointer to struct is not nil	193
-github.com/go-logr/logr	obligations	NoPanic: cannot prove the index is in range	20
+github.com/go-logr/logr	obligations	NoPanic: cannot prove the index is in range	6
 github.com/go-logr/logr	obligations	NoPanic: cannot prove the slice bounds are in range	1
 github.com/golang-jwt/jwt/v5	effects	NoPanic: calls X through an interface, which does not promise NoPanic	72
 github.com/golang-jwt/jwt/v5	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	1
@@ -126,9 +125,9 @@ github.com/golang-jwt/jwt/v5	effects	NoPanic: explicit panic	48
 github.com/golang-jwt/jwt/v5	effects	NoPanic: type assertion without ok may panic	3
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove map is not nil	5
-github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove pointer is not nil	24
-github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove pointer to struct is not nil	234
-github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove the index is in range	45
+github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove pointer is not nil	22
+github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove pointer to struct is not nil	229
+github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove the index is in range	27
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove the slice bounds are in range	22
 github.com/google/go-cmp	effects	NoPanic: a map key whose dynamic type isn't comparable panics	43
 github.com/google/go-cmp	effects	NoPanic: calls X through an interface, which does not promise NoPanic	252
@@ -149,10 +148,10 @@ github.com/google/go-cmp	effects	NoPanic: type assertion without ok may panic	12
 github.com/google/go-cmp	obligations	NoPanic: a send panics if the channel is closed	1
 github.com/google/go-cmp	obligations	NoPanic: cannot prove make's length and capacity are valid	6
 github.com/google/go-cmp	obligations	NoPanic: cannot prove map is not nil	17
-github.com/google/go-cmp	obligations	NoPanic: cannot prove pointer is not nil	12
-github.com/google/go-cmp	obligations	NoPanic: cannot prove pointer to struct is not nil	240
-github.com/google/go-cmp	obligations	NoPanic: cannot prove the index is in range	77
-github.com/google/go-cmp	obligations	NoPanic: cannot prove the slice bounds are in range	25
+github.com/google/go-cmp	obligations	NoPanic: cannot prove pointer is not nil	11
+github.com/google/go-cmp	obligations	NoPanic: cannot prove pointer to struct is not nil	230
+github.com/google/go-cmp	obligations	NoPanic: cannot prove the index is in range	63
+github.com/google/go-cmp	obligations	NoPanic: cannot prove the slice bounds are in range	24
 github.com/google/uuid	effects	NoPanic: calls X through an interface, which does not promise NoPanic	17
 github.com/google/uuid	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	7
 github.com/google/uuid	effects	NoPanic: dynamic call through X X; its effects are unknown	2
@@ -160,7 +159,7 @@ github.com/google/uuid	effects	NoPanic: explicit panic	46
 github.com/google/uuid	obligations	NoPanic: cannot prove pointer is not nil	5
 github.com/google/uuid	obligations	NoPanic: cannot prove pointer to array is not nil	2
 github.com/google/uuid	obligations	NoPanic: cannot prove pointer to struct is not nil	166
-github.com/google/uuid	obligations	NoPanic: cannot prove the index is in range	36
+github.com/google/uuid	obligations	NoPanic: cannot prove the index is in range	25
 github.com/google/uuid	obligations	NoPanic: cannot prove the slice bounds are in range	7
 github.com/google/uuid	obligations	NoPanic: close panics if the channel is nil or closed	1
 github.com/gorilla/websocket	effects	NoPanic: calls X through an interface, which does not promise NoPanic	141
@@ -188,10 +187,10 @@ github.com/gorilla/websocket	obligations	NoPanic: a send panics if the channel i
 github.com/gorilla/websocket	obligations	NoPanic: cannot prove make's length and capacity are valid	9
 github.com/gorilla/websocket	obligations	NoPanic: cannot prove map is not nil	11
 github.com/gorilla/websocket	obligations	NoPanic: cannot prove pointer is not nil	6
-github.com/gorilla/websocket	obligations	NoPanic: cannot prove pointer to struct is not nil	424
-github.com/gorilla/websocket	obligations	NoPanic: cannot prove the divisor is not zero	3
-github.com/gorilla/websocket	obligations	NoPanic: cannot prove the index is in range	58
-github.com/gorilla/websocket	obligations	NoPanic: cannot prove the slice bounds are in range	46
+github.com/gorilla/websocket	obligations	NoPanic: cannot prove pointer to struct is not nil	381
+github.com/gorilla/websocket	obligations	NoPanic: cannot prove the divisor is not zero	1
+github.com/gorilla/websocket	obligations	NoPanic: cannot prove the index is in range	41
+github.com/gorilla/websocket	obligations	NoPanic: cannot prove the slice bounds are in range	43
 github.com/gorilla/websocket	obligations	NoPanic: close panics if the channel is nil or closed	7
 github.com/klauspost/compress	effects	NoPanic: calls X through an interface, which does not promise NoPanic	957
 github.com/klauspost/compress	effects	NoPanic: calls X, which does not promise NoPanic	182
@@ -280,23 +279,23 @@ github.com/klauspost/compress	effects	NoPanic: dynamic call through X; its effec
 github.com/klauspost/compress	effects	NoPanic: explicit panic	3504
 github.com/klauspost/compress	effects	NoPanic: type assertion without ok may panic	85
 github.com/klauspost/compress	obligations	NoPanic: a send panics if the channel is closed	70
-github.com/klauspost/compress	obligations	NoPanic: cannot prove make's length and capacity are valid	239
+github.com/klauspost/compress	obligations	NoPanic: cannot prove make's length and capacity are valid	238
 github.com/klauspost/compress	obligations	NoPanic: cannot prove map is not nil	11
 github.com/klauspost/compress	obligations	NoPanic: cannot prove pointer is not nil	303
-github.com/klauspost/compress	obligations	NoPanic: cannot prove pointer to array is not nil	87
-github.com/klauspost/compress	obligations	NoPanic: cannot prove pointer to struct is not nil	5911
+github.com/klauspost/compress	obligations	NoPanic: cannot prove pointer to array is not nil	67
+github.com/klauspost/compress	obligations	NoPanic: cannot prove pointer to struct is not nil	5704
 github.com/klauspost/compress	obligations	NoPanic: cannot prove the channel size is not negative	8
 github.com/klauspost/compress	obligations	NoPanic: cannot prove the divisor is not zero	63
-github.com/klauspost/compress	obligations	NoPanic: cannot prove the index is in range	2443
+github.com/klauspost/compress	obligations	NoPanic: cannot prove the index is in range	1886
 github.com/klauspost/compress	obligations	NoPanic: cannot prove the shift count is not negative	16
-github.com/klauspost/compress	obligations	NoPanic: cannot prove the slice bounds are in range	1536
+github.com/klauspost/compress	obligations	NoPanic: cannot prove the slice bounds are in range	1481
 github.com/klauspost/compress	obligations	NoPanic: cannot prove the slice is long enough to convert	29
 github.com/klauspost/compress	obligations	NoPanic: close panics if the channel is nil or closed	40
 github.com/mattn/go-colorable	effects	NoPanic: calls X through an interface, which does not promise NoPanic	9
 github.com/mattn/go-colorable	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	1
 github.com/mattn/go-colorable	effects	NoPanic: explicit panic	13
 github.com/mattn/go-colorable	obligations	NoPanic: cannot prove pointer to struct is not nil	16
-github.com/mattn/go-colorable	obligations	NoPanic: cannot prove the index is in range	3
+github.com/mattn/go-colorable	obligations	NoPanic: cannot prove the index is in range	1
 github.com/mattn/go-colorable	obligations	NoPanic: cannot prove the slice bounds are in range	1
 github.com/mattn/go-isatty	effects	NoPanic: explicit panic	1
 github.com/mattn/go-isatty	obligations	NoPanic: cannot prove pointer to struct is not nil	2
@@ -314,7 +313,7 @@ github.com/pkg/errors	effects	NoPanic: type assertion without ok may panic	2
 github.com/pkg/errors	obligations	NoPanic: cannot prove map is not nil	1
 github.com/pkg/errors	obligations	NoPanic: cannot prove pointer is not nil	3
 github.com/pkg/errors	obligations	NoPanic: cannot prove pointer to struct is not nil	47
-github.com/pkg/errors	obligations	NoPanic: cannot prove the index is in range	34
+github.com/pkg/errors	obligations	NoPanic: cannot prove the index is in range	6
 github.com/pkg/errors	obligations	NoPanic: cannot prove the slice bounds are in range	11
 github.com/prometheus/client_golang	effects	NoPanic: calls X through an interface, which does not promise NoPanic	597
 github.com/prometheus/client_golang	effects	NoPanic: calls X, which does not promise NoPanic	103
@@ -344,13 +343,13 @@ github.com/prometheus/client_golang	effects	NoPanic: type assertion without ok m
 github.com/prometheus/client_golang	obligations	NoPanic: a send panics if the channel is closed	92
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove make's length and capacity are valid	32
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove map is not nil	28
-github.com/prometheus/client_golang	obligations	NoPanic: cannot prove pointer is not nil	75
-github.com/prometheus/client_golang	obligations	NoPanic: cannot prove pointer to struct is not nil	1609
+github.com/prometheus/client_golang	obligations	NoPanic: cannot prove pointer is not nil	72
+github.com/prometheus/client_golang	obligations	NoPanic: cannot prove pointer to struct is not nil	1560
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the channel size is not negative	3
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the divisor is not zero	2
-github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the index is in range	288
+github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the index is in range	221
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the shift count is not negative	3
-github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the slice bounds are in range	35
+github.com/prometheus/client_golang	obligations	NoPanic: cannot prove the slice bounds are in range	33
 github.com/prometheus/client_golang	obligations	NoPanic: close panics if the channel is nil or closed	45
 github.com/prometheus/client_model	effects	NoPanic: calls X through an interface, which does not promise NoPanic	1
 github.com/prometheus/client_model	effects	NoPanic: type assertion without ok may panic	12
@@ -375,10 +374,10 @@ github.com/prometheus/common	obligations	NoPanic: a send panics if the channel i
 github.com/prometheus/common	obligations	NoPanic: cannot prove make's length and capacity are valid	7
 github.com/prometheus/common	obligations	NoPanic: cannot prove map is not nil	18
 github.com/prometheus/common	obligations	NoPanic: cannot prove pointer is not nil	60
-github.com/prometheus/common	obligations	NoPanic: cannot prove pointer to struct is not nil	1042
+github.com/prometheus/common	obligations	NoPanic: cannot prove pointer to struct is not nil	995
 github.com/prometheus/common	obligations	NoPanic: cannot prove the divisor is not zero	4
-github.com/prometheus/common	obligations	NoPanic: cannot prove the index is in range	209
-github.com/prometheus/common	obligations	NoPanic: cannot prove the slice bounds are in range	41
+github.com/prometheus/common	obligations	NoPanic: cannot prove the index is in range	83
+github.com/prometheus/common	obligations	NoPanic: cannot prove the slice bounds are in range	40
 github.com/prometheus/common	obligations	NoPanic: close panics if the channel is nil or closed	3
 github.com/prometheus/procfs	effects	NoPanic: calls X through an interface, which does not promise NoPanic	146
 github.com/prometheus/procfs	effects	NoPanic: calls the func returned by X, which does not promise NoPanic	1
@@ -389,9 +388,9 @@ github.com/prometheus/procfs	effects	NoPanic: dynamic call through X; its effect
 github.com/prometheus/procfs	effects	NoPanic: explicit panic	681
 github.com/prometheus/procfs	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/prometheus/procfs	obligations	NoPanic: cannot prove map is not nil	13
-github.com/prometheus/procfs	obligations	NoPanic: cannot prove pointer is not nil	169
-github.com/prometheus/procfs	obligations	NoPanic: cannot prove pointer to struct is not nil	1259
-github.com/prometheus/procfs	obligations	NoPanic: cannot prove the index is in range	633
+github.com/prometheus/procfs	obligations	NoPanic: cannot prove pointer is not nil	167
+github.com/prometheus/procfs	obligations	NoPanic: cannot prove pointer to struct is not nil	1238
+github.com/prometheus/procfs	obligations	NoPanic: cannot prove the index is in range	521
 github.com/prometheus/procfs	obligations	NoPanic: cannot prove the slice bounds are in range	23
 github.com/sirupsen/logrus	effects	NoPanic: calls X through an interface, which does not promise NoPanic	33
 github.com/sirupsen/logrus	effects	NoPanic: calls X, which does not promise NoPanic	5
@@ -408,8 +407,8 @@ github.com/sirupsen/logrus	obligations	NoPanic: a send panics if the channel is 
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove map is not nil	17
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove pointer is not nil	4
-github.com/sirupsen/logrus	obligations	NoPanic: cannot prove pointer to struct is not nil	385
-github.com/sirupsen/logrus	obligations	NoPanic: cannot prove the index is in range	62
+github.com/sirupsen/logrus	obligations	NoPanic: cannot prove pointer to struct is not nil	334
+github.com/sirupsen/logrus	obligations	NoPanic: cannot prove the index is in range	35
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove the slice bounds are in range	6
 github.com/sirupsen/logrus	obligations	NoPanic: close panics if the channel is nil or closed	1
 github.com/spf13/cobra	effects	NoPanic: calls X through an interface, which does not promise NoPanic	53
@@ -431,8 +430,8 @@ github.com/spf13/cobra	effects	NoPanic: type assertion without ok may panic	3
 github.com/spf13/cobra	obligations	NoPanic: cannot prove make's length and capacity are valid	3
 github.com/spf13/cobra	obligations	NoPanic: cannot prove map is not nil	7
 github.com/spf13/cobra	obligations	NoPanic: cannot prove pointer is not nil	5
-github.com/spf13/cobra	obligations	NoPanic: cannot prove pointer to struct is not nil	896
-github.com/spf13/cobra	obligations	NoPanic: cannot prove the index is in range	85
+github.com/spf13/cobra	obligations	NoPanic: cannot prove pointer to struct is not nil	894
+github.com/spf13/cobra	obligations	NoPanic: cannot prove the index is in range	47
 github.com/spf13/cobra	obligations	NoPanic: cannot prove the slice bounds are in range	11
 github.com/spf13/pflag	effects	NoPanic: calls X through an interface, which does not promise NoPanic	81
 github.com/spf13/pflag	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	9
@@ -447,10 +446,10 @@ github.com/spf13/pflag	effects	NoPanic: type assertion without ok may panic	35
 github.com/spf13/pflag	obligations	NoPanic: a send panics if the channel is closed	1
 github.com/spf13/pflag	obligations	NoPanic: cannot prove make's length and capacity are valid	5
 github.com/spf13/pflag	obligations	NoPanic: cannot prove map is not nil	10
-github.com/spf13/pflag	obligations	NoPanic: cannot prove pointer is not nil	240
-github.com/spf13/pflag	obligations	NoPanic: cannot prove pointer to struct is not nil	981
-github.com/spf13/pflag	obligations	NoPanic: cannot prove the index is in range	154
-github.com/spf13/pflag	obligations	NoPanic: cannot prove the slice bounds are in range	18
+github.com/spf13/pflag	obligations	NoPanic: cannot prove pointer is not nil	188
+github.com/spf13/pflag	obligations	NoPanic: cannot prove pointer to struct is not nil	969
+github.com/spf13/pflag	obligations	NoPanic: cannot prove the index is in range	124
+github.com/spf13/pflag	obligations	NoPanic: cannot prove the slice bounds are in range	15
 github.com/stretchr/testify	effects	NoPanic: calls X through an interface, which does not promise NoPanic	1040
 github.com/stretchr/testify	effects	NoPanic: calls X, which does not promise NoPanic	4
 github.com/stretchr/testify	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	18
@@ -470,11 +469,11 @@ github.com/stretchr/testify	effects	NoPanic: type assertion without ok may panic
 github.com/stretchr/testify	obligations	NoPanic: a send panics if the channel is closed	23
 github.com/stretchr/testify	obligations	NoPanic: cannot prove make's length and capacity are valid	3
 github.com/stretchr/testify	obligations	NoPanic: cannot prove map is not nil	4
-github.com/stretchr/testify	obligations	NoPanic: cannot prove pointer is not nil	15
-github.com/stretchr/testify	obligations	NoPanic: cannot prove pointer to struct is not nil	894
+github.com/stretchr/testify	obligations	NoPanic: cannot prove pointer is not nil	12
+github.com/stretchr/testify	obligations	NoPanic: cannot prove pointer to struct is not nil	880
 github.com/stretchr/testify	obligations	NoPanic: cannot prove the divisor is not zero	1
-github.com/stretchr/testify	obligations	NoPanic: cannot prove the index is in range	251
-github.com/stretchr/testify	obligations	NoPanic: cannot prove the slice bounds are in range	19
+github.com/stretchr/testify	obligations	NoPanic: cannot prove the index is in range	172
+github.com/stretchr/testify	obligations	NoPanic: cannot prove the slice bounds are in range	18
 github.com/stretchr/testify	obligations	NoPanic: close panics if the channel is nil or closed	7
 github.com/x448/float16	effects	NoPanic: calls X through an interface, which does not promise NoPanic	6
 github.com/x448/float16	effects	NoPanic: explicit panic	3
@@ -499,9 +498,9 @@ go.opentelemetry.io/otel	obligations	NoPanic: a send panics if the channel is cl
 go.opentelemetry.io/otel	obligations	NoPanic: cannot prove make's length and capacity are valid	32
 go.opentelemetry.io/otel	obligations	NoPanic: cannot prove map is not nil	25
 go.opentelemetry.io/otel	obligations	NoPanic: cannot prove pointer is not nil	10054
-go.opentelemetry.io/otel	obligations	NoPanic: cannot prove pointer to struct is not nil	700
-go.opentelemetry.io/otel	obligations	NoPanic: cannot prove the index is in range	224
-go.opentelemetry.io/otel	obligations	NoPanic: cannot prove the slice bounds are in range	38
+go.opentelemetry.io/otel	obligations	NoPanic: cannot prove pointer to struct is not nil	690
+go.opentelemetry.io/otel	obligations	NoPanic: cannot prove the index is in range	90
+go.opentelemetry.io/otel	obligations	NoPanic: cannot prove the slice bounds are in range	35
 go.opentelemetry.io/otel	obligations	NoPanic: close panics if the channel is nil or closed	18
 go.opentelemetry.io/otel/metric	effects	NoPanic: calls X through an interface, which does not promise NoPanic	56
 go.opentelemetry.io/otel/metric	effects	NoPanic: calls X, which does not promise NoPanic	1
@@ -513,7 +512,7 @@ go.opentelemetry.io/otel/metric	obligations	NoPanic: a send panics if the channe
 go.opentelemetry.io/otel/metric	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 go.opentelemetry.io/otel/metric	obligations	NoPanic: cannot prove pointer is not nil	7
 go.opentelemetry.io/otel/metric	obligations	NoPanic: cannot prove pointer to struct is not nil	14
-go.opentelemetry.io/otel/metric	obligations	NoPanic: cannot prove the index is in range	7
+go.opentelemetry.io/otel/metric	obligations	NoPanic: cannot prove the index is in range	4
 go.opentelemetry.io/otel/metric	obligations	NoPanic: close panics if the channel is nil or closed	1
 go.opentelemetry.io/otel/trace	effects	NoPanic: a map key whose dynamic type isn't comparable panics	3
 go.opentelemetry.io/otel/trace	effects	NoPanic: calls X through an interface, which does not promise NoPanic	73
@@ -529,11 +528,11 @@ go.opentelemetry.io/otel/trace	effects	NoPanic: dynamic call through X, X; its e
 go.opentelemetry.io/otel/trace	effects	NoPanic: dynamic call through X; its effects are unknown	4
 go.opentelemetry.io/otel/trace	effects	NoPanic: explicit panic	18
 go.opentelemetry.io/otel/trace	effects	NoPanic: type assertion without ok may panic	6
-go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove make's length and capacity are valid	5
+go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove make's length and capacity are valid	4
 go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove map is not nil	1
 go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove pointer is not nil	20
-go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove pointer to struct is not nil	264
-go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove the index is in range	130
+go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove pointer to struct is not nil	246
+go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove the index is in range	88
 go.opentelemetry.io/otel/trace	obligations	NoPanic: cannot prove the slice bounds are in range	15
 go.opentelemetry.io/otel/trace	obligations	NoPanic: close panics if the channel is nil or closed	5
 go.uber.org/multierr	effects	NoPanic: calls X through an interface, which does not promise NoPanic	20
@@ -543,7 +542,7 @@ go.uber.org/multierr	effects	NoPanic: type assertion without ok may panic	4
 go.uber.org/multierr	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 go.uber.org/multierr	obligations	NoPanic: cannot prove pointer is not nil	2
 go.uber.org/multierr	obligations	NoPanic: cannot prove pointer to struct is not nil	14
-go.uber.org/multierr	obligations	NoPanic: cannot prove the index is in range	14
+go.uber.org/multierr	obligations	NoPanic: cannot prove the index is in range	5
 go.uber.org/multierr	obligations	NoPanic: cannot prove the slice bounds are in range	3
 go.uber.org/zap	effects	NoPanic: calls X through an interface, which does not promise NoPanic	507
 go.uber.org/zap	effects	NoPanic: calls X, which does not promise NoPanic	2
@@ -573,14 +572,14 @@ go.uber.org/zap	effects	NoPanic: dynamic call through X{}); its effects are unkn
 go.uber.org/zap	effects	NoPanic: explicit panic	58
 go.uber.org/zap	effects	NoPanic: type assertion without ok may panic	19
 go.uber.org/zap	obligations	NoPanic: a send panics if the channel is closed	3
-go.uber.org/zap	obligations	NoPanic: cannot prove make's length and capacity are valid	9
+go.uber.org/zap	obligations	NoPanic: cannot prove make's length and capacity are valid	8
 go.uber.org/zap	obligations	NoPanic: cannot prove map is not nil	29
-go.uber.org/zap	obligations	NoPanic: cannot prove pointer is not nil	37
+go.uber.org/zap	obligations	NoPanic: cannot prove pointer is not nil	35
 go.uber.org/zap	obligations	NoPanic: cannot prove pointer to array is not nil	1
-go.uber.org/zap	obligations	NoPanic: cannot prove pointer to struct is not nil	414
+go.uber.org/zap	obligations	NoPanic: cannot prove pointer to struct is not nil	374
 go.uber.org/zap	obligations	NoPanic: cannot prove the divisor is not zero	1
-go.uber.org/zap	obligations	NoPanic: cannot prove the index is in range	186
-go.uber.org/zap	obligations	NoPanic: cannot prove the slice bounds are in range	19
+go.uber.org/zap	obligations	NoPanic: cannot prove the index is in range	78
+go.uber.org/zap	obligations	NoPanic: cannot prove the slice bounds are in range	17
 go.uber.org/zap	obligations	NoPanic: close panics if the channel is nil or closed	7
 go.yaml.in/yaml/v3	effects	NoPanic: a map key whose dynamic type isn't comparable panics	5
 go.yaml.in/yaml/v3	effects	NoPanic: calls X through an interface, which does not promise NoPanic	53
@@ -594,9 +593,9 @@ go.yaml.in/yaml/v3	effects	NoPanic: type assertion without ok may panic	9
 go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove map is not nil	14
 go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove pointer is not nil	69
-go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove pointer to struct is not nil	516
+go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove pointer to struct is not nil	502
 go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove the divisor is not zero	1
-go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove the index is in range	263
+go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove the index is in range	257
 go.yaml.in/yaml/v3	obligations	NoPanic: cannot prove the slice bounds are in range	53
 golang.org/x/crypto	effects	NoPanic: calls X through an interface, which does not promise NoPanic	2169
 golang.org/x/crypto	effects	NoPanic: calls X, which does not promise NoPanic	43
@@ -637,15 +636,15 @@ golang.org/x/crypto	effects	NoPanic: dynamic call through X; its effects are unk
 golang.org/x/crypto	effects	NoPanic: explicit panic	1710
 golang.org/x/crypto	effects	NoPanic: type assertion without ok may panic	110
 golang.org/x/crypto	obligations	NoPanic: a send panics if the channel is closed	171
-golang.org/x/crypto	obligations	NoPanic: cannot prove make's length and capacity are valid	84
+golang.org/x/crypto	obligations	NoPanic: cannot prove make's length and capacity are valid	83
 golang.org/x/crypto	obligations	NoPanic: cannot prove map is not nil	63
-golang.org/x/crypto	obligations	NoPanic: cannot prove pointer is not nil	93
-golang.org/x/crypto	obligations	NoPanic: cannot prove pointer to array is not nil	76
-golang.org/x/crypto	obligations	NoPanic: cannot prove pointer to struct is not nil	4600
+golang.org/x/crypto	obligations	NoPanic: cannot prove pointer is not nil	91
+golang.org/x/crypto	obligations	NoPanic: cannot prove pointer to array is not nil	72
+golang.org/x/crypto	obligations	NoPanic: cannot prove pointer to struct is not nil	4412
 golang.org/x/crypto	obligations	NoPanic: cannot prove the divisor is not zero	17
-golang.org/x/crypto	obligations	NoPanic: cannot prove the index is in range	842
+golang.org/x/crypto	obligations	NoPanic: cannot prove the index is in range	636
 golang.org/x/crypto	obligations	NoPanic: cannot prove the shift count is not negative	1
-golang.org/x/crypto	obligations	NoPanic: cannot prove the slice bounds are in range	416
+golang.org/x/crypto	obligations	NoPanic: cannot prove the slice bounds are in range	410
 golang.org/x/crypto	obligations	NoPanic: close panics if the channel is nil or closed	90
 golang.org/x/exp	effects	NoPanic: a map key whose dynamic type isn't comparable panics	5
 golang.org/x/exp	effects	NoPanic: calls X through an interface, which does not promise NoPanic	152
@@ -672,15 +671,15 @@ golang.org/x/exp	effects	NoPanic: dynamic call through X, E) bool; its effects a
 golang.org/x/exp	effects	NoPanic: dynamic call through X; its effects are unknown	19
 golang.org/x/exp	effects	NoPanic: explicit panic	322
 golang.org/x/exp	effects	NoPanic: type assertion without ok may panic	37
-golang.org/x/exp	obligations	NoPanic: cannot prove make's length and capacity are valid	27
+golang.org/x/exp	obligations	NoPanic: cannot prove make's length and capacity are valid	25
 golang.org/x/exp	obligations	NoPanic: cannot prove map is not nil	48
-golang.org/x/exp	obligations	NoPanic: cannot prove pointer is not nil	94
+golang.org/x/exp	obligations	NoPanic: cannot prove pointer is not nil	88
 golang.org/x/exp	obligations	NoPanic: cannot prove pointer to array is not nil	5
-golang.org/x/exp	obligations	NoPanic: cannot prove pointer to struct is not nil	1335
+golang.org/x/exp	obligations	NoPanic: cannot prove pointer to struct is not nil	1292
 golang.org/x/exp	obligations	NoPanic: cannot prove the divisor is not zero	10
-golang.org/x/exp	obligations	NoPanic: cannot prove the index is in range	347
+golang.org/x/exp	obligations	NoPanic: cannot prove the index is in range	262
 golang.org/x/exp	obligations	NoPanic: cannot prove the shift count is not negative	2
-golang.org/x/exp	obligations	NoPanic: cannot prove the slice bounds are in range	93
+golang.org/x/exp	obligations	NoPanic: cannot prove the slice bounds are in range	91
 golang.org/x/mod	effects	NoPanic: calls X through an interface, which does not promise NoPanic	223
 golang.org/x/mod	effects	NoPanic: calls X, which does not promise NoPanic	8
 golang.org/x/mod	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	15
@@ -699,13 +698,13 @@ golang.org/x/mod	effects	NoPanic: dynamic call through X, X error; its effects a
 golang.org/x/mod	effects	NoPanic: dynamic call through X; its effects are unknown	7
 golang.org/x/mod	effects	NoPanic: explicit panic	426
 golang.org/x/mod	effects	NoPanic: type assertion without ok may panic	4
-golang.org/x/mod	obligations	NoPanic: cannot prove make's length and capacity are valid	4
+golang.org/x/mod	obligations	NoPanic: cannot prove make's length and capacity are valid	3
 golang.org/x/mod	obligations	NoPanic: cannot prove map is not nil	19
 golang.org/x/mod	obligations	NoPanic: cannot prove pointer is not nil	20
-golang.org/x/mod	obligations	NoPanic: cannot prove pointer to struct is not nil	940
+golang.org/x/mod	obligations	NoPanic: cannot prove pointer to struct is not nil	920
 golang.org/x/mod	obligations	NoPanic: cannot prove the divisor is not zero	3
-golang.org/x/mod	obligations	NoPanic: cannot prove the index is in range	163
-golang.org/x/mod	obligations	NoPanic: cannot prove the slice bounds are in range	104
+golang.org/x/mod	obligations	NoPanic: cannot prove the index is in range	134
+golang.org/x/mod	obligations	NoPanic: cannot prove the slice bounds are in range	101
 golang.org/x/net	effects	NoPanic: a map key whose dynamic type isn't comparable panics	3
 golang.org/x/net	effects	NoPanic: calls X through an interface, which does not promise NoPanic	1346
 golang.org/x/net	effects	NoPanic: calls X, which does not promise NoPanic	90
@@ -780,14 +779,14 @@ golang.org/x/net	effects	NoPanic: type assertion without ok may panic	157
 golang.org/x/net	obligations	NoPanic: a send panics if the channel is closed	34
 golang.org/x/net	obligations	NoPanic: cannot prove make's length and capacity are valid	50
 golang.org/x/net	obligations	NoPanic: cannot prove map is not nil	44
-golang.org/x/net	obligations	NoPanic: cannot prove pointer is not nil	123
+golang.org/x/net	obligations	NoPanic: cannot prove pointer is not nil	119
 golang.org/x/net	obligations	NoPanic: cannot prove pointer to array is not nil	26
-golang.org/x/net	obligations	NoPanic: cannot prove pointer to struct is not nil	5786
+golang.org/x/net	obligations	NoPanic: cannot prove pointer to struct is not nil	5579
 golang.org/x/net	obligations	NoPanic: cannot prove the channel size is not negative	1
 golang.org/x/net	obligations	NoPanic: cannot prove the divisor is not zero	22
-golang.org/x/net	obligations	NoPanic: cannot prove the index is in range	896
+golang.org/x/net	obligations	NoPanic: cannot prove the index is in range	587
 golang.org/x/net	obligations	NoPanic: cannot prove the shift count is not negative	1
-golang.org/x/net	obligations	NoPanic: cannot prove the slice bounds are in range	569
+golang.org/x/net	obligations	NoPanic: cannot prove the slice bounds are in range	519
 golang.org/x/net	obligations	NoPanic: cannot prove the slice is long enough to convert	1
 golang.org/x/net	obligations	NoPanic: close panics if the channel is nil or closed	46
 golang.org/x/oauth2	effects	NoPanic: calls X through an interface, which does not promise NoPanic	239
@@ -806,8 +805,8 @@ golang.org/x/oauth2	obligations	NoPanic: a send panics if the channel is closed	
 golang.org/x/oauth2	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 golang.org/x/oauth2	obligations	NoPanic: cannot prove map is not nil	3
 golang.org/x/oauth2	obligations	NoPanic: cannot prove pointer is not nil	9
-golang.org/x/oauth2	obligations	NoPanic: cannot prove pointer to struct is not nil	959
-golang.org/x/oauth2	obligations	NoPanic: cannot prove the index is in range	55
+golang.org/x/oauth2	obligations	NoPanic: cannot prove pointer to struct is not nil	858
+golang.org/x/oauth2	obligations	NoPanic: cannot prove the index is in range	28
 golang.org/x/oauth2	obligations	NoPanic: cannot prove the slice bounds are in range	10
 golang.org/x/oauth2	obligations	NoPanic: close panics if the channel is nil or closed	1
 golang.org/x/sync	effects	NoPanic: a map key whose dynamic type isn't comparable panics	13
@@ -825,10 +824,10 @@ golang.org/x/sync	effects	NoPanic: type assertion without ok may panic	6
 golang.org/x/sync	obligations	NoPanic: a send panics if the channel is closed	7
 golang.org/x/sync	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 golang.org/x/sync	obligations	NoPanic: cannot prove map is not nil	8
-golang.org/x/sync	obligations	NoPanic: cannot prove pointer to struct is not nil	112
+golang.org/x/sync	obligations	NoPanic: cannot prove pointer to struct is not nil	109
 golang.org/x/sync	obligations	NoPanic: cannot prove the channel size is not negative	1
 golang.org/x/sync	obligations	NoPanic: cannot prove the divisor is not zero	2
-golang.org/x/sync	obligations	NoPanic: cannot prove the index is in range	15
+golang.org/x/sync	obligations	NoPanic: cannot prove the index is in range	3
 golang.org/x/sync	obligations	NoPanic: cannot prove the slice bounds are in range	1
 golang.org/x/sync	obligations	NoPanic: close panics if the channel is nil or closed	14
 golang.org/x/sys	effects	NoPanic: calls X through an interface, which does not promise NoPanic	49
@@ -851,10 +850,10 @@ golang.org/x/sys	effects	NoPanic: type assertion without ok may panic	6
 golang.org/x/sys	obligations	NoPanic: a send panics if the channel is closed	8
 golang.org/x/sys	obligations	NoPanic: cannot prove make's length and capacity are valid	13
 golang.org/x/sys	obligations	NoPanic: cannot prove map is not nil	5
-golang.org/x/sys	obligations	NoPanic: cannot prove pointer is not nil	42
+golang.org/x/sys	obligations	NoPanic: cannot prove pointer is not nil	35
 golang.org/x/sys	obligations	NoPanic: cannot prove pointer to array is not nil	45
-golang.org/x/sys	obligations	NoPanic: cannot prove pointer to struct is not nil	732
-golang.org/x/sys	obligations	NoPanic: cannot prove the index is in range	143
+golang.org/x/sys	obligations	NoPanic: cannot prove pointer to struct is not nil	717
+golang.org/x/sys	obligations	NoPanic: cannot prove the index is in range	103
 golang.org/x/sys	obligations	NoPanic: cannot prove the slice bounds are in range	41
 golang.org/x/sys	obligations	NoPanic: cannot prove the slice is long enough to convert	1
 golang.org/x/sys	obligations	NoPanic: close panics if the channel is nil or closed	1
@@ -863,11 +862,10 @@ golang.org/x/term	effects	NoPanic: comparing values whose dynamic type isn't com
 golang.org/x/term	effects	NoPanic: dynamic call through X string, pos int, key rune) X string, newPos int, ok bool); its effects are unknown	1
 golang.org/x/term	effects	NoPanic: explicit panic	26
 golang.org/x/term	obligations	NoPanic: cannot prove make's length and capacity are valid	1
-golang.org/x/term	obligations	NoPanic: cannot prove pointer is not nil	5
-golang.org/x/term	obligations	NoPanic: cannot prove pointer to struct is not nil	69
+golang.org/x/term	obligations	NoPanic: cannot prove pointer to struct is not nil	67
 golang.org/x/term	obligations	NoPanic: cannot prove the divisor is not zero	5
-golang.org/x/term	obligations	NoPanic: cannot prove the index is in range	10
-golang.org/x/term	obligations	NoPanic: cannot prove the slice bounds are in range	23
+golang.org/x/term	obligations	NoPanic: cannot prove the index is in range	8
+golang.org/x/term	obligations	NoPanic: cannot prove the slice bounds are in range	22
 golang.org/x/text	effects	NoPanic: a map key whose dynamic type isn't comparable panics	33
 golang.org/x/text	effects	NoPanic: calls X through an interface, which does not promise NoPanic	541
 golang.org/x/text	effects	NoPanic: calls the func returned by X, which does not promise NoPanic	4
@@ -922,14 +920,14 @@ golang.org/x/text	effects	NoPanic: dynamic call through X; its effects are unkno
 golang.org/x/text	effects	NoPanic: explicit panic	265
 golang.org/x/text	effects	NoPanic: type assertion without ok may panic	48
 golang.org/x/text	obligations	NoPanic: a send panics if the channel is closed	3
-golang.org/x/text	obligations	NoPanic: cannot prove make's length and capacity are valid	60
+golang.org/x/text	obligations	NoPanic: cannot prove make's length and capacity are valid	56
 golang.org/x/text	obligations	NoPanic: cannot prove map is not nil	40
-golang.org/x/text	obligations	NoPanic: cannot prove pointer is not nil	148
+golang.org/x/text	obligations	NoPanic: cannot prove pointer is not nil	141
 golang.org/x/text	obligations	NoPanic: cannot prove pointer to array is not nil	2
-golang.org/x/text	obligations	NoPanic: cannot prove pointer to struct is not nil	2306
+golang.org/x/text	obligations	NoPanic: cannot prove pointer to struct is not nil	2264
 golang.org/x/text	obligations	NoPanic: cannot prove the divisor is not zero	19
-golang.org/x/text	obligations	NoPanic: cannot prove the index is in range	1716
-golang.org/x/text	obligations	NoPanic: cannot prove the slice bounds are in range	676
+golang.org/x/text	obligations	NoPanic: cannot prove the index is in range	1445
+golang.org/x/text	obligations	NoPanic: cannot prove the slice bounds are in range	639
 golang.org/x/time	effects	NoPanic: calls X through an interface, which does not promise NoPanic	5
 golang.org/x/time	effects	NoPanic: calls X, which does not promise NoPanic	3
 golang.org/x/time	effects	NoPanic: dynamic call through X X X<-chan X, X bool, X; its effects are unknown	1
@@ -937,14 +935,13 @@ golang.org/x/time	effects	NoPanic: dynamic call through X bool; its effects are 
 golang.org/x/time	effects	NoPanic: dynamic call through X; its effects are unknown	4
 golang.org/x/time	effects	NoPanic: explicit panic	3
 golang.org/x/time	obligations	NoPanic: a send panics if the channel is closed	1
-golang.org/x/time	obligations	NoPanic: cannot prove pointer to struct is not nil	45
-golang.org/x/time	obligations	NoPanic: cannot prove the index is in range	1
+golang.org/x/time	obligations	NoPanic: cannot prove pointer to struct is not nil	43
 golang.org/x/time	obligations	NoPanic: cannot prove the slice bounds are in range	3
 golang.org/x/tools	effects	NoPanic: a map key whose dynamic type isn't comparable panics	330
 golang.org/x/tools	effects	NoPanic: calls X X through an interface, which does not promise NoPanic	43
 golang.org/x/tools	effects	NoPanic: calls X through an interface, which does not promise NoPanic	2227
 golang.org/x/tools	effects	NoPanic: calls X, which does not promise NoPanic	12
-golang.org/x/tools	effects	NoPanic: calls the func returned by X, which does not promise NoPanic	158
+golang.org/x/tools	effects	NoPanic: calls the func returned by X, which does not promise NoPanic	155
 golang.org/x/tools	effects	NoPanic: comparing values whose dynamic type isn't comparable panics	262
 golang.org/x/tools	effects	NoPanic: dynamic call through X <-chan X; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X K; its effects are unknown	1
@@ -1080,15 +1077,15 @@ golang.org/x/tools	effects	NoPanic: dynamic call through X; its effects are unkn
 golang.org/x/tools	effects	NoPanic: explicit panic	2846
 golang.org/x/tools	effects	NoPanic: type assertion without ok may panic	1349
 golang.org/x/tools	obligations	NoPanic: a send panics if the channel is closed	77
-golang.org/x/tools	obligations	NoPanic: cannot prove make's length and capacity are valid	120
+golang.org/x/tools	obligations	NoPanic: cannot prove make's length and capacity are valid	104
 golang.org/x/tools	obligations	NoPanic: cannot prove map is not nil	415
-golang.org/x/tools	obligations	NoPanic: cannot prove pointer is not nil	414
-golang.org/x/tools	obligations	NoPanic: cannot prove pointer to struct is not nil	9652
+golang.org/x/tools	obligations	NoPanic: cannot prove pointer is not nil	388
+golang.org/x/tools	obligations	NoPanic: cannot prove pointer to struct is not nil	9415
 golang.org/x/tools	obligations	NoPanic: cannot prove the channel size is not negative	2
 golang.org/x/tools	obligations	NoPanic: cannot prove the divisor is not zero	35
-golang.org/x/tools	obligations	NoPanic: cannot prove the index is in range	2371
+golang.org/x/tools	obligations	NoPanic: cannot prove the index is in range	2007
 golang.org/x/tools	obligations	NoPanic: cannot prove the shift count is not negative	14
-golang.org/x/tools	obligations	NoPanic: cannot prove the slice bounds are in range	538
+golang.org/x/tools	obligations	NoPanic: cannot prove the slice bounds are in range	524
 golang.org/x/tools	obligations	NoPanic: close panics if the channel is nil or closed	35
 google.golang.org/grpc	effects	NoPanic: a map key whose dynamic type isn't comparable panics	151
 google.golang.org/grpc	effects	NoPanic: calls X X through an interface, which does not promise NoPanic	29
@@ -1186,12 +1183,12 @@ google.golang.org/grpc	effects	NoPanic: type assertion without ok may panic	885
 google.golang.org/grpc	obligations	NoPanic: a send panics if the channel is closed	370
 google.golang.org/grpc	obligations	NoPanic: cannot prove make's length and capacity are valid	110
 google.golang.org/grpc	obligations	NoPanic: cannot prove map is not nil	241
-google.golang.org/grpc	obligations	NoPanic: cannot prove pointer is not nil	671
-google.golang.org/grpc	obligations	NoPanic: cannot prove pointer to struct is not nil	17220
+google.golang.org/grpc	obligations	NoPanic: cannot prove pointer is not nil	646
+google.golang.org/grpc	obligations	NoPanic: cannot prove pointer to struct is not nil	15726
 google.golang.org/grpc	obligations	NoPanic: cannot prove the channel size is not negative	3
 google.golang.org/grpc	obligations	NoPanic: cannot prove the divisor is not zero	45
-google.golang.org/grpc	obligations	NoPanic: cannot prove the index is in range	2867
-google.golang.org/grpc	obligations	NoPanic: cannot prove the slice bounds are in range	197
+google.golang.org/grpc	obligations	NoPanic: cannot prove the index is in range	2106
+google.golang.org/grpc	obligations	NoPanic: cannot prove the slice bounds are in range	183
 google.golang.org/grpc	obligations	NoPanic: close panics if the channel is nil or closed	348
 google.golang.org/protobuf	effects	NoPanic: a map key whose dynamic type isn't comparable panics	27
 google.golang.org/protobuf	effects	NoPanic: calls X through an interface, which does not promise NoPanic	5216
@@ -1242,13 +1239,13 @@ google.golang.org/protobuf	effects	NoPanic: type assertion without ok may panic	
 google.golang.org/protobuf	obligations	NoPanic: a send panics if the channel is closed	23
 google.golang.org/protobuf	obligations	NoPanic: cannot prove make's length and capacity are valid	25
 google.golang.org/protobuf	obligations	NoPanic: cannot prove map is not nil	93
-google.golang.org/protobuf	obligations	NoPanic: cannot prove pointer is not nil	1704
+google.golang.org/protobuf	obligations	NoPanic: cannot prove pointer is not nil	1702
 google.golang.org/protobuf	obligations	NoPanic: cannot prove pointer to array is not nil	1
-google.golang.org/protobuf	obligations	NoPanic: cannot prove pointer to struct is not nil	7701
+google.golang.org/protobuf	obligations	NoPanic: cannot prove pointer to struct is not nil	7637
 google.golang.org/protobuf	obligations	NoPanic: cannot prove the channel size is not negative	1
 google.golang.org/protobuf	obligations	NoPanic: cannot prove the divisor is not zero	8
-google.golang.org/protobuf	obligations	NoPanic: cannot prove the index is in range	2963
-google.golang.org/protobuf	obligations	NoPanic: cannot prove the slice bounds are in range	402
+google.golang.org/protobuf	obligations	NoPanic: cannot prove the index is in range	2802
+google.golang.org/protobuf	obligations	NoPanic: cannot prove the slice bounds are in range	312
 google.golang.org/protobuf	obligations	NoPanic: close panics if the channel is nil or closed	3
 std	effects	NoPanic: a map key whose dynamic type isn't comparable panics	233
 std	effects	NoPanic: calls X X through an interface, which does not promise NoPanic	87
@@ -1825,15 +1822,15 @@ std	effects	NoPanic: dynamic call through X; its effects are unknown	1192
 std	effects	NoPanic: explicit panic	16221
 std	effects	NoPanic: type assertion without ok may panic	1417
 std	obligations	NoPanic: a send panics if the channel is closed	849
-std	obligations	NoPanic: cannot prove make's length and capacity are valid	876
+std	obligations	NoPanic: cannot prove make's length and capacity are valid	842
 std	obligations	NoPanic: cannot prove map is not nil	630
-std	obligations	NoPanic: cannot prove pointer is not nil	2742
-std	obligations	NoPanic: cannot prove pointer to array is not nil	654
-std	obligations	NoPanic: cannot prove pointer to struct is not nil	47788
+std	obligations	NoPanic: cannot prove pointer is not nil	2603
+std	obligations	NoPanic: cannot prove pointer to array is not nil	651
+std	obligations	NoPanic: cannot prove pointer to struct is not nil	46114
 std	obligations	NoPanic: cannot prove the channel size is not negative	26
 std	obligations	NoPanic: cannot prove the divisor is not zero	275
-std	obligations	NoPanic: cannot prove the index is in range	10742
-std	obligations	NoPanic: cannot prove the shift count is not negative	96
-std	obligations	NoPanic: cannot prove the slice bounds are in range	4595
+std	obligations	NoPanic: cannot prove the index is in range	8303
+std	obligations	NoPanic: cannot prove the shift count is not negative	89
+std	obligations	NoPanic: cannot prove the slice bounds are in range	4359
 std	obligations	NoPanic: cannot prove the slice is long enough to convert	27
 std	obligations	NoPanic: close panics if the channel is nil or closed	428
