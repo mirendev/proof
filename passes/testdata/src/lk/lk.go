@@ -1,6 +1,7 @@
 package lk
 
 import (
+	"maps"
 	"slices"
 	"sort"
 	"strings"
@@ -617,3 +618,55 @@ func MaybeLockWrongBranch(shared bool) {
 		defer global.Unlock()
 	}
 } // want `may return holding global`
+
+// Iterators from maps and slices take no locks and call yield only during
+// the call, so passing one on, or ranging over one, keeps the caller's
+// locks.
+func (ca *Cache) SortedKeys() []string {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return slices.Sorted(maps.Keys(ca.m))
+}
+
+func (ca *Cache) Sum() int {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	n := 0
+	for k := range maps.Keys(ca.m) {
+		n += ca.m[k]
+	}
+	return n
+}
+
+func (c *Counter) SortedUnder(xs []int) []int { // want SortedUnder:`acquires\(max=2 unknown=false\)`
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	for range slices.Values(xs) {
+		c.n++
+	}
+	return slices.Sorted(slices.Values(xs))
+}
+
+func (c *Counter) RangeDeposit(k *Bank, xs []int) { // want RangeDeposit:`acquires\(max=3 unknown=false\)`
+	c.mu.Lock()
+	for range slices.Values(xs) { // want `calls an iterator from slices.Values, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
+		k.Deposit(1)
+	}
+	c.mu.Unlock()
+}
+
+func keysOf(m map[string]int) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// An iterator from a function the table doesn't list could do anything.
+func (c *Counter) RangeLocal(m map[string]int) { // want RangeLocal:`acquires\(max=2 unknown=true\)`
+	c.mu.Lock()
+	for range keysOf(m) { // want `calls through an unknown target while holding c.mu`
+	}
+	c.mu.Unlock()
+}

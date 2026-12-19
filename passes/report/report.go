@@ -73,7 +73,7 @@ func Collect(g *checker.Graph) *Report {
 			// The first use of each standard library function with Ensures.
 			first := map[*types.Func]token.Pos{}
 			for id, obj := range act.Package.TypesInfo.Uses {
-				if fn, ok := obj.(*types.Func); ok && res.Std[fn.Origin()] != nil {
+				if fn, ok := obj.(*types.Func); ok && (res.Std[fn.Origin()] != nil || contract.IsStdIterator(fn)) {
 					if p, seen := first[fn.Origin()]; !seen || id.Pos() < p {
 						first[fn.Origin()] = id.Pos()
 					}
@@ -81,7 +81,10 @@ func Collect(g *checker.Graph) *Report {
 			}
 			for fn, pos := range first {
 				var claims []string
-				if std := res.Std[fn]; len(std.Ensures) > 0 {
+				if contract.IsStdIterator(fn) {
+					claims = append(claims, "returns an iterator that only reads and calls yield only during the call")
+				}
+				if std := res.Std[fn]; std != nil && len(std.Ensures) > 0 {
 					var srcs []string
 					for _, p := range std.Ensures {
 						srcs = append(srcs, p.Src)
@@ -94,7 +97,7 @@ func Collect(g *checker.Graph) *Report {
 					if sig.Recv() != nil {
 						k++
 					}
-					if res.Std[fn].Funcs[k]&contract.Scoped != 0 {
+					if std := res.Std[fn]; std != nil && std.Funcs[k]&contract.Scoped != 0 {
 						claims = append(claims, "calls "+sig.Params().At(i).Name()+" only during the call")
 					}
 				}

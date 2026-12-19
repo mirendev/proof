@@ -7,6 +7,8 @@ import (
 	"go/token"
 	"go/types"
 	"strings"
+
+	"golang.org/x/tools/go/ssa"
 )
 
 // stdEntry is the contract of a standard library function, which the passes
@@ -122,6 +124,58 @@ var stdScoped = map[string][]string{
 	"(*sync.Once).Do":       {"f"},
 }
 
+// stdIterators lists functions that return an iterator over their argument
+// that only reads it, with what the function itself keeps: it only builds the
+// iterator. Calling the iterator never blocks, panics, writes or takes a
+// lock, and it ends after at most one call to yield per element. yield runs
+// only during the call, as a Scoped parameter does.
+var stdIterators = map[string]Effect{
+	"maps.All":        search,
+	"maps.Keys":       search,
+	"maps.Values":     search,
+	"slices.All":      search,
+	"slices.Values":   search,
+	"slices.Backward": search,
+	"slices.Chunk":    search &^ NoPanic, // panics if n < 1
+}
+
+// iteratorEffects is what calling an iterator from stdIterators keeps, apart
+// from what its yield does.
+const iteratorEffects = NoBlock | NoPanic | NoWrite | Terminates
+
+// IsStdIterator reports whether fn is in the standard library table of
+// functions that return an iterator that only reads.
+func IsStdIterator(fn *types.Func) bool {
+	_, ok := stdIterators[fn.Origin().FullName()]
+	return ok
+}
+
+// StdIterator reports whether v is an iterator returned by a function in the
+// table, and returns that function and what calling the iterator keeps,
+// apart from its yield.
+func StdIterator(v ssa.Value) (*types.Func, Effect, bool) {
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	call, ok := v.(*ssa.Call)
+	if !ok || call.Call.IsInvoke() {
+		return nil, 0, false
+	}
+	callee := call.Call.StaticCallee()
+	if callee == nil {
+		return nil, 0, false
+	}
+	fn, ok := callee.Object().(*types.Func)
+	if !ok || !IsStdIterator(fn) {
+		return nil, 0, false
+	}
+	return fn.Origin(), iteratorEffects, true
+}
+
 // StdContract returns the contract that the standard library tables trust fn
 // to meet: its Ensures and its Scoped parameters, or nil when they list
 // neither. Parameters count the receiver as 0, as other contracts do.
@@ -162,7 +216,8 @@ func StdContract(fn *types.Func, sizes types.Sizes) (*Contract, error) {
 // StdEffects returns the effects that the standard library table trusts fn to
 // have.
 func StdEffects(fn *types.Func) Effect {
-	return stdTable[fn.Origin().FullName()].effects
+	name := fn.Origin().FullName()
+	return stdTable[name].effects | stdIterators[name]
 }
 
 // StdEnsures returns the Ensures that the standard library table trusts fn to

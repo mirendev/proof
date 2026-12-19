@@ -82,3 +82,30 @@ func lookup(t *testing.T, imp types.Importer, name string) *types.Func {
 	}
 	return fn
 }
+
+// TestStdIterators checks that every iterator entry names a real function
+// whose only result is an iterator: a func taking a yield func that returns
+// bool.
+func TestStdIterators(t *testing.T) {
+	imp := importer.ForCompiler(token.NewFileSet(), "source", nil)
+	for name := range stdIterators {
+		fn := lookup(t, imp, name)
+		if fn == nil {
+			continue
+		}
+		res := fn.Signature().Results()
+		if res.Len() != 1 {
+			t.Errorf("%s returns %d results", name, res.Len())
+			continue
+		}
+		it, ok := res.At(0).Type().Underlying().(*types.Signature)
+		if !ok || it.Params().Len() != 1 || it.Results().Len() != 0 {
+			t.Errorf("%s doesn't return an iterator: %v", name, res.At(0).Type())
+			continue
+		}
+		yield, ok := it.Params().At(0).Type().Underlying().(*types.Signature)
+		if !ok || yield.Results().Len() != 1 || yield.Results().At(0).Type().String() != "bool" {
+			t.Errorf("%s's iterator doesn't take a yield func: %v", name, it)
+		}
+	}
+}

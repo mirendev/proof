@@ -266,9 +266,7 @@ github.com/klauspost/compress	effects	NoPanic: dynamic call through X, int) X; i
 github.com/klauspost/compress	effects	NoPanic: dynamic call through X, string) error; its effects are unknown	2
 github.com/klauspost/compress	effects	NoPanic: dynamic call through X, string) string; its effects are unknown	5
 github.com/klauspost/compress	effects	NoPanic: dynamic call through X, string, string) string; its effects are unknown	3
-github.com/klauspost/compress	effects	NoPanic: dynamic call through X, string]; its effects are unknown	1
-github.com/klauspost/compress	effects	NoPanic: dynamic call through X, uintN]; its effects are unknown	1
-github.com/klauspost/compress	effects	NoPanic: dynamic call through X; its effects are unknown	119
+github.com/klauspost/compress	effects	NoPanic: dynamic call through X; its effects are unknown	117
 github.com/klauspost/compress	effects	NoPanic: explicit panic	3516
 github.com/klauspost/compress	effects	NoPanic: type assertion without ok may panic	88
 github.com/klauspost/compress	obligations	NoPanic: a send panics if the channel is closed	70
@@ -326,7 +324,6 @@ github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X stri
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X uintN, b byte) uintN; its effects are unknown	2
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X uintN, s string) uintN; its effects are unknown	4
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X, X X; its effects are unknown	1
-github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X, floatN]; its effects are unknown	1
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X; its effects are unknown	73
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X<- X; its effects are unknown	2
 github.com/prometheus/client_golang	effects	NoPanic: explicit panic	401
@@ -674,7 +671,6 @@ golang.org/x/mod	effects	NoPanic: dynamic call through X string, data X, fix X X
 golang.org/x/mod	effects	NoPanic: dynamic call through X string, vers string) X, error); its effects are unknown	1
 golang.org/x/mod	effects	NoPanic: dynamic call through X, X bool; its effects are unknown	1
 golang.org/x/mod	effects	NoPanic: dynamic call through X, X error; its effects are unknown	2
-golang.org/x/mod	effects	NoPanic: dynamic call through X, X; its effects are unknown	3
 golang.org/x/mod	effects	NoPanic: dynamic call through X; its effects are unknown	7
 golang.org/x/mod	effects	NoPanic: explicit panic	426
 golang.org/x/mod	effects	NoPanic: type assertion without ok may panic	4
@@ -1032,12 +1028,11 @@ golang.org/x/tools	effects	NoPanic: dynamic call through X string, tuple X; its 
 golang.org/x/tools	effects	NoPanic: dynamic call through X string, want X bool; its effects are unknown	2
 golang.org/x/tools	effects	NoPanic: dynamic call through X string; its effects are unknown	102
 golang.org/x/tools	effects	NoPanic: dynamic call through X uintN); its effects are unknown	9
-golang.org/x/tools	effects	NoPanic: dynamic call through X, NodeID]; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, V) bool; its effects are unknown	2
 golang.org/x/tools	effects	NoPanic: dynamic call through X, X X, error); its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, X X; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, X bool; its effects are unknown	5
-golang.org/x/tools	effects	NoPanic: dynamic call through X, X; its effects are unknown	44
+golang.org/x/tools	effects	NoPanic: dynamic call through X, X; its effects are unknown	38
 golang.org/x/tools	effects	NoPanic: dynamic call through X, any) bool; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, bool) bool; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, bool]; its effects are unknown	1
@@ -1045,7 +1040,6 @@ golang.org/x/tools	effects	NoPanic: dynamic call through X, string) X; its effec
 golang.org/x/tools	effects	NoPanic: dynamic call through X, string) bool; its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, string); its effects are unknown	1
 golang.org/x/tools	effects	NoPanic: dynamic call through X, string, X; its effects are unknown	2
-golang.org/x/tools	effects	NoPanic: dynamic call through X, string]; its effects are unknown	3
 golang.org/x/tools	effects	NoPanic: dynamic call through X; its effects are unknown	696
 golang.org/x/tools	effects	NoPanic: explicit panic	2864
 golang.org/x/tools	effects	NoPanic: type assertion without ok may panic	1355
@@ -1151,7 +1145,7 @@ google.golang.org/grpc	effects	NoPanic: dynamic call through X, string) X, X, er
 google.golang.org/grpc	effects	NoPanic: dynamic call through X, string) X, error); its effects are unknown	6
 google.golang.org/grpc	effects	NoPanic: dynamic call through X, string) bool; its effects are unknown	5
 google.golang.org/grpc	effects	NoPanic: dynamic call through X, string, X X, error); its effects are unknown	1
-google.golang.org/grpc	effects	NoPanic: dynamic call through X; its effects are unknown	2696
+google.golang.org/grpc	effects	NoPanic: dynamic call through X; its effects are unknown	2695
 google.golang.org/grpc	effects	NoPanic: dynamic call through X{}) error; its effects are unknown	34
 google.golang.org/grpc	effects	NoPanic: explicit panic	9526
 google.golang.org/grpc	effects	NoPanic: type assertion without ok may panic	886
@@ -1784,7 +1778,6 @@ std	effects	NoPanic: dynamic call through X, int, error); its effects are unknow
 std	effects	NoPanic: dynamic call through X, int, int) X, error); its effects are unknown	5
 std	effects	NoPanic: dynamic call through X, intN) bool; its effects are unknown	1
 std	effects	NoPanic: dynamic call through X, intN) intN; its effects are unknown	1
-std	effects	NoPanic: dynamic call through X, int]; its effects are unknown	3
 std	effects	NoPanic: dynamic call through X, rune) int; its effects are unknown	2
 std	effects	NoPanic: dynamic call through X, string) X, error); its effects are unknown	1
 std	effects	NoPanic: dynamic call through X, string) X; its effects are unknown	2
@@ -1796,7 +1789,6 @@ std	effects	NoPanic: dynamic call through X, string, X; its effects are unknown	
 std	effects	NoPanic: dynamic call through X, string, string) X, error); its effects are unknown	5
 std	effects	NoPanic: dynamic call through X, string, string, X error; its effects are unknown	3
 std	effects	NoPanic: dynamic call through X, string, string, string, string); its effects are unknown	1
-std	effects	NoPanic: dynamic call through X, string]; its effects are unknown	3
 std	effects	NoPanic: dynamic call through X, struct{}, floatN, X X, struct{}, floatN); its effects are unknown	1
 std	effects	NoPanic: dynamic call through X, uintN) X, error); its effects are unknown	2
 std	effects	NoPanic: dynamic call through X, uintN) error; its effects are unknown	6
@@ -1804,7 +1796,7 @@ std	effects	NoPanic: dynamic call through X, uintN) uintN; its effects are unkno
 std	effects	NoPanic: dynamic call through X, uintN, uintN) bool; its effects are unknown	2
 std	effects	NoPanic: dynamic call through X, uintptr) uintptr; its effects are unknown	20
 std	effects	NoPanic: dynamic call through X, uintptr, X, uintptr, uintptr, uintptr); its effects are unknown	1
-std	effects	NoPanic: dynamic call through X; its effects are unknown	1441
+std	effects	NoPanic: dynamic call through X; its effects are unknown	1434
 std	effects	NoPanic: explicit panic	16329
 std	effects	NoPanic: type assertion without ok may panic	1422
 std	obligations	NoPanic: a send panics if the channel is closed	849

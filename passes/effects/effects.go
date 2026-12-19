@@ -758,6 +758,13 @@ func position(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	if p := instr.Pos(); p.IsValid() {
 		return p
 	}
+	// The call go/ssa makes for a range over a func has no position; the
+	// iterator, as in slices.Values(xs), has one.
+	if call, ok := instr.(ssa.CallInstruction); ok {
+		if v, ok := call.Common().Value.(ssa.Instruction); ok && v.Pos().IsValid() {
+			return v.Pos()
+		}
+	}
 	if v, ok := instr.(ssa.Value); ok && v.Referrers() != nil {
 		for _, r := range *v.Referrers() {
 			if p := r.Pos(); p.IsValid() {
@@ -812,6 +819,23 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 	return 0, ""
 }
 
+// nested reports whether v is a closure defined inside the function being
+// checked, which check covers with it.
+func nested(v ssa.Value) bool {
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	if mc, ok := v.(*ssa.MakeClosure); ok {
+		v = mc.Fn
+	}
+	fn, ok := v.(*ssa.Function)
+	return ok && fn.Parent() != nil
+}
+
 // fresh reports whether an address is in a variable of this function or of
 // a function it is nested in, whose memory the caller can't see.
 func fresh(addr ssa.Value) bool {
@@ -864,6 +888,22 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 		// Callers pass only functions that keep the parameter's contract.
 		if missing := want &^ e; missing != 0 {
 			rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
+		}
+		return
+	}
+	if it, e, ok := contract.StdIterator(common.Value); ok {
+		if missing := want &^ e; missing != 0 {
+			rep(missing, pos, "%s: calls an iterator from %s, which does not promise %s", missing, it.FullName(), missing)
+		}
+		if assumed := want & e; assumed != 0 {
+			res.TrustedCalls = append(res.TrustedCalls, TrustedCall{Pos: pos, Callee: "the iterator from " + it.FullName(), Effects: assumed})
+		}
+		// yield runs during the call. A closure of this function, such as
+		// a range loop's body, is checked with it; anything else can't be.
+		for _, arg := range common.Args {
+			if !nested(arg) {
+				rep(want, pos, "%s: can't show that the yield passed to the iterator from %s promises %s", want, it.FullName(), want)
+			}
 		}
 		return
 	}

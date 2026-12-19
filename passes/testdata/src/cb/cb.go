@@ -2,6 +2,8 @@ package cb
 
 import (
 	"b"
+	"maps"
+	"slices"
 	"sort"
 	"time"
 
@@ -188,4 +190,46 @@ func SortLater(xs []int, less func(i, j int) bool) {
 	time.AfterFunc(time.Second, func() { // want `constrain.Scoped: may keep less`
 		sort.Slice(xs, less)
 	})
+}
+
+// An iterator from maps or slices keeps NoBlock and NoWrite; the loop body
+// is a closure of this function, checked with it.
+func RangeQuiet(m map[string]int) int {
+	constrain.NoBlock()
+	constrain.NoWrite()
+	n := 0
+	for _, v := range maps.All(m) {
+		n += v
+	}
+	return n
+}
+
+func RangeLoud(xs []int) {
+	constrain.NoBlock()
+	for x := range slices.Values(xs) {
+		loudc <- x // want `NoBlock: channel send may block`
+	}
+}
+
+func keysOf(m map[string]int) func(func(string) bool) {
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+func RangeUnknown(m map[string]int) {
+	constrain.NoBlock()
+	// keysOf's closure calls yield, which could do anything, and the
+	// iterator it returns isn't in the table.
+	for range keysOf(m) { // want `NoBlock: calls cb.keysOf, which does not promise NoBlock` `NoBlock: dynamic call through func\(func\(string\) bool\)`
+	}
+}
+
+func PassedYield(xs []int, yield func(int) bool) {
+	constrain.NoBlock()
+	slices.Values(xs)(yield) // want `NoBlock: can't show that the yield passed to the iterator from slices.Values promises NoBlock`
 }
