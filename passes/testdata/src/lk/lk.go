@@ -4,6 +4,7 @@ import (
 	"sync"
 
 	"b"
+	"plain"
 
 	"miren.dev/proof/constrain"
 )
@@ -317,4 +318,22 @@ func ReadWrap(ca *Cache) int {
 	ca.m = nil // want `writes ca.m holding only a read lock on ca.mu`
 	ca.RUnlock()
 	return n
+}
+
+type named struct{}
+
+func (named) Name() string { return "n" }
+
+// sum calls through a func value, but promises not to block.
+func sum(f func() int) int { // want sum:`unknown=true`
+	constrain.NoBlock()
+	constrain.Trusted("f only does arithmetic")
+	return f()
+}
+
+func CallsWithoutLocks(c *Counter) { // want CallsWithoutLocks:`acquires\(max=2 unknown=false\)`
+	c.mu.Lock()
+	_ = plain.Describe(named{})
+	_ = sum(func() int { return 1 })
+	c.mu.Unlock()
 }

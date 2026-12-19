@@ -328,6 +328,12 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 	if callee == nil {
 		return &Acquires{Max: -1, Unknown: true}
 	}
+	if obj, ok := callee.Object().(*types.Func); ok {
+		// effects proves NoBlock, or the callee is Trusted for it.
+		if ct := c.cres.Contracts[obj.Origin()]; ct != nil && ct.Effects&contract.NoBlock != 0 {
+			return &Acquires{Max: -1}
+		}
+	}
 	if s := c.summaries[callee]; s != nil {
 		return s
 	}
@@ -376,9 +382,16 @@ func (c *checker) summarize(funcs []*ssa.Function) {
 			changed = changed || *s != old
 		}
 	}
+	// A package without contracts, such as the standard library, is taken to
+	// acquire only its own locks, as summary assumes for packages without
+	// facts. Exporting Unknown for it would flag every call to fmt.Errorf.
+	contracts := false
+	for _, imp := range c.pass.Pkg.Imports() {
+		contracts = contracts || imp.Path() == "miren.dev/proof/constrain"
+	}
 	for _, fn := range funcs {
 		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
-			if s := c.summaries[fn]; s.Max >= 0 || s.Unknown {
+			if s := c.summaries[fn]; s.Max >= 0 || s.Unknown && contracts {
 				c.pass.ExportObjectFact(obj, s)
 			}
 		}
