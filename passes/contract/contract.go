@@ -4,12 +4,15 @@
 package contract
 
 import (
+	"bytes"
+	"encoding/gob"
 	"fmt"
 	"go/ast"
 	"go/constant"
 	"go/token"
 	"go/types"
 	"reflect"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -59,10 +62,43 @@ type Contract struct {
 	Holds    []LockReq
 	// Funcs holds the effects that func-valued parameters promise, by
 	// parameter index, counting the receiver as parameter 0.
-	Funcs map[int]Effect
+	Funcs ParamEffects
 }
 
 func (*Contract) AFact() {}
+
+// ParamEffects holds what func parameters promise, by parameter index. It
+// encodes in index order: go vet keys an importer's cached facts on the bytes
+// of this package's, and gob would write a map in random order.
+type ParamEffects map[int]Effect
+
+type paramEffect struct {
+	Index  int
+	Effect Effect
+}
+
+func (p ParamEffects) GobEncode() ([]byte, error) {
+	list := make([]paramEffect, 0, len(p))
+	for i, e := range p {
+		list = append(list, paramEffect{i, e})
+	}
+	slices.SortFunc(list, func(a, b paramEffect) int { return a.Index - b.Index })
+	var b bytes.Buffer
+	err := gob.NewEncoder(&b).Encode(list)
+	return b.Bytes(), err
+}
+
+func (p *ParamEffects) GobDecode(data []byte) error {
+	var list []paramEffect
+	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&list); err != nil {
+		return err
+	}
+	*p = ParamEffects{}
+	for _, pe := range list {
+		(*p)[pe.Index] = pe.Effect
+	}
+	return nil
+}
 
 func (c *Contract) String() string {
 	s := fmt.Sprintf("contract(%v trusted=%q requires=%d", c.Effects, c.Trusted, len(c.Requires))
