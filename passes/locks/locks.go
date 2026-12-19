@@ -834,8 +834,14 @@ func reqMode(h contract.LockReq) mode {
 // balance checks that a return holds exactly the locks that the function's
 // contract says it returns with.
 func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report reporter) {
+	if !c.contracts {
+		// Without contracts a handoff can't be stated. A closure that
+		// inherits its creator's locks may still release them around
+		// user code, as go/token's FileSet.Iterate does.
+		return
+	}
 	for l := range s.may {
-		if _, ok := exit[l]; c.contracts && !ok && !s.deferred[l] {
+		if _, ok := exit[l]; !ok && !s.deferred[l] {
 			report(r.Pos(), "may return holding %s", c.info[l].name)
 		}
 	}
