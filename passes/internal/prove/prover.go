@@ -1,4 +1,4 @@
-package obligations
+package prove
 
 import (
 	"go/types"
