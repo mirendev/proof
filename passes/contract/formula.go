@@ -1,6 +1,7 @@
 package contract
 
 import (
+	"cmp"
 	"fmt"
 	"go/ast"
 	"go/constant"
@@ -54,12 +55,21 @@ type NilTest struct {
 	IsNil bool
 }
 
-// Pred is one compiled predicate: all of its Diffs and Nils hold.
+// Pred is one compiled predicate, in disjunctive normal form: at least one of
+// its Cases holds.
 type Pred struct {
 	Src   string
+	Cases []Conj
+}
+
+// Conj is a conjunction: all of its Diffs and Nils hold.
+type Conj struct {
 	Diffs []Diff
 	Nils  []NilTest
 }
+
+// maxCases bounds the cases of a predicate, which grow as a product under &&.
+const maxCases = 8
 
 // Assumption is a compiled constrain.Assume.
 type Assumption struct {
@@ -71,101 +81,123 @@ type compiler struct {
 	info    *types.Info
 	sizes   types.Sizes
 	resolve func(*types.Var) (Slot, bool)
-	pred    Pred
 }
 
 func compile(info *types.Info, sizes types.Sizes, e ast.Expr, resolve func(*types.Var) (Slot, bool)) (Pred, error) {
-	c := &compiler{info: info, sizes: sizes, resolve: resolve, pred: Pred{Src: types.ExprString(e)}}
-	if err := c.conj(e); err != nil {
+	c := &compiler{info: info, sizes: sizes, resolve: resolve}
+	cases, err := c.dnf(e)
+	if err != nil {
 		return Pred{}, err
 	}
-	return c.pred, nil
+	if len(cases) == 0 {
+		return Pred{}, fmt.Errorf("predicate %s is always false", types.ExprString(e))
+	}
+	return Pred{Src: types.ExprString(e), Cases: cases}, nil
 }
 
 func outside(e ast.Expr) error {
 	return fmt.Errorf("%s is outside the provable fragment", types.ExprString(e))
 }
 
-func (c *compiler) conj(e ast.Expr) error {
+// dnf compiles e to a disjunction of conjunctions. No cases means false.
+func (c *compiler) dnf(e ast.Expr) ([]Conj, error) {
 	e = ast.Unparen(e)
 	if tv := c.info.Types[e]; tv.Value != nil && tv.Value.Kind() == constant.Bool {
 		if constant.BoolVal(tv.Value) {
-			return nil
+			return []Conj{{}}, nil
 		}
-		return fmt.Errorf("predicate %s is always false", types.ExprString(e))
+		return nil, nil
 	}
 	b, ok := e.(*ast.BinaryExpr)
 	if !ok {
-		return outside(e)
+		return nil, outside(e)
 	}
 	switch b.Op {
-	case token.LAND:
-		if err := c.conj(b.X); err != nil {
-			return err
+	case token.LAND, token.LOR:
+		x, err := c.dnf(b.X)
+		if err != nil {
+			return nil, err
 		}
-		return c.conj(b.Y)
+		y, err := c.dnf(b.Y)
+		if err != nil {
+			return nil, err
+		}
+		var out []Conj
+		if b.Op == token.LOR {
+			out = append(x, y...)
+		} else {
+			for _, p := range x {
+				for _, q := range y {
+					out = append(out, Conj{
+						Diffs: slices.Concat(p.Diffs, q.Diffs),
+						Nils:  slices.Concat(p.Nils, q.Nils),
+					})
+				}
+			}
+		}
+		if len(out) > maxCases {
+			return nil, fmt.Errorf("%s has more than %d cases", types.ExprString(e), maxCases)
+		}
+		return out, nil
 	case token.EQL, token.NEQ:
-		if ok, err := c.nilTest(b); ok || err != nil {
-			return err
-		}
-		if b.Op == token.NEQ {
-			return outside(e)
+		if n, ok, err := c.nilTest(b); ok || err != nil {
+			return []Conj{{Nils: []NilTest{n}}}, err
 		}
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
 	default:
-		return outside(e)
+		return nil, outside(e)
 	}
 	x, cx, err := c.term(b.X)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	y, cy, err := c.term(b.Y)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	// x + cx  op  y + cy
-	le := func(x Atom, cx int64, y Atom, cy int64, strict bool) error {
+	// le states x + cx <= y + cy, or < if strict.
+	le := func(x Atom, cx int64, y Atom, cy int64, strict bool) (Diff, error) {
 		k, ok := sub(cy, cx)
 		if strict {
 			k, ok = sub(k, 1)
 		}
 		if !ok {
-			return fmt.Errorf("constants in %s overflow", types.ExprString(e))
+			return Diff{}, fmt.Errorf("constants in %s overflow", types.ExprString(e))
 		}
-		c.pred.Diffs = append(c.pred.Diffs, Diff{X: x, Y: y, C: k})
-		return nil
+		return Diff{X: x, Y: y, C: k}, nil
 	}
+	one := func(ds ...Diff) []Conj { return []Conj{{Diffs: ds}} }
 	switch b.Op {
-	case token.LSS:
-		return le(x, cx, y, cy, true)
-	case token.LEQ:
-		return le(x, cx, y, cy, false)
-	case token.GTR:
-		return le(y, cy, x, cx, true)
-	case token.GEQ:
-		return le(y, cy, x, cx, false)
-	default: // EQL
-		if err := le(x, cx, y, cy, false); err != nil {
-			return err
-		}
-		return le(y, cy, x, cx, false)
+	case token.LSS, token.LEQ:
+		d, err := le(x, cx, y, cy, b.Op == token.LSS)
+		return one(d), err
+	case token.GTR, token.GEQ:
+		d, err := le(y, cy, x, cx, b.Op == token.GTR)
+		return one(d), err
+	case token.EQL:
+		d1, err1 := le(x, cx, y, cy, false)
+		d2, err2 := le(y, cy, x, cx, false)
+		return one(d1, d2), cmp.Or(err1, err2)
+	default: // NEQ: x < y || x > y
+		d1, err1 := le(x, cx, y, cy, true)
+		d2, err2 := le(y, cy, x, cx, true)
+		return append(one(d1), one(d2)...), cmp.Or(err1, err2)
 	}
 }
 
-func (c *compiler) nilTest(b *ast.BinaryExpr) (bool, error) {
+func (c *compiler) nilTest(b *ast.BinaryExpr) (NilTest, bool, error) {
 	x, y := ast.Unparen(b.X), ast.Unparen(b.Y)
 	if c.info.Types[x].IsNil() {
 		x, y = y, x
 	}
 	if !c.info.Types[y].IsNil() {
-		return false, nil
+		return NilTest{}, false, nil
 	}
 	slot, path, err := c.ref(x)
 	if err != nil {
-		return true, err
+		return NilTest{}, true, err
 	}
-	c.pred.Nils = append(c.pred.Nils, NilTest{Slot: slot, Path: path, IsNil: b.Op == token.EQL})
-	return true, nil
+	return NilTest{Slot: slot, Path: path, IsNil: b.Op == token.EQL}, true, nil
 }
 
 // ref reads e as a slot or a chain of field selections from one.

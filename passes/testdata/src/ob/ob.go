@@ -163,7 +163,7 @@ func Div(a, n int, u uint) int {
 		return a % n
 	}
 	if n != 0 {
-		return a / n // want `divisor`
+		return a / n
 	}
 	return a / n // want `divisor`
 }
@@ -252,4 +252,94 @@ func Closure(xs []int) func() int {
 	return func() int {
 		return xs[0] // want `index is in range`
 	}
+}
+
+type ParseErr struct{}
+
+func (*ParseErr) Error() string { return "parse" }
+
+func Last(xs []int) (n int, err error) {
+	constrain.Ensures(func(n int, err error) bool { return err != nil || (0 <= n && n < len(xs)) })
+	if len(xs) == 0 {
+		return 0, &ParseErr{}
+	}
+	return len(xs) - 1, nil
+}
+
+func BadLast(xs []int) (n int, err error) {
+	constrain.Ensures(func(n int, err error) bool { return err != nil || (0 <= n && n < len(xs)) })
+	return len(xs), nil // want `cannot prove postcondition`
+}
+
+func UseLast(xs []int) int {
+	constrain.NoPanic()
+	n, err := Last(xs)
+	if err != nil {
+		return 0
+	}
+	return xs[n]
+}
+
+func UseLastUnchecked(xs []int) int {
+	constrain.NoPanic()
+	n, err := Last(xs)
+	if err == nil {
+		return xs[n]
+	}
+	return xs[n] // want `index is in range`
+}
+
+func UseLastIgnored(xs []int) int {
+	constrain.NoPanic()
+	n, _ := Last(xs)
+	return xs[n] // want `index is in range`
+}
+
+func Pick(xs []int, i int) int {
+	constrain.Requires(func() bool { return len(xs) == 0 || (0 <= i && i < len(xs)) })
+	constrain.NoPanic()
+	if len(xs) == 0 {
+		return 0
+	}
+	return xs[i]
+}
+
+func BadPick(xs []int, i int) int {
+	constrain.Requires(func() bool { return len(xs) == 0 || (0 <= i && i < len(xs)) })
+	constrain.NoPanic()
+	return xs[i] // want `index is in range`
+}
+
+func UsePick(xs []int) {
+	_ = Pick(nil, 5)
+	_ = Pick(xs, 0) // want `precondition`
+	if len(xs) > 0 {
+		_ = Pick(xs, 0)
+		_ = Pick(xs, len(xs)) // want `precondition`
+	}
+}
+
+func Ratio(a, d int) int {
+	constrain.Requires(func() bool { return d != 0 })
+	constrain.NoPanic()
+	return a / d
+}
+
+func UseRatio(a, d int) int {
+	if d == 0 {
+		return Ratio(a, d) // want `precondition`
+	}
+	return Ratio(a, d) + Ratio(a, 3)
+}
+
+func NotEqualLoop(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := 0; i != len(xs); i++ {
+		s += xs[i]
+	}
+	for i := 1; i != len(xs); i++ {
+		s += xs[i] // want `index is in range`
+	}
+	return s
 }

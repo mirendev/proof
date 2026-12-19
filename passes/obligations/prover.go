@@ -3,6 +3,7 @@ package obligations
 import (
 	"go/types"
 	"math"
+	"slices"
 
 	"miren.dev/proof/passes/contract"
 )
@@ -39,6 +40,41 @@ type diff struct {
 type facts struct {
 	diffs  []diff
 	nonNil []ref
+	isNil  []ref
+	// ors holds disjunctions: in each, at least one of the alternatives
+	// holds. solve ignores them, which only weakens what it knows; cases
+	// splits on them.
+	ors [][]facts
+}
+
+// maxSplit bounds the cases that cases splits facts into. Disjunctions beyond
+// it are dropped, which only weakens the facts.
+const maxSplit = 32
+
+// cases returns the conjunctions that f allows, one per choice of an
+// alternative from each disjunction.
+func (f facts) cases() []facts {
+	base := f
+	base.ors = nil
+	out := []facts{base}
+	for _, or := range f.ors {
+		if len(out)*len(or) > maxSplit {
+			continue
+		}
+		var next []facts
+		for _, c := range out {
+			for _, alt := range or {
+				n := facts{
+					diffs:  slices.Concat(c.diffs, alt.diffs),
+					nonNil: slices.Concat(c.nonNil, alt.nonNil),
+					isNil:  slices.Concat(c.isNil, alt.isNil),
+				}
+				next = append(next, n)
+			}
+		}
+		out = next
+	}
+	return out
 }
 
 // le adds x <= y + c. A fact whose constants overflow is dropped, which only
@@ -57,6 +93,8 @@ func (f *facts) eq(x, y lin) {
 func (f *facts) concat(g facts) {
 	f.diffs = append(f.diffs, g.diffs...)
 	f.nonNil = append(f.nonNil, g.nonNil...)
+	f.isNil = append(f.isNil, g.isNil...)
+	f.ors = append(f.ors, g.ors...)
 }
 
 // shift turns x <= y + c into x.t - y.t <= c - x.k + y.k.

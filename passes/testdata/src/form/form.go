@@ -20,9 +20,9 @@ func Predicates(xs []int, i int) (n int, err error) { // want Predicates:`requir
 	constrain.Requires(ok)                         // want `must be a function literal`
 	constrain.Requires(func() bool { return f() }) // want `may only use operators`
 	constrain.Requires(func() bool { return int64(i) < int64(len(xs)) })
-	constrain.Requires(func() bool { x := i > 0; return x })                       // want `single return statement`
-	constrain.Ensures(func(n int) bool { return n >= 0 })                          // want `takes \(n int\), want the function's results`
-	constrain.Ensures(func(n int, err error) bool { return err != nil || n >= 0 }) // want `outside the provable fragment`
+	constrain.Requires(func() bool { x := i > 0; return x }) // want `single return statement`
+	constrain.Ensures(func(n int) bool { return n >= 0 })    // want `takes \(n int\), want the function's results`
+	constrain.Ensures(func(n int, err error) bool { return err != nil || n >= 0 })
 	constrain.Ensures(func(m int, err error) bool { return err == nil && m >= 0 && m < len(xs) })
 	constrain.Trusted("") // want `constant, non-empty reason`
 	constrain.Assume(func() bool { return i >= 0 })
@@ -51,14 +51,14 @@ type E struct{ n int }
 
 func (T) M() int { return 0 }
 
-func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`requires=7`
+func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`requires=8`
 	constrain.Requires(func() bool { return t != nil && 0 <= a && a+1 < len(t.xs) })
 	constrain.Requires(func() bool { return a+1 <= b-2 && len(s) == 3 })
 	constrain.Requires(func() bool { return int(u) < b })
 	constrain.Requires(func() bool { return int8(a) < 3 })  // want `may change the value`
 	constrain.Requires(func() bool { return int64(w) < 3 }) // want `may change the value`
 	constrain.Requires(func() bool { return a*2 < b })      // want `a \* 2 is outside`
-	constrain.Requires(func() bool { return a != b })       // want `a != b is outside`
+	constrain.Requires(func() bool { return a != b })
 	constrain.Requires(func() bool { return t != nil })
 	constrain.Requires(func() bool { return uint64(u) <= w })
 	constrain.Requires(func() bool { return t.next != nil && t.next.n < len((*t).next.xs) })

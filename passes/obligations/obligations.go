@@ -17,6 +17,8 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
+	"slices"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -236,10 +238,14 @@ func (a *analyzer) cond(f *facts, v ssa.Value, val bool) {
 				token.LEQ: token.GTR, token.EQL: token.NEQ, token.NEQ: token.EQL,
 			}[op]
 		}
-		if op == token.NEQ {
+		if op == token.NEQ || op == token.EQL {
 			for _, pair := range [][2]ssa.Value{{v.X, v.Y}, {v.Y, v.X}} {
 				if c, ok := pair[1].(*ssa.Const); ok && c.IsNil() {
-					f.nonNil = append(f.nonNil, a.canon(pair[0]))
+					if op == token.NEQ {
+						f.nonNil = append(f.nonNil, a.canon(pair[0]))
+					} else {
+						f.isNil = append(f.isNil, a.canon(pair[0]))
+					}
 				}
 			}
 		}
@@ -259,8 +265,41 @@ func (a *analyzer) cond(f *facts, v ssa.Value, val bool) {
 			f.le(y, x, 0)
 		case token.EQL:
 			f.eq(x, y)
+		case token.NEQ:
+			var lt, gt facts
+			lt.le(x, y, -1)
+			gt.le(y, x, -1)
+			if len(lt.diffs) > 0 && len(gt.diffs) > 0 {
+				f.ors = append(f.ors, []facts{lt, gt})
+			}
 		}
 	}
+}
+
+// everyCase reports whether ok holds in every case of ctx that its facts
+// don't rule out.
+func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
+	for _, f := range ctx.cases() {
+		s := solve(f, a.pass.TypesSizes, terms...)
+		if s.infeasible || a.nilContradiction(f, s) {
+			continue
+		}
+		if !ok(f, s) {
+			return false
+		}
+	}
+	return true
+}
+
+// nilContradiction reports whether facts say that a value which is not nil
+// is nil.
+func (a *analyzer) nilContradiction(f facts, s *solved) bool {
+	for _, r := range f.isNil {
+		if a.nonNil(f, s, r) {
+			return true
+		}
+	}
+	return false
 }
 
 // canon returns what a value is, seeing through type changes, conversions that
@@ -445,61 +484,111 @@ func (a *analyzer) atom(at contract.Atom, slot func(contract.Slot) ssa.Value, ve
 	return a.lenRef(r, at.Kind)
 }
 
-// apply adds a predicate's facts, read in memory state ver, skipping parts
-// that mention a value that doesn't exist here, such as an unused result.
-func (a *analyzer) apply(f *facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) {
-	for _, d := range p.Diffs {
+// conj returns a conjunction's facts read in memory state ver, and whether
+// every part of it could be read. A part may mention a value that doesn't exist
+// here, such as an unused result.
+//
+// The bounds also come back as goals. Facts drop a bound between a term and
+// itself, which is either trivial or a contradiction, and dropping either only
+// weakens facts. A goal like len(xs) - len(xs) <= -1 is false, so goals keep
+// every bound.
+func (a *analyzer) conj(c contract.Conj, slot func(contract.Slot) ssa.Value, ver memVer) (facts, []goal, bool) {
+	var f facts
+	var goals []goal
+	all := true
+	for _, d := range c.Diffs {
 		x, ok1 := a.atom(d.X, slot, ver)
 		y, ok2 := a.atom(d.Y, slot, ver)
 		if ok1 && ok2 {
 			f.le(x, y, d.C)
+			goals = append(goals, goal{x, y, d.C})
+		} else {
+			all = false
 		}
 	}
-	for _, n := range p.Nils {
-		if v := slot(n.Slot); v != nil && !n.IsNil {
-			if r, ok := a.path(v, n.Path, ver); ok {
-				f.nonNil = append(f.nonNil, r)
-			}
+	for _, n := range c.Nils {
+		v := slot(n.Slot)
+		r, ok := ref{}, v != nil
+		if ok {
+			r, ok = a.path(v, n.Path, ver)
+		}
+		switch {
+		case !ok:
+			all = false
+		case n.IsNil:
+			f.isNil = append(f.isNil, r)
+		default:
+			f.nonNil = append(f.nonNil, r)
 		}
 	}
+	return f, goals, all
+}
+
+// apply adds a predicate's facts, read in memory state ver. Dropping a part
+// of a conjunction only weakens it, but dropping a case of a disjunction would
+// strengthen it, so a disjunction with a part that can't be read is dropped
+// whole.
+func (a *analyzer) apply(f *facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) {
+	if len(p.Cases) == 1 {
+		g, _, _ := a.conj(p.Cases[0], slot, ver)
+		f.concat(g)
+		return
+	}
+	var alts []facts
+	for _, c := range p.Cases {
+		g, _, all := a.conj(c, slot, ver)
+		if !all {
+			return
+		}
+		alts = append(alts, g)
+	}
+	f.ors = append(f.ors, alts)
 }
 
 // proves reports whether a predicate holds in ctx, reading memory in state
-// ver.
+// ver: in every case of ctx, one of the predicate's cases holds.
 func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) bool {
-	var goals [][2]lin
-	var ks []int64
+	type goalCase struct {
+		nils  facts
+		goals []goal
+	}
+	var cases []goalCase
 	var terms []term
-	for _, d := range p.Diffs {
-		x, ok1 := a.atom(d.X, slot, ver)
-		y, ok2 := a.atom(d.Y, slot, ver)
-		if !ok1 || !ok2 {
-			return false
+	for _, c := range p.Cases {
+		g, goals, all := a.conj(c, slot, ver)
+		if !all {
+			continue // a case that can't be read can't be proved
 		}
-		goals = append(goals, [2]lin{x, y})
-		ks = append(ks, d.C)
-		terms = append(terms, x.t, y.t)
-	}
-	s := solve(ctx, a.pass.TypesSizes, terms...)
-	for i, g := range goals {
-		if !s.holds(g[0], g[1], ks[i]) {
-			return false
+		cases = append(cases, goalCase{g, goals})
+		for _, gl := range goals {
+			terms = append(terms, gl.x.t, gl.y.t)
 		}
 	}
-	for _, n := range p.Nils {
-		v := slot(n.Slot)
-		if v == nil {
-			return false
-		}
-		r, ok := a.path(v, n.Path, ver)
-		if !ok {
-			return false
-		}
-		if n.IsNil {
-			if c, ok := r.v.(*ssa.Const); !ok || !c.IsNil() {
-				return false
+	return a.everyCase(ctx, terms, func(f facts, s *solved) bool {
+		for _, c := range cases {
+			if a.holdsAll(f, s, c.goals, c.nils) {
+				return true
 			}
-		} else if !a.nonNil(ctx, s, r) {
+		}
+		return false
+	})
+}
+
+// holdsAll reports whether every goal, and every nil test in g, follows from
+// f, solved as s.
+func (a *analyzer) holdsAll(f facts, s *solved, goals []goal, g facts) bool {
+	for _, gl := range goals {
+		if !s.holds(gl.x, gl.y, gl.c) {
+			return false
+		}
+	}
+	for _, r := range g.nonNil {
+		if !a.nonNil(f, s, r) {
+			return false
+		}
+	}
+	for _, r := range g.isNil {
+		if c, ok := r.v.(*ssa.Const); !(ok && c.IsNil()) && !slices.Contains(f.isNil, r) {
 			return false
 		}
 	}
@@ -546,21 +635,22 @@ func (a *analyzer) check(ctx facts, instr ssa.Instruction, msg string, goals ...
 		post.le(g.x, g.y, g.c)
 		terms = append(terms, g.x.t, g.y.t)
 	}
-	if a.noPanic {
-		s := solve(ctx, a.pass.TypesSizes, terms...)
+	if a.noPanic && !a.everyCase(ctx, terms, func(_ facts, s *solved) bool {
 		for _, g := range goals {
 			if !s.holds(g.x, g.y, g.c) {
-				a.report(instr, "NoPanic: cannot prove %s", msg)
-				break
+				return false
 			}
 		}
+		return true
+	}) {
+		a.report(instr, "NoPanic: cannot prove %s", msg)
 	}
 	return post
 }
 
 func (a *analyzer) checkNonNil(ctx facts, instr ssa.Instruction, v ssa.Value, what string) facts {
 	r := a.canon(v)
-	if a.noPanic && !a.nonNil(ctx, solve(ctx, a.pass.TypesSizes), r) {
+	if a.noPanic && !a.everyCase(ctx, nil, func(f facts, s *solved) bool { return a.nonNil(f, s, r) }) {
 		a.report(instr, "NoPanic: cannot prove %s is not nil", what)
 	}
 	return facts{nonNil: []ref{r}}
@@ -609,7 +699,7 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 					local.eq(x, v)
 				}
 			}
-			if a.nonNil(cx, solve(cx, a.pass.TypesSizes), a.canon(i.Val)) {
+			if val := a.canon(i.Val); a.everyCase(cx, nil, func(f facts, s *solved) bool { return a.nonNil(f, s, val) }) {
 				local.nonNil = append(local.nonNil, r)
 			}
 		case *ssa.MapUpdate:
@@ -716,8 +806,9 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 		if !ok || !a.noPanic {
 			return
 		}
-		s := solve(ctx(), a.pass.TypesSizes, y.t)
-		if !s.holds(lin{zero, 1}, y, 0) && !s.holds(y, lin{zero, -1}, 0) {
+		if !a.everyCase(ctx(), []term{y.t}, func(_ facts, s *solved) bool {
+			return s.holds(lin{zero, 1}, y, 0) || s.holds(y, lin{zero, -1}, 0)
+		}) {
 			a.report(v, "NoPanic: cannot prove the divisor is not zero")
 		}
 	case token.SHL, token.SHR:
@@ -753,13 +844,13 @@ func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
 	if !hasMax {
 		max = 1<<63 - 1
 	}
-	s := solve(ctx, a.pass.TypesSizes, xl.t)
-	var fits bool
-	if n >= 0 {
-		fits = s.holds(xl, lin{zero, max - n}, 0)
-	} else if lo, ok := sub(min, n); ok {
-		fits = s.holds(lin{zero, lo}, xl, 0)
-	}
+	fits := a.everyCase(ctx, []term{xl.t}, func(_ facts, s *solved) bool {
+		if n >= 0 {
+			return s.holds(xl, lin{zero, max - n}, 0)
+		}
+		lo, ok := sub(min, n)
+		return ok && s.holds(lin{zero, lo}, xl, 0)
+	})
 	if sum, ok := xl.plus(n); fits && ok {
 		a.at(v.Block()).eq(lin{term{contract.Value, ref{v: v}}, 0}, sum)
 	}
@@ -961,31 +1052,43 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 // along the given edges: v - y <= c if upper, else y - v <= c.
 func (a *analyzer) edgeBound(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, y term, upper bool) (int64, bool) {
 	var worst int64
-	for n, i := range edges {
+	found := false
+	for _, i := range edges {
 		pred := b.Preds[i]
 		v, ok := a.lin(phi.Edges[i])
 		if !ok {
 			return 0, false
 		}
-		s := solve(a.ctx(pred, a.local[pred]), a.pass.TypesSizes, v.t, y)
-		var c int64
-		if upper {
-			c, ok = s.bound(v.t, y)
-			if ok {
-				c, ok = add(c, v.k)
+		// The bound along an edge is the loosest over the cases its facts
+		// allow; a case they rule out bounds nothing.
+		for _, f := range a.ctx(pred, a.local[pred]).cases() {
+			s := solve(f, a.pass.TypesSizes, v.t, y)
+			if s.infeasible || a.nilContradiction(f, s) {
+				continue
 			}
-		} else {
-			c, ok = s.bound(y, v.t)
-			if ok {
-				c, ok = sub(c, v.k)
+			var c int64
+			if upper {
+				c, ok = s.bound(v.t, y)
+				if ok {
+					c, ok = add(c, v.k)
+				}
+			} else {
+				c, ok = s.bound(y, v.t)
+				if ok {
+					c, ok = sub(c, v.k)
+				}
+			}
+			if !ok {
+				return 0, false
+			}
+			if !found || c > worst {
+				worst, found = c, true
 			}
 		}
-		if !ok {
-			return 0, false
-		}
-		if n == 0 || c > worst {
-			worst = c
-		}
+	}
+	if !found {
+		// No edge can be taken, so the phi never gets a value.
+		return math.MinInt64, true
 	}
 	return worst, true
 }
@@ -1003,7 +1106,13 @@ func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []
 	}
 	seen := map[term]bool{zero: true}
 	out := []term{zero}
-	for _, d := range f.diffs {
+	diffs := f.diffs
+	for _, or := range f.ors {
+		for _, alt := range or {
+			diffs = append(diffs, alt.diffs...)
+		}
+	}
+	for _, d := range diffs {
 		for _, t := range []term{d.x, d.y} {
 			if seen[t] || t.r == (ref{v: phi}) {
 				continue
