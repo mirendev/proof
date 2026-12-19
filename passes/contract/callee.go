@@ -64,3 +64,23 @@ func (r *Result) FuncEffects(v ssa.Value) (Effect, bool) {
 		return 0, false
 	}
 }
+
+// CallPos returns where a call is in the source. go/ssa gives the call it
+// makes for a range over a func no position, so that call gets the position
+// of the range expression, as in for k := range seq.
+func CallPos(call ssa.CallInstruction) token.Pos {
+	if p := call.Pos(); p.IsValid() {
+		return p
+	}
+	for _, arg := range call.Common().Args {
+		if mc, ok := arg.(*ssa.MakeClosure); ok {
+			arg = mc.Fn
+		}
+		if fn, ok := arg.(*ssa.Function); ok {
+			if rng, ok := fn.Syntax().(*ast.RangeStmt); ok {
+				return rng.X.Pos()
+			}
+		}
+	}
+	return token.NoPos
+}

@@ -12,6 +12,7 @@ import (
 	"go/types"
 	"reflect"
 	"slices"
+	"strings"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
@@ -63,18 +64,87 @@ type Inferences struct {
 type Inferred struct {
 	Effects contract.Effect
 	Funcs   contract.ParamEffects // Scoped parameters, by index
+	// Results describes the func results that every return gives as a
+	// closure of the function, sorted by index.
+	Results []ResultEffects
+}
+
+// ResultEffects is what calling a func result keeps, apart from what its
+// Scoped parameters do, and which of its parameters are Scoped. A caller
+// checks what it passes for those, as for an iterator's yield.
+type ResultEffects struct {
+	Index   int
+	Effects contract.Effect
+	Funcs   contract.ParamEffects
 }
 
 func (*Inferred) AFact() {}
 
 func (i *Inferred) String() string {
-	s := fmt.Sprintf("inferred(%v", i.Effects)
-	for k := range 8 {
-		if e, ok := i.Funcs[k]; ok {
-			s += fmt.Sprintf(" func%d=%v", k, e)
+	s := fmt.Sprintf("inferred(%v", i.Effects) + funcsString(i.Funcs, " ")
+	for _, r := range i.Results {
+		s += fmt.Sprintf(" res%d=%v", r.Index, r.Effects)
+		if f := funcsString(r.Funcs, ""); f != "" {
+			s += "(" + strings.TrimSpace(f) + ")"
 		}
 	}
 	return s + ")"
+}
+
+func funcsString(funcs contract.ParamEffects, sep string) string {
+	s := ""
+	for k := range 8 {
+		if e, ok := funcs[k]; ok {
+			s += fmt.Sprintf("%sfunc%d=%v", sep, k, e)
+			sep = " "
+		}
+	}
+	return s
+}
+
+// A FuncResult describes calling a func value that a function returned.
+type FuncResult struct {
+	Name    string          // what the message calls it
+	Effects contract.Effect // what the call keeps, apart from its Scoped parameters
+	Funcs   contract.ParamEffects
+	Table   bool // from the standard library table rather than inference
+}
+
+// FuncResult reports what calling v keeps, when v is a func that a call
+// returned and the callee's table entry or inferred fact describes it.
+func (r *Inferences) FuncResult(v ssa.Value) (FuncResult, bool) {
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	if fn, e, ok := contract.StdIterator(v); ok {
+		return FuncResult{"the iterator from " + fn.FullName(), e, contract.ParamEffects{0: contract.Scoped}, true}, true
+	}
+	index := 0
+	if x, ok := v.(*ssa.Extract); ok {
+		v, index = x.Tuple, x.Index
+	}
+	call, ok := v.(*ssa.Call)
+	if !ok || call.Call.IsInvoke() || call.Call.StaticCallee() == nil {
+		return FuncResult{}, false
+	}
+	obj, ok := call.Call.StaticCallee().Object().(*types.Func)
+	if !ok {
+		return FuncResult{}, false
+	}
+	inf := r.inferredOf(obj.Origin())
+	if inf == nil {
+		return FuncResult{}, false
+	}
+	for _, re := range inf.Results {
+		if re.Index == index {
+			return FuncResult{"the func returned by " + obj.Origin().FullName(), re.Effects, re.Funcs, false}, true
+		}
+	}
+	return FuncResult{}, false
 }
 
 // inferable lists the effects that this pass can infer from a body alone.
@@ -166,7 +236,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if c == nil || c.Effects == 0 || c.Trusted != "" {
 			continue
 		}
-		check(res, cres, fn, c.Effects, rep)
+		check(res, cres, fn, c.Effects, rep, nil)
 	}
 	recursion(pass, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -256,31 +326,23 @@ func runInfer(pass *analysis.Pass) (any, error) {
 		calls(fn)
 	}
 
-	queue := slices.Clone(fns)
-	queued := map[*ssa.Function]bool{}
+	// A func result whose every return is a closure of the function gets a
+	// fact: what calling it keeps apart from its Scoped parameters.
+	results := map[*ssa.Function]map[int][]*ssa.Function{}
 	for _, fn := range fns {
-		queued[fn] = true
-	}
-	for len(queue) > 0 {
-		fn := queue[0]
-		queue = queue[1:]
-		queued[fn] = false
-		obj := fn.Object().(*types.Func)
-		inf := infs.inferred[obj]
-		if inf.Effects == 0 {
-			continue
-		}
-		var lost contract.Effect
-		check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l })
-		if lost &= inf.Effects; lost == 0 {
-			continue
-		}
-		inf.Effects &^= lost
-		for _, c := range callers[obj] {
-			if !queued[c] {
-				queued[c] = true
-				queue = append(queue, c)
+		inf := infs.inferred[fn.Object().(*types.Func)]
+		for i, cs := range resultClosures(fn) {
+			if results[fn] == nil {
+				results[fn] = map[int][]*ssa.Function{}
 			}
+			results[fn][i] = cs
+			re := ResultEffects{Index: i, Effects: inferable, Funcs: contract.ParamEffects{}}
+			for k, p := range cs[0].Params {
+				if _, ok := p.Type().Underlying().(*types.Signature); ok {
+					re.Funcs[k] = contract.Scoped
+				}
+			}
+			inf.Results = append(inf.Results, re)
 		}
 	}
 
@@ -299,17 +361,80 @@ func runInfer(pass *analysis.Pass) (any, error) {
 			}
 		}
 	}
+	keeps := func(v ssa.Value) bool {
+		kept := true
+		scoped(res, v, "", token.NoPos, func(contract.Effect, token.Pos, string, ...any) { kept = false })
+		return kept
+	}
 	for changed := true; changed; {
 		changed = false
 		for _, fn := range fns {
 			inf := infs.inferred[fn.Object().(*types.Func)]
 			for i := range inf.Funcs {
-				kept := true
-				scoped(res, fn.Params[i], "", token.NoPos, func(contract.Effect, token.Pos, string, ...any) { kept = false })
-				if !kept {
+				if !keeps(fn.Params[i]) {
 					delete(inf.Funcs, i)
 					changed = true
 				}
+			}
+			for j := range inf.Results {
+				re := &inf.Results[j]
+				for k := range re.Funcs {
+					for _, c := range results[fn][re.Index] {
+						if re.Funcs[k] != 0 && !keeps(c.Params[k]) {
+							delete(re.Funcs, k)
+							changed = true
+						}
+					}
+				}
+			}
+		}
+	}
+
+	queue := slices.Clone(fns)
+	queued := map[*ssa.Function]bool{}
+	for _, fn := range fns {
+		queued[fn] = true
+	}
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		queued[fn] = false
+		obj := fn.Object().(*types.Func)
+		inf := infs.inferred[obj]
+		changed := false
+		if inf.Effects != 0 {
+			var lost contract.Effect
+			check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, nil)
+			if lost &= inf.Effects; lost != 0 {
+				inf.Effects &^= lost
+				changed = true
+			}
+		}
+		for j := range inf.Results {
+			re := &inf.Results[j]
+			for _, c := range results[fn][re.Index] {
+				if re.Effects == 0 {
+					break
+				}
+				free := map[ssa.Value]bool{}
+				for k := range re.Funcs {
+					free[c.Params[k]] = true
+				}
+				var lost contract.Effect
+				check(res, cres, c, re.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, free)
+				if lost &= re.Effects; lost != 0 {
+					re.Effects &^= lost
+					changed = true
+				}
+			}
+		}
+		if !changed {
+			continue
+		}
+		for _, c := range callers[obj] {
+			if !queued[c] {
+				queued[c] = true
+				queue = append(queue, c)
 			}
 		}
 	}
@@ -320,7 +445,17 @@ func runInfer(pass *analysis.Pass) (any, error) {
 		if len(inf.Funcs) == 0 {
 			inf.Funcs = nil
 		}
-		if inf.Effects != 0 || inf.Funcs != nil {
+		var kept []ResultEffects
+		for _, re := range inf.Results {
+			if len(re.Funcs) == 0 {
+				re.Funcs = nil
+			}
+			if re.Effects != 0 || re.Funcs != nil {
+				kept = append(kept, re)
+			}
+		}
+		inf.Results = kept
+		if inf.Effects != 0 || inf.Funcs != nil || inf.Results != nil {
 			pass.ExportObjectFact(obj, inf)
 		}
 	}
@@ -620,7 +755,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		return
 	}
 	if _, ok := fn.Syntax().(*ast.FuncLit); ok {
-		check(res, cres, fn, want, reportTo(pass)) // a closure keeps it by its body
+		check(res, cres, fn, want, reportTo(pass), nil) // a closure keeps it by its body
 		return
 	}
 	obj, ok := fn.Object().(*types.Func)
@@ -674,12 +809,18 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.
 	return have | assumed
 }
 
-func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter) {
+// check reports what fn does that want forbids. Calls to the parameters in
+// free are left to fn's caller, as calls to an iterator's yield are.
+func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
+	returned := returnedOnly(fn)
 	for _, anon := range fn.AnonFuncs {
 		if lit, ok := anon.Syntax().(*ast.FuncLit); ok && cres.Predicates[lit] {
 			continue // a predicate never runs
 		}
-		check(res, cres, anon, want, rep)
+		if returned[anon] {
+			continue // it runs only when the caller calls the result
+		}
+		check(res, cres, anon, want, rep, free)
 	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -694,7 +835,7 @@ func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.E
 				rep(eff&want, pos, "%s: %s", eff&want, why)
 			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
-				checkCall(res, cres, call, want, pos, rep)
+				checkCall(res, cres, call, want, pos, rep, free)
 			}
 		}
 	}
@@ -758,11 +899,9 @@ func position(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	if p := instr.Pos(); p.IsValid() {
 		return p
 	}
-	// The call go/ssa makes for a range over a func has no position; the
-	// iterator, as in slices.Values(xs), has one.
 	if call, ok := instr.(ssa.CallInstruction); ok {
-		if v, ok := call.Common().Value.(ssa.Instruction); ok && v.Pos().IsValid() {
-			return v.Pos()
+		if p := contract.CallPos(call); p.IsValid() {
+			return p
 		}
 	}
 	if v, ok := instr.(ssa.Value); ok && v.Referrers() != nil {
@@ -819,6 +958,106 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 	return 0, ""
 }
 
+// resultClosures returns, for each func result of fn that every return gives
+// as a closure of fn, those closures.
+func resultClosures(fn *ssa.Function) map[int][]*ssa.Function {
+	sig := fn.Signature
+	var rets []*ssa.Return
+	for _, b := range fn.Blocks {
+		if r, ok := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ok {
+			rets = append(rets, r)
+		}
+	}
+	if len(rets) == 0 {
+		return nil
+	}
+	out := map[int][]*ssa.Function{}
+	for i := range sig.Results().Len() {
+		if _, ok := sig.Results().At(i).Type().Underlying().(*types.Signature); !ok {
+			continue
+		}
+		var cs []*ssa.Function
+		for _, r := range rets {
+			v := r.Results[i]
+			for {
+				ct, ok := v.(*ssa.ChangeType)
+				if !ok {
+					break
+				}
+				v = ct.X
+			}
+			if mc, ok := v.(*ssa.MakeClosure); ok {
+				v = mc.Fn
+			}
+			c, ok := v.(*ssa.Function)
+			if !ok || c.Parent() != fn {
+				cs = nil
+				break
+			}
+			cs = append(cs, c)
+		}
+		if cs != nil {
+			out[i] = cs
+		}
+	}
+	return out
+}
+
+// returnedOnly returns the closures of fn that it only returns, which run
+// only when its caller calls them.
+func returnedOnly(fn *ssa.Function) map[*ssa.Function]bool {
+	out := map[*ssa.Function]bool{}
+	for _, a := range fn.AnonFuncs {
+		out[a] = true
+	}
+	var onlyReturned func(v ssa.Value) bool
+	onlyReturned = func(v ssa.Value) bool {
+		refs := v.Referrers()
+		if refs == nil {
+			return false
+		}
+		for _, r := range *refs {
+			switch r := r.(type) {
+			case *ssa.Return, *ssa.DebugRef:
+			case *ssa.ChangeType:
+				if !onlyReturned(r) {
+					return false
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if mc, ok := instr.(*ssa.MakeClosure); ok {
+				if a := mc.Fn.(*ssa.Function); !onlyReturned(mc) {
+					out[a] = false
+				}
+				continue
+			}
+			for _, op := range instr.Operands(nil) {
+				a, ok := (*op).(*ssa.Function)
+				if !ok || !out[a] {
+					continue
+				}
+				// A closure without free variables is used as a value.
+				switch i := instr.(type) {
+				case *ssa.Return, *ssa.DebugRef:
+				case *ssa.ChangeType:
+					if !onlyReturned(i) {
+						out[a] = false
+					}
+				default:
+					out[a] = false
+				}
+			}
+		}
+	}
+	return out
+}
+
 // nested reports whether v is a closure defined inside the function being
 // checked, which check covers with it.
 func nested(v ssa.Value) bool {
@@ -856,7 +1095,10 @@ func fresh(addr ssa.Value) bool {
 	}
 }
 
-func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos, rep reporter) {
+func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos, rep reporter, free map[ssa.Value]bool) {
+	if free[call.Common().Value] {
+		return
+	}
 	if _, ok := call.(*ssa.Go); ok {
 		want &^= contract.NoBlock | contract.NoPanic | contract.Terminates // the callee runs on another goroutine
 		if want == 0 {
@@ -891,18 +1133,24 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 		}
 		return
 	}
-	if it, e, ok := contract.StdIterator(common.Value); ok {
-		if missing := want &^ e; missing != 0 {
-			rep(missing, pos, "%s: calls an iterator from %s, which does not promise %s", missing, it.FullName(), missing)
+	if fr, ok := res.FuncResult(common.Value); ok {
+		if missing := want &^ fr.Effects; missing != 0 {
+			rep(missing, pos, "%s: calls %s, which does not promise %s", missing, fr.Name, missing)
 		}
-		if assumed := want & e; assumed != 0 {
-			res.TrustedCalls = append(res.TrustedCalls, TrustedCall{Pos: pos, Callee: "the iterator from " + it.FullName(), Effects: assumed})
+		if kept := want & fr.Effects; kept != 0 {
+			tc := TrustedCall{Pos: pos, Callee: fr.Name, Effects: kept}
+			if fr.Table {
+				res.TrustedCalls = append(res.TrustedCalls, tc)
+			} else {
+				res.InferredCalls = append(res.InferredCalls, tc)
+			}
 		}
-		// yield runs during the call. A closure of this function, such as
-		// a range loop's body, is checked with it; anything else can't be.
-		for _, arg := range common.Args {
-			if !nested(arg) {
-				rep(want, pos, "%s: can't show that the yield passed to the iterator from %s promises %s", want, it.FullName(), want)
+		// Scoped parameters run during the call. A closure of this
+		// function, such as a range loop's body, is checked with it;
+		// anything else can't be.
+		for k, arg := range common.Args {
+			if fr.Funcs[k]&contract.Scoped != 0 && !nested(arg) {
+				rep(want, pos, "%s: can't show that the function passed to %s promises %s", want, fr.Name, want)
 			}
 		}
 		return

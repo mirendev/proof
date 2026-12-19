@@ -2,6 +2,7 @@ package cb
 
 import (
 	"b"
+	"iter"
 	"maps"
 	"slices"
 	"sort"
@@ -223,13 +224,20 @@ func keysOf(m map[string]int) func(func(string) bool) {
 
 func RangeUnknown(m map[string]int) {
 	constrain.NoBlock()
-	// keysOf's closure calls yield, which could do anything, and the
-	// iterator it returns isn't in the table.
-	for range keysOf(m) { // want `NoBlock: calls cb.keysOf, which does not promise NoBlock` `NoBlock: dynamic call through func\(func\(string\) bool\)`
+	// keysOf's result is a closure that only reads m and calls yield, so
+	// inference describes it like an iterator in the table.
+	for range keysOf(m) {
+	}
+}
+
+// An iterator passed in could do anything.
+func RangeParam(seq iter.Seq[int]) {
+	constrain.NoBlock()
+	for range seq { // want `NoBlock: dynamic call through iter.Seq\[int\]`
 	}
 }
 
 func PassedYield(xs []int, yield func(int) bool) {
 	constrain.NoBlock()
-	slices.Values(xs)(yield) // want `NoBlock: can't show that the yield passed to the iterator from slices.Values promises NoBlock`
+	slices.Values(xs)(yield) // want `NoBlock: can't show that the function passed to the iterator from slices.Values promises NoBlock`
 }

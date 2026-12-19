@@ -106,9 +106,10 @@ func ForwardsToKeeper(f func()) { // want ForwardsToKeeper:`^inferred\(NoBlock\|
 
 func keeper(f func()) { keep = f } // want keeper:`^inferred\(NoBlock\|NoAlloc\)$`
 
-// Capturing f allocates a closure that may call it later, so nothing is
-// inferred.
-func Captures(f func()) func() {
+// Capturing f allocates a closure, which runs only when the caller calls
+// it; the closure calls f through a captured variable, so its result gets
+// nothing.
+func Captures(f func()) func() { // want Captures:`^inferred\(NoBlock\|NoWrite\)$`
 	return func() { f() }
 }
 
@@ -121,3 +122,51 @@ func Starts(f func()) { // want Starts:`^inferred\(NoBlock\)$`
 func asm(n int) int
 
 func CallsAsm(n int) int { return asm(n) }
+
+// A closure that is only returned doesn't run in the function that makes
+// it, so keysOf keeps NoBlock and NoWrite. Calling its result keeps
+// NoBlock, NoAlloc and NoWrite apart from yield, which it calls only during
+// the call.
+func keysOf(m map[string]int) func(func(string) bool) { // want keysOf:`^inferred\(NoBlock\|NoWrite res0=NoBlock\|NoAlloc\|NoWrite\(func0=Scoped\)\)$`
+	return func(yield func(string) bool) {
+		for k := range m {
+			if !yield(k) {
+				return
+			}
+		}
+	}
+}
+
+// Every return must give a closure whose call keeps the effect.
+func either(b bool) func() { // want either:`^inferred\(NoBlock\|NoAlloc\|NoWrite res0=NoAlloc\)$`
+	if b {
+		return func() { g++ }
+	}
+	return func() { ch <- 1 }
+}
+
+// A result that isn't always a closure of this function gets nothing.
+func passThrough(f func()) func() { return f } // want passThrough:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+// A closure that the function also calls runs in it.
+func callsAndReturns() func() { // want callsAndReturns:`^inferred\(NoAlloc res0=NoAlloc\)$`
+	f := func() { ch <- 1 }
+	f()
+	return f
+}
+
+// Ranging over a local iterator from this package uses its result fact.
+func SumKeys(m map[string]int) int { // want SumKeys:`^inferred\(NoBlock\|NoWrite\)$`
+	n := 0
+	for k := range keysOf(m) {
+		n += len(k)
+	}
+	return n
+}
+
+// What the loop body does counts: this one writes a global.
+func WriteKeys(m map[string]int) { // want WriteKeys:`^inferred\(NoBlock\)$`
+	for k := range keysOf(m) {
+		g = len(k)
+	}
+}

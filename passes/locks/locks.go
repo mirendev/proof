@@ -407,10 +407,13 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 		}
 		return &Acquires{Max: -1, Unknown: true}
 	}
-	if _, _, ok := contract.StdIterator(common.Value); ok {
-		// The iterator takes no locks; withArgs charges what its yield
-		// takes.
-		return &Acquires{Max: -1}
+	if fr, ok := c.infs.FuncResult(common.Value); ok {
+		// A func result that keeps NoBlock, such as an iterator, takes no
+		// locks; withArgs charges what its Scoped parameters take.
+		if fr.Effects&contract.NoBlock != 0 {
+			return &Acquires{Max: -1}
+		}
+		return &Acquires{Max: -1, Unknown: true}
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
@@ -457,11 +460,11 @@ func (c *checker) withArgs(common *ssa.CallCommon, sub *Acquires) *Acquires {
 }
 
 // funcsOf returns what a static callee's func parameters promise, from its
-// contract, the standard library tables, or inference. A table iterator calls
-// its yield, parameter 0, only during the call.
+// contract, the standard library tables, or inference. A func result, such as
+// an iterator, has Scoped parameters from the table or inference too.
 func (c *checker) funcsOf(common *ssa.CallCommon) map[int]contract.Effect {
-	if _, _, ok := contract.StdIterator(common.Value); ok {
-		return map[int]contract.Effect{0: contract.Scoped}
+	if fr, ok := c.infs.FuncResult(common.Value); ok {
+		return fr.Funcs
 	}
 	if common.IsInvoke() || common.StaticCallee() == nil {
 		return nil
@@ -491,8 +494,9 @@ func (c *checker) funcValue(v ssa.Value) *Acquires {
 	if fn, ok := v.(*ssa.Function); ok {
 		return c.summary(&ssa.CallCommon{Value: fn})
 	}
-	if _, _, ok := contract.StdIterator(v); ok {
-		// Whoever calls it supplies yield and is charged for it.
+	if fr, ok := c.infs.FuncResult(v); ok && fr.Effects&contract.NoBlock != 0 {
+		// Whoever calls it supplies its Scoped arguments and is charged
+		// for them.
 		return &Acquires{Max: -1}
 	}
 	return c.summary(&ssa.CallCommon{Value: v})
@@ -670,13 +674,11 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		return
 	}
 	common := call.Common()
-	if v, ok := common.Value.(ssa.Instruction); ok && report != nil && !instr.Pos().IsValid() && v.Pos().IsValid() {
-		// go/ssa gives the call it makes for a range over a func no
-		// position; the iterator, as in slices.Values(xs), has one.
+	if at := contract.CallPos(call); report != nil && !instr.Pos().IsValid() && at.IsValid() {
 		inner := report
 		report = func(pos token.Pos, format string, args ...any) {
 			if !pos.IsValid() {
-				pos = v.Pos()
+				pos = at
 			}
 			inner(pos, format, args...)
 		}
@@ -781,9 +783,9 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		case sub.Unknown:
 			report(instr.Pos(), "calls through an unknown target while holding %s (level %d), which may acquire any lock", c.info[lowest].name, c.info[lowest].level)
 		case sub.Max >= c.info[lowest].level:
-			name := "an iterator"
-			if fn, _, ok := contract.StdIterator(common.Value); ok {
-				name = "an iterator from " + fn.FullName()
+			name := "a func value"
+			if fr, ok := c.infs.FuncResult(common.Value); ok {
+				name = fr.Name
 			} else if callee := common.StaticCallee(); callee != nil {
 				name = callee.Name()
 			}

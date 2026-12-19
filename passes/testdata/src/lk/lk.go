@@ -647,7 +647,7 @@ func (c *Counter) SortedUnder(xs []int) []int { // want SortedUnder:`acquires\(m
 
 func (c *Counter) RangeDeposit(k *Bank, xs []int) { // want RangeDeposit:`acquires\(max=3 unknown=false\)`
 	c.mu.Lock()
-	for range slices.Values(xs) { // want `calls an iterator from slices.Values, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
+	for range slices.Values(xs) { // want `calls the iterator from slices.Values, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
 		k.Deposit(1)
 	}
 	c.mu.Unlock()
@@ -663,10 +663,26 @@ func keysOf(m map[string]int) func(func(string) bool) {
 	}
 }
 
-// An iterator from a function the table doesn't list could do anything.
-func (c *Counter) RangeLocal(m map[string]int) { // want RangeLocal:`acquires\(max=2 unknown=true\)`
+// keysOf's result only reads m and calls yield, so inference gives it the
+// same contract as an iterator in the table.
+func (c *Counter) RangeLocal(m map[string]int) { // want RangeLocal:`acquires\(max=2 unknown=false\)`
 	c.mu.Lock()
-	for range keysOf(m) { // want `calls through an unknown target while holding c.mu`
+	for range keysOf(m) {
+		c.n++
+	}
+	c.mu.Unlock()
+}
+
+var waits chan int
+
+// An iterator that may block may take any lock.
+func waiting() func(func(int) bool) {
+	return func(yield func(int) bool) { yield(<-waits) }
+}
+
+func (c *Counter) RangeWaiting() { // want RangeWaiting:`acquires\(max=2 unknown=true\)`
+	c.mu.Lock()
+	for range waiting() { // want `calls through an unknown target while holding c.mu`
 	}
 	c.mu.Unlock()
 }
