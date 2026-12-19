@@ -158,6 +158,18 @@ func rootIdent(e ast.Expr) *ast.Ident {
 // typeBlock reads a func _() block of GuardedBy and LockLevel calls about
 // variables that it declares.
 func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
+	// A func _() without constrain calls is someone else's, such as the
+	// compile-time checks that stringer generates.
+	uses := false
+	ast.Inspect(decl.Body, func(n ast.Node) bool {
+		if call, _ := constrainCall(pass.TypesInfo, n); call != nil {
+			uses = true
+		}
+		return !uses
+	})
+	if !uses {
+		return
+	}
 	for _, stmt := range decl.Body.List {
 		switch s := stmt.(type) {
 		case *ast.DeclStmt:

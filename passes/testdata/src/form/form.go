@@ -161,3 +161,17 @@ func _() {
 	var s Sink
 	constrain.Method(s.Put, constrain.NoBlock, constrain.Scoped) // want `constrain.Method can't promise Scoped`
 }
+
+type Color int
+
+const (
+	Red Color = iota
+	Blue
+)
+
+// What stringer generates: not a contract block, so it's left alone.
+func _() {
+	var x [1]struct{}
+	_ = x[Red-0]
+	_ = x[Blue-1]
+}

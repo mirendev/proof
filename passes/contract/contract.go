@@ -106,6 +106,35 @@ var Analyzer = &analysis.Analyzer{
 	Run:        run,
 }
 
+// probe adds the effects it names, such as "NoPanic", to every function that
+// isn't Trusted, so that the proofs run on code that has no contracts. The
+// corpus uses it to exercise the passes on real modules; its findings measure
+// how much the prover can show, not bugs.
+var probe string
+
+func init() {
+	Analyzer.Flags.StringVar(&probe, "probe", "", "comma-separated effects, such as NoPanic, to add to every function that isn't Trusted")
+}
+
+func probeEffects() (Effect, error) {
+	var e Effect
+	for _, name := range strings.Split(probe, ",") {
+		name = strings.TrimSpace(name)
+		if name == "" {
+			continue
+		}
+		f, ok := effectNames[name]
+		if !ok || f == Scoped {
+			return 0, fmt.Errorf("-probe: unknown effect %q", name)
+		}
+		if f == Terminates {
+			f |= NoBlock
+		}
+		e |= f
+	}
+	return e, nil
+}
+
 func constrainCall(info *types.Info, n ast.Node) (*ast.CallExpr, string) {
 	call, ok := n.(*ast.CallExpr)
 	if !ok {
@@ -131,6 +160,10 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+	probed, err := probeEffects()
+	if err != nil {
+		return nil, err
+	}
 
 	ins.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {
 		decl := n.(*ast.FuncDecl)
@@ -176,6 +209,9 @@ func run(pass *analysis.Pass) (any, error) {
 			return true
 		})
 
+		if probed != 0 && c.Trusted == "" {
+			c.Effects, declared = c.Effects|probed, true
+		}
 		if declared && obj != nil {
 			res.Contracts[obj] = c
 			pass.ExportObjectFact(obj, c)
