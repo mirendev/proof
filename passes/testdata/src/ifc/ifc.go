@@ -92,7 +92,7 @@ func Conversions(c chan int, x any, lo Loose, h Holder) Reader {
 	}
 	useLener(&strings.Builder{})
 	useSizer(GoodSize{})
-	useSizer(Size{}) // want `NoBlock\|NoPanic: converts ifc.Size to b.Sizer, but \(ifc.Size\).Size does not promise NoBlock\|NoPanic`
+	useSizer(Size{}) // want `^NoPanic: converts ifc.Size to b.Sizer, but \(ifc.Size\).Size does not promise NoPanic$`
 	useLoose(Loud{c})
 	return Loud{c} // want `converts ifc.Loud to ifc.Reader`
 }

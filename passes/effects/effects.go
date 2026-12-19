@@ -6,6 +6,7 @@
 package effects
 
 import (
+	"fmt"
 	"go/ast"
 	"go/token"
 	"go/types"
@@ -22,14 +23,117 @@ import (
 var Analyzer = &analysis.Analyzer{
 	Name:       "effects",
 	Doc:        "prove NoBlock, NoPanic, NoAlloc and NoWrite contracts",
-	Requires:   []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	Requires:   []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, Infer},
 	ResultType: reflect.TypeOf((*Result)(nil)),
 	Run:        run,
 }
 
-// Result lists the calls whose effects were taken from the trusted table.
+// Infer infers effects and Scoped parameters for every function, including
+// those in packages that don't use constrain, and exports them as facts. go
+// vet runs it over every dependency and caches its facts with the package.
+var Infer = &analysis.Analyzer{
+	Name:       "infer",
+	Doc:        "infer the effects and Scoped parameters that function bodies keep",
+	Requires:   []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	ResultType: reflect.TypeOf((*Inferences)(nil)),
+	FactTypes:  []analysis.Fact{(*Inferred)(nil)},
+	Run:        runInfer,
+}
+
+// Result lists the calls whose effects were taken from the trusted table or
+// inferred from the callee's body.
 type Result struct {
-	TrustedCalls []TrustedCall
+	TrustedCalls  []TrustedCall
+	InferredCalls []TrustedCall
+	*Inferences
+}
+
+// Inferences tells later passes what functions promise, by contract or by
+// inference.
+type Inferences struct {
+	pass     *analysis.Pass
+	cres     *contract.Result
+	inferred map[*types.Func]*Inferred // this package's functions
+}
+
+// Inferred is the fact exported for a function whose body keeps effects or
+// keeps func parameters Scoped without saying so. It describes the body
+// that was built, so it holds for that build, not as a promise for later
+// versions.
+type Inferred struct {
+	Effects contract.Effect
+	Funcs   contract.ParamEffects // Scoped parameters, by index
+}
+
+func (*Inferred) AFact() {}
+
+func (i *Inferred) String() string {
+	s := fmt.Sprintf("inferred(%v", i.Effects)
+	for k := range 8 {
+		if e, ok := i.Funcs[k]; ok {
+			s += fmt.Sprintf(" func%d=%v", k, e)
+		}
+	}
+	return s + ")"
+}
+
+// inferable lists the effects that this pass can infer from a body alone.
+// NoPanic also needs the proofs in obligations that indexes and dereferences
+// can't panic, and Terminates needs its proofs that loops end.
+const inferable = contract.NoBlock | contract.NoAlloc | contract.NoWrite
+
+// inferredOf returns what was inferred for fn, in this package or another.
+func (r *Inferences) inferredOf(fn *types.Func) *Inferred {
+	if inf := r.inferred[fn]; inf != nil {
+		return inf
+	}
+	if fn.Pkg() != r.pass.Pkg {
+		var inf Inferred
+		if r.pass.ImportObjectFact(fn, &inf) {
+			return &inf
+		}
+	}
+	return nil
+}
+
+// Effects returns the effects fn promises by its contract or that were
+// inferred from its body. It doesn't include the standard library table.
+func (r *Inferences) Effects(fn *types.Func) contract.Effect {
+	fn = fn.Origin()
+	e := contractOf(r.cres, fn)
+	if inf := r.inferredOf(fn); inf != nil {
+		e |= inf.Effects
+	}
+	return e
+}
+
+// FuncsOf returns what fn's func parameters promise, by parameter index,
+// from its contract, the standard library table, and inference.
+func (r *Inferences) FuncsOf(fn *types.Func) contract.ParamEffects {
+	fn = fn.Origin()
+	declared := r.cres.FuncsOf(fn)
+	inf := r.inferredOf(fn)
+	if inf == nil || len(inf.Funcs) == 0 {
+		return declared
+	}
+	out := contract.ParamEffects{}
+	for i, e := range declared {
+		out[i] = e
+	}
+	for i, e := range inf.Funcs {
+		out[i] |= e
+	}
+	return out
+}
+
+// A reporter receives what a body does that it may not: the effects it loses
+// and why.
+type reporter func(lost contract.Effect, pos token.Pos, format string, args ...any)
+
+func reportTo(pass *analysis.Pass) reporter {
+	return func(_ contract.Effect, pos token.Pos, format string, args ...any) {
+		pass.Reportf(pos, format, args...)
+	}
 }
 
 // TrustedCall is a call that a contract relies on without proof, because its
@@ -51,9 +155,10 @@ var trusted = map[contract.Effect]map[string]bool{
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	res := &Result{}
 	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
 	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
+	res := &Result{Inferences: pass.ResultOf[Infer].(*Inferences)}
+	rep := reportTo(pass)
 
 	for _, fn := range ssaRes.SrcFuncs {
 		obj, _ := fn.Object().(*types.Func)
@@ -61,7 +166,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if c == nil || c.Effects == 0 || c.Trusted != "" {
 			continue
 		}
-		check(pass, res, cres, fn, c.Effects)
+		check(res, cres, fn, c.Effects, rep)
 	}
 	recursion(pass, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -69,7 +174,7 @@ func run(pass *analysis.Pass) (any, error) {
 			if c := cres.Contracts[obj]; c != nil && c.Trusted == "" {
 				for i, e := range c.Funcs {
 					if e&contract.Scoped != 0 && i < len(fn.Params) {
-						scoped(pass, cres, fn.Params[i], fn.Params[i].Name(), fn.Params[i].Pos())
+						scoped(res, fn.Params[i], fn.Params[i].Name(), fn.Params[i].Pos(), rep)
 					}
 				}
 			}
@@ -97,6 +202,129 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return res, nil
+}
+
+// infer finds, for every function of the package that isn't Trusted, the
+// effects its body keeps and the func parameters it keeps Scoped, and exports
+// them as facts. Functions that call each other are solved together: each
+// starts with every effect and loses those its body breaks, given what its
+// callees still keep, until nothing changes. A cycle of calls keeps an effect
+// only when no function in it breaks the effect, which is the right answer
+// for these effects.
+func runInfer(pass *analysis.Pass) (any, error) {
+	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
+	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
+	infs := &Inferences{pass: pass, cres: cres, inferred: map[*types.Func]*Inferred{}}
+	// The checks record calls that rely on the trusted table in res, which
+	// is thrown away; effects records those its contracts rely on.
+	res := &Result{Inferences: infs}
+	var fns []*ssa.Function
+	callers := map[*types.Func][]*ssa.Function{}
+	for _, fn := range ssaRes.SrcFuncs {
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || fn.Parent() != nil || obj.Name() == "_" {
+			continue
+		}
+		if len(fn.Blocks) == 0 {
+			// Declared without a body: written in assembly or linked
+			// from elsewhere, so there is nothing to infer from. This
+			// includes the runtime's semaphores under sync.Mutex.
+			continue
+		}
+		if c := cres.Contracts[obj]; c != nil && c.Trusted != "" {
+			continue // its contract is what callers get
+		}
+		infs.inferred[obj] = &Inferred{Effects: inferable}
+		fns = append(fns, fn)
+		var calls func(f *ssa.Function)
+		calls = func(f *ssa.Function) {
+			for _, b := range f.Blocks {
+				for _, instr := range b.Instrs {
+					if call, ok := instr.(ssa.CallInstruction); ok {
+						if callee := call.Common().StaticCallee(); callee != nil && callee.Parent() == nil {
+							if to, ok := callee.Object().(*types.Func); ok && to.Pkg() == pass.Pkg {
+								callers[to.Origin()] = append(callers[to.Origin()], fn)
+							}
+						}
+					}
+				}
+			}
+			for _, anon := range f.AnonFuncs {
+				calls(anon)
+			}
+		}
+		calls(fn)
+	}
+
+	queue := slices.Clone(fns)
+	queued := map[*ssa.Function]bool{}
+	for _, fn := range fns {
+		queued[fn] = true
+	}
+	for len(queue) > 0 {
+		fn := queue[0]
+		queue = queue[1:]
+		queued[fn] = false
+		obj := fn.Object().(*types.Func)
+		inf := infs.inferred[obj]
+		if inf.Effects == 0 {
+			continue
+		}
+		var lost contract.Effect
+		check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l })
+		if lost &= inf.Effects; lost == 0 {
+			continue
+		}
+		inf.Effects &^= lost
+		for _, c := range callers[obj] {
+			if !queued[c] {
+				queued[c] = true
+				queue = append(queue, c)
+			}
+		}
+	}
+
+	// Scoped: every func parameter starts Scoped, and loses it when the body
+	// may keep it, which includes passing it to a parameter that lost it.
+	for _, fn := range fns {
+		obj := fn.Object().(*types.Func)
+		declared := cres.FuncsOf(obj)
+		for i, p := range fn.Params {
+			if _, ok := p.Type().Underlying().(*types.Signature); ok && declared[i]&contract.Scoped == 0 {
+				inf := infs.inferred[obj]
+				if inf.Funcs == nil {
+					inf.Funcs = contract.ParamEffects{}
+				}
+				inf.Funcs[i] = contract.Scoped
+			}
+		}
+	}
+	for changed := true; changed; {
+		changed = false
+		for _, fn := range fns {
+			inf := infs.inferred[fn.Object().(*types.Func)]
+			for i := range inf.Funcs {
+				kept := true
+				scoped(res, fn.Params[i], "", token.NoPos, func(contract.Effect, token.Pos, string, ...any) { kept = false })
+				if !kept {
+					delete(inf.Funcs, i)
+					changed = true
+				}
+			}
+		}
+	}
+
+	for _, fn := range fns {
+		obj := fn.Object().(*types.Func)
+		inf := infs.inferred[obj]
+		if len(inf.Funcs) == 0 {
+			inf.Funcs = nil
+		}
+		if inf.Effects != 0 || inf.Funcs != nil {
+			pass.ExportObjectFact(obj, inf)
+		}
+	}
+	return infs, nil
 }
 
 // recursion refuses calls by a Terminates function to a function of this
@@ -183,11 +411,11 @@ func recursion(pass *analysis.Pass, cres *contract.Result, ssaRes *buildssa.SSA)
 // or passed on to another Scoped parameter. Anything else, such as storing it,
 // capturing it in a closure or starting it with go, could let it run after the
 // call returns.
-func scoped(pass *analysis.Pass, cres *contract.Result, v ssa.Value, name string, decl token.Pos) {
+func scoped(res *Result, v ssa.Value, name string, decl token.Pos, rep reporter) {
 	for _, r := range *v.Referrers() {
 		switch r := r.(type) {
 		case *ssa.ChangeType:
-			scoped(pass, cres, r, name, decl)
+			scoped(res, r, name, decl, rep)
 			continue
 		case *ssa.Call, *ssa.Defer:
 			common := r.(ssa.CallInstruction).Common()
@@ -197,7 +425,7 @@ func scoped(pass *analysis.Pass, cres *contract.Result, v ssa.Value, name string
 			ok := true
 			for k, arg := range common.Args {
 				if arg == v {
-					ok = ok && passesScoped(cres, common, k)
+					ok = ok && passesScoped(res, common, k)
 				}
 			}
 			if ok {
@@ -222,13 +450,13 @@ func scoped(pass *analysis.Pass, cres *contract.Result, v ssa.Value, name string
 		if !pos.IsValid() {
 			pos = decl
 		}
-		pass.Reportf(pos, "constrain.Scoped: may keep %s past the call, since only calling it or passing it to a Scoped parameter is allowed", name)
+		rep(contract.Scoped, pos, "constrain.Scoped: may keep %s past the call, since only calling it or passing it to a Scoped parameter is allowed", name)
 	}
 }
 
 // passesScoped reports whether argument k of a call goes to a parameter with
 // a Scoped contract.
-func passesScoped(cres *contract.Result, common *ssa.CallCommon, k int) bool {
+func passesScoped(res *Result, common *ssa.CallCommon, k int) bool {
 	if common.IsInvoke() {
 		return false
 	}
@@ -240,7 +468,7 @@ func passesScoped(cres *contract.Result, common *ssa.CallCommon, k int) bool {
 	if !ok {
 		return false
 	}
-	return cres.FuncsOf(obj)[k]&contract.Scoped != 0
+	return res.FuncsOf(obj)[k]&contract.Scoped != 0
 }
 
 // conversion checks that a value converted to an interface whose methods
@@ -392,7 +620,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		return
 	}
 	if _, ok := fn.Syntax().(*ast.FuncLit); ok {
-		check(pass, res, cres, fn, want) // a closure keeps it by its body
+		check(res, cres, fn, want, reportTo(pass)) // a closure keeps it by its body
 		return
 	}
 	obj, ok := fn.Object().(*types.Func)
@@ -430,7 +658,10 @@ func contractOf(cres *contract.Result, fn *types.Func) contract.Effect {
 // promised returns the effects that fn promises out of want, recording any
 // that come from the trusted table.
 func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.Effect, pos token.Pos) contract.Effect {
-	have := contractOf(cres, fn)
+	have := res.Effects(fn)
+	if inferred := want & have &^ contractOf(res.cres, fn); inferred != 0 {
+		res.InferredCalls = append(res.InferredCalls, TrustedCall{Pos: pos, Callee: fn.FullName(), Effects: inferred})
+	}
 	var assumed contract.Effect
 	for _, e := range contract.Effects {
 		if want&e != 0 && have&e == 0 && fn.Pkg() != nil && (trusted[e][fn.Pkg().Path()] || contract.StdEffects(fn)&e != 0) {
@@ -443,12 +674,12 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.
 	return have | assumed
 }
 
-func check(pass *analysis.Pass, res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect) {
+func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter) {
 	for _, anon := range fn.AnonFuncs {
 		if lit, ok := anon.Syntax().(*ast.FuncLit); ok && cres.Predicates[lit] {
 			continue // a predicate never runs
 		}
-		check(pass, res, cres, anon, want)
+		check(res, cres, anon, want, rep)
 	}
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
@@ -460,10 +691,10 @@ func check(pass *analysis.Pass, res *Result, cres *contract.Result, fn *ssa.Func
 				continue
 			}
 			if eff, why := direct(instr); eff&want != 0 {
-				pass.Reportf(pos, "%s: %s", eff&want, why)
+				rep(eff&want, pos, "%s: %s", eff&want, why)
 			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
-				checkCall(pass, res, cres, call, want, pos)
+				checkCall(res, cres, call, want, pos, rep)
 			}
 		}
 	}
@@ -601,7 +832,7 @@ func fresh(addr ssa.Value) bool {
 	}
 }
 
-func checkCall(pass *analysis.Pass, res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos) {
+func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos, rep reporter) {
 	if _, ok := call.(*ssa.Go); ok {
 		want &^= contract.NoBlock | contract.NoPanic | contract.Terminates // the callee runs on another goroutine
 		if want == 0 {
@@ -611,12 +842,12 @@ func checkCall(pass *analysis.Pass, res *Result, cres *contract.Result, call ssa
 	common := call.Common()
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		if b.Name() == "append" && want&contract.NoAlloc != 0 {
-			pass.Reportf(pos, "NoAlloc: append may allocate")
+			rep(contract.NoAlloc, pos, "NoAlloc: append may allocate")
 		}
 		switch b.Name() {
 		case "append", "copy", "clear", "close", "delete":
 			if want&contract.NoWrite != 0 {
-				pass.Reportf(pos, "NoWrite: %s may write memory that exists before the call", b.Name())
+				rep(contract.NoWrite, pos, "NoWrite: %s may write memory that exists before the call", b.Name())
 			}
 		}
 		return
@@ -625,20 +856,20 @@ func checkCall(pass *analysis.Pass, res *Result, cres *contract.Result, call ssa
 		// Conversions to the interface keep its methods' contracts.
 		m := common.Method.Origin()
 		if missing := want &^ contractOf(cres, m); missing != 0 {
-			pass.Reportf(pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
+			rep(missing, pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
 		}
 		return
 	}
 	if e, ok := cres.FuncEffects(common.Value); ok {
 		// Callers pass only functions that keep the parameter's contract.
 		if missing := want &^ e; missing != 0 {
-			pass.Reportf(pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
+			rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
 		}
 		return
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
-		pass.Reportf(pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
+		rep(want, pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
 		return
 	}
 	if callee.Parent() != nil {
@@ -654,6 +885,6 @@ func checkCall(pass *analysis.Pass, res *Result, cres *contract.Result, call ssa
 	}
 	have := promised(res, cres, obj, want, pos)
 	if missing := want &^ have; missing != 0 {
-		pass.Reportf(pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
+		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
 	}
 }

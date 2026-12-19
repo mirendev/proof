@@ -48,6 +48,7 @@ type Report struct {
 	Trusted      []Item // functions that meet their contracts without proof
 	Assumes      []Item // facts stated without proof
 	TrustedCalls []Item // calls whose effects come from the trusted table
+	Inferred     []Item // calls whose effects were inferred from the callee's body
 	StdEnsures   []Item // standard library results and callbacks taken from the trusted tables
 	Problems     []Item // checks of the trusted base that failed
 }
@@ -106,10 +107,13 @@ func Collect(g *checker.Graph) *Report {
 			for _, tc := range res.TrustedCalls {
 				r.TrustedCalls = append(r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
 			}
+			for _, ic := range res.InferredCalls {
+				r.Inferred = append(r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
+			}
 		}
 	}
 	r.Problems = checkConstrain(rootPackages(g))
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.StdEnsures, &r.Problems} {
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
 			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
 		})
@@ -170,6 +174,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Trusted functions", "none", r.Trusted)
 	section("Assumptions in function bodies", "none", r.Assumes)
 	section("Calls trusted for their effects", "none", r.TrustedCalls)
+	section("Calls relying on inferred effects", "none", r.Inferred)
 	section("Standard library contracts trusted", "none", r.StdEnsures)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {

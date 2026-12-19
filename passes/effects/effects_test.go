@@ -12,3 +12,7 @@ import (
 func Test(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), effects.Analyzer, "a", "ifc", "cb", "termfx")
 }
+
+func TestInfer(t *testing.T) {
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), effects.Infer, "inf")
+}

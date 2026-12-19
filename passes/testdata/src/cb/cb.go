@@ -56,7 +56,9 @@ func Nested(f func()) {
 
 func quiet(int) { constrain.NoBlock() }
 
-func loud(int) {}
+var loudc chan int
+
+func loud(n int) { loudc <- n }
 
 type T struct{ c chan int }
 

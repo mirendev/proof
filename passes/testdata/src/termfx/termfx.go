@@ -18,7 +18,7 @@ type Shape interface{ Area() int }
 func Calls(s Shape, f func() int, c chan int, x string) int {
 	constrain.Terminates()
 	n := Leaf(1) + len(strings.ToUpper(x))
-	n += Plain(n) // want `NoBlock\|Terminates: calls termfx.Plain, which does not promise NoBlock\|Terminates`
+	n += Plain(n) // want `^Terminates: calls termfx.Plain, which does not promise Terminates$`
 	n += s.Area() // want `calls \(termfx.Shape\).Area through an interface, which does not promise NoBlock\|Terminates`
 	n += f()      // want `Terminates: dynamic call through func\(\) int`
 	<-c           // want `NoBlock: channel receive may block`
