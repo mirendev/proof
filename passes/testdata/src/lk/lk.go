@@ -139,7 +139,7 @@ func (ca *Cache) Get(k string) int {
 
 func (ca *Cache) Put(k string, v int) {
 	ca.mu.RLock()
-	ca.m[k] = v // the map itself isn't written, only read from the field
+	ca.m[k] = v // want `writes ca.m holding only a read lock on ca.mu`
 	ca.m = nil  // want `writes ca.m holding only a read lock on ca.mu`
 	ca.mu.RUnlock()
 }
@@ -480,3 +480,67 @@ func (ca *Cache) PassesNamed(keys []string) bool {
 }
 
 func isEmpty(s string) bool { return s == "" }
+
+type Table struct {
+	mu  sync.RWMutex
+	m   map[string]int
+	xs  []int
+	arr [4]int
+}
+
+func _() {
+	var t Table
+	constrain.GuardedBy(&t.m, &t.mu)
+	constrain.GuardedBy(&t.xs, &t.mu)
+	constrain.GuardedBy(&t.arr, &t.mu)
+}
+
+func (t *Table) ReadAll(k string, i int) int {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	return t.m[k] + t.xs[i] + t.arr[i] + len(t.m)
+}
+
+func (t *Table) WriteAll(k string, i int) {
+	constrain.Holds(func() *sync.RWMutex { return &t.mu })
+	t.m[k] = 1
+	delete(t.m, k)
+	clear(t.m)
+	t.xs[i] = 1
+	t.xs[i]++
+	t.arr[i] = 1
+	clear(t.xs)
+}
+
+func (t *Table) WriteUnderRead(k string, i int) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	t.m[k] = 1     // want `writes t.m holding only a read lock on t.mu`
+	delete(t.m, k) // want `writes t.m holding only a read lock on t.mu`
+	clear(t.m)     // want `writes t.m holding only a read lock on t.mu`
+	t.xs[i] = 1    // want `writes t.xs holding only a read lock on t.mu`
+	t.arr[i] = 1   // want `writes t.arr holding only a read lock on t.mu`
+	m := t.m       // want `writes t.m holding only a read lock on t.mu`
+	m[k] = 2
+}
+
+func (t *Table) WriteUnlocked(k string) {
+	t.m[k] = 1 // want `writes t.m without holding t.mu`
+}
+
+func (t *Table) MoreReads(dst []int) int {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	n := copy(dst, t.xs)
+	for k := range t.m {
+		n += len(k)
+	}
+	return n + t.xs[1:][0]
+}
+
+func (t *Table) MoreWrites(src []int) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	copy(t.xs, src) // want `writes t.xs holding only a read lock`
+	t.xs[1:][0] = 1 // want `writes t.xs holding only a read lock`
+	bump(&t.xs[0])  // want `writes t.xs holding only a read lock`
+	_ = t.arr[1]
+}
+
+func bump(p *int) { *p++ }

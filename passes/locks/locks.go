@@ -841,16 +841,22 @@ func (c *checker) accesses(instr ssa.Instruction, s state, report reporter) {
 	switch i := instr.(type) {
 	case *ssa.UnOp:
 		if i.Op == token.MUL {
-			c.access(instr, i.X, read, s, report)
+			// Loading a map or slice from a field and writing what it
+			// holds writes the field's data, which its lock guards.
+			m := read
+			if writesThrough(i) {
+				m = write
+			}
+			c.access(instr, element(i.X), m, s, report)
 		}
 		return
 	case *ssa.Store:
-		c.access(instr, i.Addr, write, s, report)
+		c.access(instr, element(i.Addr), write, s, report)
 		if _, ok := i.Val.(*ssa.FieldAddr); ok {
 			c.access(instr, i.Val, write, s, report)
 		}
 		return
-	case *ssa.FieldAddr, *ssa.DebugRef:
+	case *ssa.FieldAddr, *ssa.IndexAddr, *ssa.DebugRef:
 		return
 	}
 	if call, ok := instr.(ssa.CallInstruction); ok {
@@ -861,10 +867,71 @@ func (c *checker) accesses(instr ssa.Instruction, s state, report reporter) {
 	// Any other use of a field's address, such as passing it to a
 	// function, may read or write the field.
 	for _, op := range instr.Operands(nil) {
-		if fa, ok := (*op).(*ssa.FieldAddr); ok {
-			c.access(instr, fa, write, s, report)
+		switch a := (*op).(type) {
+		case *ssa.FieldAddr:
+			c.access(instr, a, write, s, report)
+		case *ssa.IndexAddr:
+			c.access(instr, element(a), write, s, report)
 		}
 	}
+}
+
+// element returns the field that holds addr: addr itself, or for an element
+// of an array field, such as &t.arr[i], the array field.
+func element(addr ssa.Value) ssa.Value {
+	for {
+		ia, ok := addr.(*ssa.IndexAddr)
+		if !ok {
+			return addr
+		}
+		if _, isArray := ia.X.Type().Underlying().(*types.Pointer); !isArray {
+			return addr // indexes a slice value, whose load is checked
+		}
+		addr = ia.X
+	}
+}
+
+// writesThrough reports whether the map or slice v is written through: a
+// map assignment, delete, clear or copy into it, a store to one of its
+// elements, or an element address used for anything other than a load. A
+// subslice of v counts as v.
+func writesThrough(v ssa.Value) bool {
+	refs := v.Referrers()
+	if refs == nil {
+		return false
+	}
+	for _, r := range *refs {
+		switch r := r.(type) {
+		case *ssa.MapUpdate:
+			if r.Map == v {
+				return true
+			}
+		case *ssa.IndexAddr:
+			if r.X != v {
+				continue
+			}
+			for _, u := range *r.Referrers() {
+				if st, ok := u.(*ssa.Store); ok && st.Addr == r {
+					return true
+				}
+				if ld, ok := u.(*ssa.UnOp); !ok || ld.Op != token.MUL {
+					return true // the address goes somewhere else
+				}
+			}
+		case *ssa.Slice, *ssa.ChangeType:
+			if writesThrough(r.(ssa.Value)) {
+				return true
+			}
+		case *ssa.Call:
+			if b, ok := r.Call.Value.(*ssa.Builtin); ok && len(r.Call.Args) > 0 && r.Call.Args[0] == v {
+				switch b.Name() {
+				case "delete", "clear", "copy":
+					return true
+				}
+			}
+		}
+	}
+	return false
 }
 
 func (c *checker) access(instr ssa.Instruction, addr ssa.Value, m mode, s state, report reporter) {
