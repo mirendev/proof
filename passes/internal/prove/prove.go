@@ -691,6 +691,15 @@ func (a *analyzer) check(ctx facts, instr ssa.Instruction, msg string, goals ...
 	return post
 }
 
+// cannot reports, in a NoPanic function, a goal that the prover can't state
+// because it doesn't model the values in it, such as a type parameter's.
+func (a *analyzer) cannot(instr ssa.Instruction, msg string) facts {
+	if a.noPanic {
+		a.report(instr, "NoPanic: cannot prove %s", msg)
+	}
+	return facts{}
+}
+
 func (a *analyzer) checkNonNil(ctx facts, instr ssa.Instruction, v ssa.Value, what string) facts {
 	r := a.canon(v)
 	if a.noPanic && !a.provedNonNil(ctx, r) {
@@ -725,6 +734,9 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 		case *ssa.Index:
 			local.concat(a.index(ctx(), i, i.X, i.Index))
 		case *ssa.Slice:
+			if _, ok := i.X.Type().Underlying().(*types.Pointer); ok {
+				local.concat(a.checkNonNil(ctx(), i, i.X, "pointer to array"))
+			}
 			local.concat(a.slice(ctx(), i))
 		case *ssa.UnOp:
 			if i.Op == token.MUL {
@@ -765,12 +777,16 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 			n := i.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()
 			if l, ok := a.lenOf(i.X, contract.Len); ok {
 				local.concat(a.check(ctx(), i, "the slice is long enough to convert", goal{lin{zero, n}, l, 0}))
+			} else {
+				a.cannot(i, "the slice is long enough to convert")
 			}
 		case *ssa.MakeSlice:
 			a.makeSlice(ctx(), i, &local)
 		case *ssa.MakeChan:
 			if s, ok := a.lin(i.Size); ok {
 				local.concat(a.check(ctx(), i, "the channel size is not negative", goal{lin{zero, 0}, s, 0}))
+			} else {
+				a.cannot(i, "the channel size is not negative")
 			}
 		case *ssa.Return:
 			a.ret(ctx(), i)
@@ -786,7 +802,7 @@ func (a *analyzer) index(ctx facts, instr ssa.Instruction, x, idx ssa.Value) fac
 	i, ok1 := a.lin(idx)
 	l, ok2 := a.lenOf(x, contract.Len)
 	if !ok1 || !ok2 {
-		return facts{}
+		return a.cannot(instr, "the index is in range")
 	}
 	return a.check(ctx, instr, "the index is in range", goal{lin{zero, 0}, i, 0}, goal{i, l, -1})
 }
@@ -811,7 +827,7 @@ func (a *analyzer) slice(ctx facts, s *ssa.Slice) facts {
 	hi, ok4 := bound(s.High, length)
 	max, ok5 := bound(s.Max, capacity)
 	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
-		return facts{}
+		return a.cannot(s, "the slice bounds are in range")
 	}
 	post := a.check(ctx, s, "the slice bounds are in range",
 		goal{lin{zero, 0}, lo, 0}, goal{lo, hi, 0}, goal{hi, max, 0}, goal{max, capacity, 0})
@@ -836,6 +852,7 @@ func (a *analyzer) makeSlice(ctx facts, m *ssa.MakeSlice, local *facts) {
 	l, ok1 := a.lin(m.Len)
 	c, ok2 := a.lin(m.Cap)
 	if !ok1 || !ok2 {
+		a.cannot(m, "make's length and capacity are valid")
 		return
 	}
 	local.concat(a.check(ctx, m, "make's length and capacity are valid", goal{lin{zero, 0}, l, 0}, goal{l, c, 0}))
@@ -849,6 +866,19 @@ func (a *analyzer) makeSlice(ctx facts, m *ssa.MakeSlice, local *facts) {
 
 func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 	if !isInteger(v.Type()) && !isInteger(v.X.Type()) {
+		// A type parameter may be an integer, whose division and shifts
+		// panic, but the prover doesn't model its values.
+		_, param := types.Unalias(v.Type()).(*types.TypeParam)
+		switch v.Op {
+		case token.QUO, token.REM:
+			if param {
+				a.cannot(v, "the divisor is not zero")
+			}
+		case token.SHL, token.SHR:
+			if _, ok := types.Unalias(v.Y.Type()).(*types.TypeParam); ok {
+				a.cannot(v, "the shift count is not negative")
+			}
+		}
 		return
 	}
 	switch v.Op {
@@ -857,6 +887,7 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 	case token.QUO, token.REM:
 		y, ok := a.lin(v.Y)
 		if !ok {
+			a.cannot(v, "the divisor is not zero")
 			return
 		}
 		if a.noPanic && !a.everyCase(ctx(), []term{y.t}, func(_ facts, s *solved) bool {
@@ -866,9 +897,13 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 		}
 		a.divide(ctx(), v, y)
 	case token.SHL, token.SHR:
-		if b, ok := v.Y.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned == 0 {
+		if _, ok := types.Unalias(v.Y.Type()).(*types.TypeParam); ok {
+			a.cannot(v, "the shift count is not negative")
+		} else if b, ok := v.Y.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned == 0 {
 			if y, ok := a.lin(v.Y); ok {
 				local.concat(a.check(ctx(), v, "the shift count is not negative", goal{lin{zero, 0}, y, 0}))
+			} else {
+				a.cannot(v, "the shift count is not negative")
 			}
 		}
 	}

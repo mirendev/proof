@@ -343,3 +343,27 @@ func NotEqualLoop(xs []int) int {
 	}
 	return s
 }
+
+// The prover doesn't model a type parameter's values, so a NoPanic function
+// can't index one or divide by one.
+func GenericAt[T string | []byte](s T, i int) byte {
+	constrain.NoPanic()
+	return s[i] // want `NoPanic: cannot prove the index is in range`
+}
+
+func GenericDiv[T ~int](x, y T) T {
+	constrain.NoPanic()
+	return x / y // want `NoPanic: cannot prove the divisor is not zero`
+}
+
+// Slicing a pointer to an array dereferences it.
+func SliceArrayPtr(p *[8]byte) []byte {
+	constrain.NoPanic()
+	return p[2:] // want `NoPanic: cannot prove pointer to array is not nil`
+}
+
+func SliceArrayPtrOK(p *[8]byte) []byte {
+	constrain.Requires(func() bool { return p != nil })
+	constrain.NoPanic()
+	return p[2:]
+}
