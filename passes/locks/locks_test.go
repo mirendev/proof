@@ -10,5 +10,5 @@ import (
 )
 
 func Test(t *testing.T) {
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), locks.Analyzer, "lk")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), locks.Analyzer, "lk", "plain")
 }

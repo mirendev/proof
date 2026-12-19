@@ -63,7 +63,6 @@ github.com/fsnotify/fsnotify	effects	NoPanic: dynamic call through X string, wit
 github.com/fsnotify/fsnotify	effects	NoPanic: dynamic call through X; its effects are unknown	2
 github.com/fsnotify/fsnotify	effects	NoPanic: explicit panic	192
 github.com/fsnotify/fsnotify	effects	NoPanic: type assertion without ok may panic	4
-github.com/fsnotify/fsnotify	locks	may return holding X	14
 github.com/fsnotify/fsnotify	obligations	NoPanic: a send panics if the channel is closed	7
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/fsnotify/fsnotify	obligations	NoPanic: cannot prove map is not nil	5
@@ -122,7 +121,6 @@ github.com/golang-jwt/jwt/v5	effects	NoPanic: dynamic call through X X; its effe
 github.com/golang-jwt/jwt/v5	effects	NoPanic: dynamic call through X; its effects are unknown	4
 github.com/golang-jwt/jwt/v5	effects	NoPanic: explicit panic	48
 github.com/golang-jwt/jwt/v5	effects	NoPanic: type assertion without ok may panic	3
-github.com/golang-jwt/jwt/v5	locks	may return holding signingMethodLock	3
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove map is not nil	5
 github.com/golang-jwt/jwt/v5	obligations	NoPanic: cannot prove pointer is not nil	25
@@ -273,9 +271,6 @@ github.com/klauspost/compress	effects	NoPanic: dynamic call through X, uintN]; i
 github.com/klauspost/compress	effects	NoPanic: dynamic call through X; its effects are unknown	119
 github.com/klauspost/compress	effects	NoPanic: explicit panic	3516
 github.com/klauspost/compress	effects	NoPanic: type assertion without ok may panic	88
-github.com/klauspost/compress	locks	may return holding X	2
-github.com/klauspost/compress	locks	may return holding X, false:X	1
-github.com/klauspost/compress	locks	unlocks X, which it doesn't hold	2
 github.com/klauspost/compress	obligations	NoPanic: a send panics if the channel is closed	70
 github.com/klauspost/compress	obligations	NoPanic: cannot prove make's length and capacity are valid	237
 github.com/klauspost/compress	obligations	NoPanic: cannot prove map is not nil	11
@@ -336,8 +331,6 @@ github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X; its
 github.com/prometheus/client_golang	effects	NoPanic: dynamic call through X<- X; its effects are unknown	2
 github.com/prometheus/client_golang	effects	NoPanic: explicit panic	401
 github.com/prometheus/client_golang	effects	NoPanic: type assertion without ok may panic	82
-github.com/prometheus/client_golang	locks	may return holding X	9
-github.com/prometheus/client_golang	locks	unlocks X, which it doesn't hold	2
 github.com/prometheus/client_golang	obligations	NoPanic: a send panics if the channel is closed	92
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove make's length and capacity are valid	20
 github.com/prometheus/client_golang	obligations	NoPanic: cannot prove map is not nil	28
@@ -397,8 +390,6 @@ github.com/sirupsen/logrus	effects	NoPanic: dynamic call through X, any) X; its 
 github.com/sirupsen/logrus	effects	NoPanic: dynamic call through X; its effects are unknown	15
 github.com/sirupsen/logrus	effects	NoPanic: explicit panic	94
 github.com/sirupsen/logrus	effects	NoPanic: type assertion without ok may panic	17
-github.com/sirupsen/logrus	locks	may return holding X	1
-github.com/sirupsen/logrus	locks	unlocks X, which it doesn't hold	1
 github.com/sirupsen/logrus	obligations	NoPanic: a send panics if the channel is closed	1
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove map is not nil	17
 github.com/sirupsen/logrus	obligations	NoPanic: cannot prove pointer is not nil	4
@@ -421,8 +412,6 @@ github.com/spf13/cobra	effects	NoPanic: dynamic call through X, string) string; 
 github.com/spf13/cobra	effects	NoPanic: dynamic call through X; its effects are unknown	10
 github.com/spf13/cobra	effects	NoPanic: explicit panic	77
 github.com/spf13/cobra	effects	NoPanic: type assertion without ok may panic	3
-github.com/spf13/cobra	locks	may return holding flagCompletionMutex	5
-github.com/spf13/cobra	locks	unlocks flagCompletionMutex, which it doesn't hold	1
 github.com/spf13/cobra	obligations	NoPanic: cannot prove make's length and capacity are valid	2
 github.com/spf13/cobra	obligations	NoPanic: cannot prove map is not nil	7
 github.com/spf13/cobra	obligations	NoPanic: cannot prove pointer is not nil	5
@@ -460,8 +449,6 @@ github.com/stretchr/testify	effects	NoPanic: dynamic call through X, bool, X{}) 
 github.com/stretchr/testify	effects	NoPanic: dynamic call through X; its effects are unknown	27
 github.com/stretchr/testify	effects	NoPanic: explicit panic	74
 github.com/stretchr/testify	effects	NoPanic: type assertion without ok may panic	43
-github.com/stretchr/testify	locks	may return holding X	1
-github.com/stretchr/testify	locks	unlocks X, which it doesn't hold	1
 github.com/stretchr/testify	obligations	NoPanic: a send panics if the channel is closed	23
 github.com/stretchr/testify	obligations	NoPanic: cannot prove make's length and capacity are valid	3
 github.com/stretchr/testify	obligations	NoPanic: cannot prove map is not nil	4
@@ -628,7 +615,6 @@ golang.org/x/crypto	effects	NoPanic: dynamic call through X string) string; its 
 golang.org/x/crypto	effects	NoPanic: dynamic call through X; its effects are unknown	72
 golang.org/x/crypto	effects	NoPanic: explicit panic	1711
 golang.org/x/crypto	effects	NoPanic: type assertion without ok may panic	112
-golang.org/x/crypto	locks	may return holding X	5
 golang.org/x/crypto	obligations	NoPanic: a send panics if the channel is closed	171
 golang.org/x/crypto	obligations	NoPanic: cannot prove make's length and capacity are valid	82
 golang.org/x/crypto	obligations	NoPanic: cannot prove map is not nil	63
@@ -666,7 +652,6 @@ golang.org/x/exp	effects	NoPanic: dynamic call through X, X X; its effects are u
 golang.org/x/exp	effects	NoPanic: dynamic call through X; its effects are unknown	28
 golang.org/x/exp	effects	NoPanic: explicit panic	335
 golang.org/x/exp	effects	NoPanic: type assertion without ok may panic	37
-golang.org/x/exp	locks	may return holding X	1
 golang.org/x/exp	obligations	NoPanic: cannot prove make's length and capacity are valid	24
 golang.org/x/exp	obligations	NoPanic: cannot prove map is not nil	48
 golang.org/x/exp	obligations	NoPanic: cannot prove pointer is not nil	94
@@ -768,8 +753,6 @@ golang.org/x/net	effects	NoPanic: dynamic call through X; its effects are unknow
 golang.org/x/net	effects	NoPanic: dynamic call through X{}); its effects are unknown	1
 golang.org/x/net	effects	NoPanic: explicit panic	1832
 golang.org/x/net	effects	NoPanic: type assertion without ok may panic	157
-golang.org/x/net	locks	may return holding X	19
-golang.org/x/net	locks	unlocks X, which it doesn't hold	2
 golang.org/x/net	obligations	NoPanic: a send panics if the channel is closed	34
 golang.org/x/net	obligations	NoPanic: cannot prove make's length and capacity are valid	44
 golang.org/x/net	obligations	NoPanic: cannot prove map is not nil	45
@@ -849,8 +832,6 @@ golang.org/x/sys	obligations	NoPanic: close panics if the channel is nil or clos
 golang.org/x/term	effects	NoPanic: calls X through an interface, which does not promise NoPanic	12
 golang.org/x/term	effects	NoPanic: dynamic call through X string, pos int, key rune) X string, newPos int, ok bool); its effects are unknown	1
 golang.org/x/term	effects	NoPanic: explicit panic	26
-golang.org/x/term	locks	may return holding X	8
-golang.org/x/term	locks	unlocks X, which it doesn't hold	3
 golang.org/x/term	obligations	NoPanic: cannot prove make's length and capacity are valid	1
 golang.org/x/term	obligations	NoPanic: cannot prove pointer is not nil	5
 golang.org/x/term	obligations	NoPanic: cannot prove pointer to struct is not nil	69
@@ -922,7 +903,6 @@ golang.org/x/time	effects	NoPanic: dynamic call through X X X<-chan X, X bool, X
 golang.org/x/time	effects	NoPanic: dynamic call through X bool; its effects are unknown	1
 golang.org/x/time	effects	NoPanic: dynamic call through X; its effects are unknown	5
 golang.org/x/time	effects	NoPanic: explicit panic	3
-golang.org/x/time	locks	may return holding X	3
 golang.org/x/time	obligations	NoPanic: a send panics if the channel is closed	1
 golang.org/x/time	obligations	NoPanic: cannot prove pointer to struct is not nil	46
 golang.org/x/time	obligations	NoPanic: cannot prove the index is in range	2
@@ -1175,17 +1155,6 @@ google.golang.org/grpc	effects	NoPanic: dynamic call through X; its effects are 
 google.golang.org/grpc	effects	NoPanic: dynamic call through X{}) error; its effects are unknown	34
 google.golang.org/grpc	effects	NoPanic: explicit panic	9526
 google.golang.org/grpc	effects	NoPanic: type assertion without ok may panic	886
-google.golang.org/grpc	locks	locks X, which it may already hold	4
-google.golang.org/grpc	locks	locks mu, which it may already hold	1
-google.golang.org/grpc	locks	may return holding X	93
-google.golang.org/grpc	locks	may return holding X X <- X X	1
-google.golang.org/grpc	locks	may return holding c	1
-google.golang.org/grpc	locks	may return holding mu	1
-google.golang.org/grpc	locks	may return holding serverMu	2
-google.golang.org/grpc	locks	unlocks X X <- X X, which it doesn't hold	1
-google.golang.org/grpc	locks	unlocks X, which it doesn't hold	33
-google.golang.org/grpc	locks	unlocks c, which it doesn't hold	1
-google.golang.org/grpc	locks	unlocks serverMu, which it doesn't hold	1
 google.golang.org/grpc	obligations	NoPanic: a send panics if the channel is closed	370
 google.golang.org/grpc	obligations	NoPanic: cannot prove make's length and capacity are valid	85
 google.golang.org/grpc	obligations	NoPanic: cannot prove map is not nil	243
@@ -1240,7 +1209,6 @@ google.golang.org/protobuf	effects	NoPanic: dynamic call through X, any); its ef
 google.golang.org/protobuf	effects	NoPanic: dynamic call through X; its effects are unknown	90
 google.golang.org/protobuf	effects	NoPanic: explicit panic	1148
 google.golang.org/protobuf	effects	NoPanic: type assertion without ok may panic	1177
-google.golang.org/protobuf	locks	may return holding X	3
 google.golang.org/protobuf	obligations	NoPanic: a send panics if the channel is closed	23
 google.golang.org/protobuf	obligations	NoPanic: cannot prove make's length and capacity are valid	23
 google.golang.org/protobuf	obligations	NoPanic: cannot prove map is not nil	93
@@ -1839,27 +1807,6 @@ std	effects	NoPanic: dynamic call through X, uintptr, X, uintptr, uintptr, uintp
 std	effects	NoPanic: dynamic call through X; its effects are unknown	1441
 std	effects	NoPanic: explicit panic	16329
 std	effects	NoPanic: type assertion without ok may panic	1422
-std	locks	locks X, which it may already hold	6
-std	locks	locks m, which it may already hold	2
-std	locks	locks mu, which it may already hold	2
-std	locks	locks wl, which it may already hold	1
-std	locks	may return holding ForkLock	2
-std	locks	may return holding X	99
-std	locks	may return holding X X#X	1
-std	locks	may return holding X tN #X	1
-std	locks	may return holding m	1
-std	locks	may return holding mu	7
-std	locks	may return holding r	1
-std	locks	may return holding testHookOnPanicMu	3
-std	locks	may return holding wl	1
-std	locks	unlocks ForkLock, which it doesn't hold	1
-std	locks	unlocks X, which it doesn't hold	36
-std	locks	unlocks benchmarkLock, which it doesn't hold	1
-std	locks	unlocks m, which it doesn't hold	5
-std	locks	unlocks mu, which it doesn't hold	4
-std	locks	unlocks new, which it doesn't hold	1
-std	locks	unlocks r, which it doesn't hold	1
-std	locks	unlocks wl, which it doesn't hold	1
 std	obligations	NoPanic: a send panics if the channel is closed	849
 std	obligations	NoPanic: cannot prove make's length and capacity are valid	836
 std	obligations	NoPanic: cannot prove map is not nil	630

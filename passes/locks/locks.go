@@ -116,6 +116,10 @@ type checker struct {
 	// inherit holds, for a closure passed only to a Scoped parameter, the
 	// locks its creator holds at that call, in the closure's own terms.
 	inherit map[*ssa.Function]map[lock]mode
+	// contracts is whether the package imports constrain. Without it there
+	// is no way to state a lock handoff, such as a helper that locks for
+	// its caller, so lock balance isn't checked.
+	contracts bool
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -125,6 +129,9 @@ func run(pass *analysis.Pass) (any, error) {
 		info:      map[lock]lockInfo{},
 		summaries: map[*ssa.Function]*Acquires{},
 		inherit:   map[*ssa.Function]map[lock]mode{},
+	}
+	for _, imp := range pass.Pkg.Imports() {
+		c.contracts = c.contracts || imp.Path() == "miren.dev/proof/constrain"
 	}
 	var funcs []*ssa.Function
 	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
@@ -490,13 +497,9 @@ func (c *checker) summarize(funcs []*ssa.Function) {
 	// A package without contracts, such as the standard library, is taken to
 	// acquire only its own locks, as summary assumes for packages without
 	// facts. Exporting Unknown for it would flag every call to fmt.Errorf.
-	contracts := false
-	for _, imp := range c.pass.Pkg.Imports() {
-		contracts = contracts || imp.Path() == "miren.dev/proof/constrain"
-	}
 	for _, fn := range funcs {
 		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
-			if s := c.summaries[fn]; s.Max >= 0 || s.Unknown && contracts {
+			if s := c.summaries[fn]; s.Max >= 0 || s.Unknown && c.contracts {
 				c.pass.ExportObjectFact(obj, s)
 			}
 		}
@@ -675,7 +678,7 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		s.may[l] = true
 		return
 	case "Unlock":
-		if report != nil && !s.may[l] {
+		if report != nil && c.contracts && !s.may[l] {
 			report(instr.Pos(), "unlocks %s, which it doesn't hold", c.info[l].name)
 		}
 		delete(s.must, l)
@@ -748,7 +751,9 @@ func (c *checker) lowestHeld(s state) (lock, bool) {
 
 func (c *checker) acquire(instr ssa.Instruction, l lock, s state, report reporter) {
 	if s.may[l] {
-		report(instr.Pos(), "locks %s, which it may already hold", c.info[l].name)
+		if c.contracts {
+			report(instr.Pos(), "locks %s, which it may already hold", c.info[l].name)
+		}
 		return
 	}
 	lv := c.info[l].level
@@ -773,7 +778,7 @@ func reqMode(h contract.LockReq) mode {
 // contract says it returns with.
 func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report reporter) {
 	for l := range s.may {
-		if _, ok := exit[l]; !ok && !s.deferred[l] {
+		if _, ok := exit[l]; c.contracts && !ok && !s.deferred[l] {
 			report(r.Pos(), "may return holding %s", c.info[l].name)
 		}
 	}
