@@ -104,3 +104,13 @@ func Search(s string, xs []int) int {
 	_ = strings.Repeat(s, n)       // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
 	return n + slices.Index(xs, 1) // want `calls slices.Index, which does not promise NoPanic$`
 }
+
+// Comparing or hashing an interface panics when its dynamic type isn't
+// comparable, except against nil or a value of a comparable type.
+func Compares(x, y any, err error, m map[any]int) bool {
+	constrain.NoPanic()
+	_ = m[x] // want `NoPanic: a map key whose dynamic type isn't comparable panics`
+	_ = m[1]
+	return x == y || // want `NoPanic: comparing values whose dynamic type isn't comparable panics`
+		err == nil || x == "s"
+}

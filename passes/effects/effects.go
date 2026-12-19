@@ -933,8 +933,19 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 			return contract.NoWrite, "store to memory that may exist before the call"
 		}
 	case *ssa.MapUpdate:
+		if !hashes(i.Key) {
+			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
+		}
 		if _, ok := i.Map.(*ssa.MakeMap); !ok {
 			return contract.NoWrite, "write to a map that may exist before the call"
+		}
+	case *ssa.Lookup:
+		if _, ok := i.X.Type().Underlying().(*types.Map); ok && !hashes(i.Index) {
+			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
+		}
+	case *ssa.Call:
+		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" && !hashes(i.Call.Args[1]) {
+			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
 		}
 	case *ssa.Panic:
 		return contract.NoPanic, "explicit panic"
@@ -951,11 +962,46 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 	case *ssa.Go:
 		return contract.NoAlloc | contract.NoWrite, "starting a goroutine allocates and lets it write"
 	case *ssa.BinOp:
+		if (i.Op == token.EQL || i.Op == token.NEQ) && !hashes(i.X) && !hashes(i.Y) {
+			return contract.NoPanic, "comparing values whose dynamic type isn't comparable panics"
+		}
 		if t, ok := i.X.Type().Underlying().(*types.Basic); ok && t.Info()&types.IsString != 0 && i.Op == token.ADD {
 			return contract.NoAlloc, "string concatenation allocates"
 		}
 	}
 	return 0, ""
+}
+
+// hashes reports whether comparing or hashing v can't panic. That happens
+// only when v holds an interface, or is a type parameter that an interface
+// may instantiate, whose dynamic type isn't comparable. Comparing with nil,
+// or with a value of a comparable type converted to an interface, can't
+// panic, because values of different dynamic types are unequal without being
+// compared.
+func hashes(v ssa.Value) bool {
+	if c, ok := v.(*ssa.Const); ok && c.Value == nil {
+		return true
+	}
+	if mi, ok := v.(*ssa.MakeInterface); ok {
+		v = mi.X
+	}
+	var may func(t types.Type) bool
+	may = func(t types.Type) bool {
+		switch u := t.Underlying().(type) {
+		case *types.Interface: // including a type parameter's constraint
+			return true
+		case *types.Struct:
+			for f := range u.Fields() {
+				if may(f.Type()) {
+					return true
+				}
+			}
+		case *types.Array:
+			return may(u.Elem())
+		}
+		return false
+	}
+	return !may(v.Type())
 }
 
 // resultClosures returns, for each func result of fn that every return gives
