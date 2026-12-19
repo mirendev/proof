@@ -684,10 +684,20 @@ func (a *analyzer) check(ctx facts, instr ssa.Instruction, msg string, goals ...
 
 func (a *analyzer) checkNonNil(ctx facts, instr ssa.Instruction, v ssa.Value, what string) facts {
 	r := a.canon(v)
-	if a.noPanic && !a.everyCase(ctx, nil, func(f facts, s *solved) bool { return a.nonNil(f, s, r) }) {
+	if a.noPanic && !a.provedNonNil(ctx, r) {
 		a.report(instr, "NoPanic: cannot prove %s is not nil", what)
 	}
 	return facts{nonNil: []ref{r}}
+}
+
+// provedNonNil reports whether r is not nil in every case of ctx. Most
+// pointers are not nil by construction or by a fact that holds in every
+// case, which needs no solving.
+func (a *analyzer) provedNonNil(ctx facts, r ref) bool {
+	if a.nonNil(ctx, &solved{}, r) {
+		return true
+	}
+	return a.everyCase(ctx, nil, func(f facts, s *solved) bool { return a.nonNil(f, s, r) })
 }
 
 func (a *analyzer) block(b *ssa.BasicBlock) {
@@ -733,7 +743,7 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 					local.eq(x, v)
 				}
 			}
-			if val := a.canon(i.Val); a.everyCase(cx, nil, func(f facts, s *solved) bool { return a.nonNil(f, s, val) }) {
+			if a.provedNonNil(cx, a.canon(i.Val)) {
 				local.nonNil = append(local.nonNil, r)
 			}
 		case *ssa.MapUpdate:
@@ -1163,72 +1173,96 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 			continue
 		}
 		p := lin{term{contract.Value, ref{v: phi}}, 0}
+		var sides []side
 		for _, y := range a.candidates(b, phi, entries) {
 			for _, upper := range []bool{true, false} {
-				key := hypKey{phi, y, upper}
-				if len(backs) > 0 && a.rejected[key] {
-					continue
+				if len(backs) == 0 || !a.rejected[hypKey{phi, y, upper}] {
+					sides = append(sides, side{y, upper})
 				}
-				c, ok := a.edgeBound(b, phi, entries, y, upper)
-				if !ok {
-					continue
-				}
-				if upper {
-					a.at(b).le(p, lin{y, 0}, c)
-				} else {
-					a.at(b).le(lin{y, 0}, p, c)
-				}
-				if len(backs) > 0 {
-					a.hyps = append(a.hyps, hyp{key: key, c: c, backs: backs})
-				}
+			}
+		}
+		cs, held := a.edgeBounds(b, phi, entries, sides)
+		for j, sd := range sides {
+			if !held[j] {
+				continue
+			}
+			if sd.upper {
+				a.at(b).le(p, lin{sd.y, 0}, cs[j])
+			} else {
+				a.at(b).le(lin{sd.y, 0}, p, cs[j])
+			}
+			if len(backs) > 0 {
+				a.hyps = append(a.hyps, hyp{key: hypKey{phi, sd.y, sd.upper}, c: cs[j], backs: backs})
 			}
 		}
 	}
 }
 
-// edgeBound returns the loosest of the tightest bounds on phi's incoming values
-// along the given edges: v - y <= c if upper, else y - v <= c.
-func (a *analyzer) edgeBound(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, y term, upper bool) (int64, bool) {
-	var worst int64
-	found := false
+// A side is one bound on a phi: phi - y <= c if upper, else y - phi <= c.
+type side struct {
+	y     term
+	upper bool
+}
+
+// edgeBounds returns, for each side, the loosest of the tightest bounds on
+// phi's incoming values along the given edges, and whether there is one. It
+// solves each case of an edge once for all the sides.
+func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, sides []side) ([]int64, []bool) {
+	worst := make([]int64, len(sides))
+	found := make([]bool, len(sides))
+	failed := make([]bool, len(sides))
 	for _, i := range edges {
 		pred := b.Preds[i]
 		v, ok := a.lin(phi.Edges[i])
 		if !ok {
-			return 0, false
+			return worst, make([]bool, len(sides))
+		}
+		terms := []term{v.t}
+		for _, sd := range sides {
+			terms = append(terms, sd.y)
 		}
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
 		for _, f := range a.ctx(pred, a.local[pred]).cases() {
-			s := solve(f, a.pass.TypesSizes, v.t, y)
+			s := solve(f, a.pass.TypesSizes, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
 			}
-			var c int64
-			if upper {
-				c, ok = s.bound(v.t, y)
-				if ok {
-					c, ok = add(c, v.k)
+			for j, sd := range sides {
+				if failed[j] {
+					continue
 				}
-			} else {
-				c, ok = s.bound(y, v.t)
-				if ok {
-					c, ok = sub(c, v.k)
+				var c int64
+				if sd.upper {
+					c, ok = s.bound(v.t, sd.y)
+					if ok {
+						c, ok = add(c, v.k)
+					}
+				} else {
+					c, ok = s.bound(sd.y, v.t)
+					if ok {
+						c, ok = sub(c, v.k)
+					}
 				}
-			}
-			if !ok {
-				return 0, false
-			}
-			if !found || c > worst {
-				worst, found = c, true
+				if !ok {
+					failed[j] = true
+					continue
+				}
+				if !found[j] || c > worst[j] {
+					worst[j], found[j] = c, true
+				}
 			}
 		}
 	}
-	if !found {
-		// No edge can be taken, so the phi never gets a value.
-		return math.MinInt64, true
+	held := make([]bool, len(sides))
+	for j := range sides {
+		held[j] = !failed[j]
+		if !found[j] {
+			// No edge can be taken, so the phi never gets a value.
+			worst[j] = math.MinInt64
+		}
 	}
-	return worst, true
+	return worst, held
 }
 
 // candidates returns the terms to bound phi against: 0 and every term that
@@ -1288,21 +1322,35 @@ func (a *analyzer) exists(r ref, b *ssa.BasicBlock) bool {
 // blocks have been analyzed. It rejects those that fail and reports whether
 // all held.
 func (a *analyzer) validate() bool {
-	ok := true
+	// A phi's hypotheses share its back edges, so check them together.
+	var phis []*ssa.Phi
+	byPhi := map[*ssa.Phi][]hyp{}
 	for _, h := range a.hyps {
-		b := h.key.phi.Block()
-		for _, i := range h.backs {
-			pred := b.Preds[i]
-			if _, done := a.local[pred]; !done {
-				a.rejected[h.key] = true
-				ok = false
-				break
+		if byPhi[h.key.phi] == nil {
+			phis = append(phis, h.key.phi)
+		}
+		byPhi[h.key.phi] = append(byPhi[h.key.phi], h)
+	}
+	ok := true
+	for _, phi := range phis {
+		hs := byPhi[phi]
+		b := phi.Block()
+		sides := make([]side, len(hs))
+		for j, h := range hs {
+			sides[j] = side{h.key.y, h.key.upper}
+		}
+		for _, i := range hs[0].backs {
+			_, done := a.local[b.Preds[i]]
+			var cs []int64
+			var held []bool
+			if done {
+				cs, held = a.edgeBounds(b, phi, []int{i}, sides)
 			}
-			c, held := a.edgeBound(b, h.key.phi, []int{i}, h.key.y, h.key.upper)
-			if !held || c > h.c {
-				a.rejected[h.key] = true
-				ok = false
-				break
+			for j, h := range hs {
+				if !done || !held[j] || cs[j] > h.c {
+					a.rejected[h.key] = true
+					ok = false
+				}
 			}
 		}
 	}
