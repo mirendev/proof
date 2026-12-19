@@ -187,8 +187,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		c.Effects |= effectNames[name]
 	case "Func":
 		readFunc(pass, fnSig, c, call)
-	case "Holds", "HoldsRead":
-		readHolds(pass, res, fnSig, c, call, name == "HoldsRead")
+	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":
+		readHolds(pass, res, fnSig, c, call, name)
 	case "GuardedBy", "LockLevel":
 		pass.Reportf(call.Pos(), "constrain.%s belongs in a func _() block", name)
 	case "Trusted":

@@ -398,18 +398,24 @@ func (c *checker) check(fn *ssa.Function) {
 	if own != nil && own.Trusted != "" {
 		return
 	}
+	// entry is what the caller holds; exit is what it must hold on return,
+	// and nothing else.
 	entry := state{must: map[lock]mode{}, may: map[lock]bool{}, deferred: map[lock]bool{}}
+	exit := map[lock]reqInfo{}
 	if own != nil {
 		for _, h := range own.Holds {
 			if h.Slot.Index >= len(fn.Params) {
 				continue
 			}
 			l := c.lockAt(c.canon(fn.Params[h.Slot.Index]), h.Path)
-			entry.must[l] = write
-			if h.Read {
-				entry.must[l] = read
+			m := reqMode(h)
+			if h.Kind != contract.LockAcquires {
+				entry.must[l] = m
+				entry.may[l] = true
 			}
-			entry.may[l] = true
+			if h.Kind != contract.LockReleases {
+				exit[l] = reqInfo{m, h.Kind}
+			}
 		}
 	}
 
@@ -461,7 +467,7 @@ func (c *checker) check(fn *ssa.Function) {
 		s = s.clone()
 		for _, instr := range b.Instrs {
 			if r, ok := instr.(*ssa.Return); ok {
-				c.balance(r, s, entry, report)
+				c.balance(r, s, exit, report)
 			}
 			c.step(instr, &s, report)
 		}
@@ -506,15 +512,31 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		base, path := c.fieldPath(arg)
 		l = c.lockAt(base, path)
 	}
+	ct := c.contractOf(common)
+	var reqs []contract.LockReq
+	if ct != nil {
+		reqs = ct.Holds
+	}
+	reqLock := func(h contract.LockReq) (lock, bool) {
+		if h.Slot.Index >= len(common.Args) {
+			return lock{}, false
+		}
+		return c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path), true
+	}
 	switch instr.(type) {
 	case *ssa.Defer:
 		if op == "Unlock" {
 			s.deferred[l] = true
 		}
+		for _, h := range reqs {
+			if l, ok := reqLock(h); ok && h.Kind == contract.LockReleases {
+				s.deferred[l] = true
+			}
+		}
 		return
 	case *ssa.Go:
-		if ct := c.contractOf(common); report != nil && ct != nil && len(ct.Holds) > 0 {
-			report(instr.Pos(), "a goroutine doesn't hold its creator's locks, but %s requires %s", common.StaticCallee().Name(), ct.Holds[0].Src)
+		if report != nil && len(reqs) > 0 {
+			report(instr.Pos(), "a goroutine doesn't share its creator's locks, but %s has a lock clause about %s", common.StaticCallee().Name(), reqs[0].Src)
 		}
 		return
 	}
@@ -537,27 +559,42 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		delete(s.may, l)
 		return
 	}
+	before := *s
+	if len(reqs) > 0 {
+		before = s.clone()
+	}
+	acquired := -1 // highest level that the callee's Acquires take
+	for _, h := range reqs {
+		l, ok := reqLock(h)
+		if !ok {
+			continue
+		}
+		switch h.Kind {
+		case contract.LockHolds, contract.LockReleases:
+			if report != nil && before.must[l] < reqMode(h) {
+				report(instr.Pos(), "calls %s without holding %s", common.StaticCallee().Name(), h.Src)
+			}
+			if h.Kind == contract.LockReleases {
+				delete(s.must, l)
+				delete(s.may, l)
+			}
+		case contract.LockAcquires:
+			if report != nil {
+				c.acquire(instr, l, before, report)
+			}
+			s.must[l] = reqMode(h)
+			s.may[l] = true
+			acquired = max(acquired, c.info[l].level)
+		}
+	}
 	if report == nil {
 		return
 	}
-	if ct := c.contractOf(common); ct != nil {
-		for _, h := range ct.Holds {
-			if h.Slot.Index >= len(common.Args) {
-				continue
-			}
-			need := c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path)
-			want := write
-			if h.Read {
-				want = read
-			}
-			if s.must[need] < want {
-				report(instr.Pos(), "calls %s without holding %s", common.StaticCallee().Name(), h.Src)
-			}
-		}
-	}
-	if lowest, held := c.lowestHeld(*s); held {
+	if lowest, held := c.lowestHeld(before); held {
 		sub := c.summary(common)
 		switch {
+		case !sub.Unknown && acquired >= 0 && sub.Max <= acquired:
+			// acquire already checked the order of what the callee takes.
 		case sub.Unknown:
 			report(instr.Pos(), "calls through an unknown target while holding %s (level %d), which may acquire any lock", c.info[lowest].name, c.info[lowest].level)
 		case sub.Max >= c.info[lowest].level:
@@ -589,16 +626,33 @@ func (c *checker) acquire(instr ssa.Instruction, l lock, s state, report reporte
 	}
 }
 
-// balance checks that a return leaves the caller's locks as it found them.
-func (c *checker) balance(r *ssa.Return, s, entry state, report reporter) {
+type reqInfo struct {
+	mode mode
+	kind contract.LockKind
+}
+
+func reqMode(h contract.LockReq) mode {
+	if h.Read {
+		return read
+	}
+	return write
+}
+
+// balance checks that a return holds exactly the locks that the function's
+// contract says it returns with.
+func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report reporter) {
 	for l := range s.may {
-		if !entry.may[l] && !s.deferred[l] {
+		if _, ok := exit[l]; !ok && !s.deferred[l] {
 			report(r.Pos(), "may return holding %s", c.info[l].name)
 		}
 	}
-	for l := range entry.must {
-		if _, ok := s.must[l]; !ok || s.deferred[l] {
-			report(r.Pos(), "may return without %s, which its caller holds", c.info[l].name)
+	for l, want := range exit {
+		if s.must[l] < want.mode || s.deferred[l] {
+			why := "which its caller holds"
+			if want.kind == contract.LockAcquires {
+				why = "which it promises to acquire"
+			}
+			report(r.Pos(), "may return without %s, %s", c.info[l].name, why)
 		}
 	}
 }

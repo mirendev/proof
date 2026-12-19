@@ -6,18 +6,38 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
 )
 
-// LockReq is a Holds or HoldsRead clause: the caller holds the lock at Path
-// from Slot. The path stays inside the struct the slot points to.
+// LockReq is a Holds, Acquires or Releases clause about the lock at Path from
+// Slot. The path stays inside the struct the slot points to. Read means the
+// clause's Read form: at least a read lock rather than the write lock.
 type LockReq struct {
+	Kind LockKind
 	Slot Slot
 	Path []int
 	Read bool
 	Src  string
+}
+
+type LockKind uint8
+
+const (
+	LockHolds    LockKind = iota // held on entry and on return
+	LockAcquires                 // not held on entry, held on return
+	LockReleases                 // held on entry, not held on return
+)
+
+var lockClauses = map[string]struct {
+	kind LockKind
+	read bool
+}{
+	"Holds": {LockHolds, false}, "HoldsRead": {LockHolds, true},
+	"Acquires": {LockAcquires, false}, "AcquiresRead": {LockAcquires, true},
+	"Releases": {LockReleases, false}, "ReleasesRead": {LockReleases, true},
 }
 
 // TypeContract is the fact exported for a type that a func _() block gives
@@ -70,10 +90,11 @@ func inside(t types.Type, path []int) (types.Type, bool) {
 
 // readHolds reads a Holds or HoldsRead clause, whose closure returns the
 // address of a lock in a parameter: &c.mu.
-func readHolds(pass *analysis.Pass, res *Result, sig *types.Signature, c *Contract, call *ast.CallExpr, read bool) {
+func readHolds(pass *analysis.Pass, res *Result, sig *types.Signature, c *Contract, call *ast.CallExpr, name string) {
+	clause := lockClauses[name]
 	lit, ok := ast.Unparen(call.Args[0]).(*ast.FuncLit)
 	if !ok {
-		pass.Reportf(call.Args[0].Pos(), "constrain.Holds needs a function literal")
+		pass.Reportf(call.Args[0].Pos(), "constrain.%s needs a function literal", name)
 		return
 	}
 	res.Predicates[lit] = true
@@ -83,7 +104,7 @@ func readHolds(pass *analysis.Pass, res *Result, sig *types.Signature, c *Contra
 		addr, ok2 = lockAddr(ret.Results[0])
 	}
 	if !ok2 {
-		pass.Reportf(lit.Pos(), "constrain.Holds needs a function that returns the address of a lock, as in func() *sync.Mutex { return &c.mu }")
+		pass.Reportf(lit.Pos(), "constrain.%s needs a function that returns the address of a lock, as in func() *sync.Mutex { return &c.mu }", name)
 		return
 	}
 	comp := &compiler{info: pass.TypesInfo, sizes: pass.TypesSizes, resolve: params(sig)}
@@ -95,14 +116,20 @@ func readHolds(pass *analysis.Pass, res *Result, sig *types.Signature, c *Contra
 	root := pass.TypesInfo.TypeOf(rootIdent(addr))
 	p, isPtr := root.Underlying().(*types.Pointer)
 	if !isPtr || len(path) == 0 {
-		pass.Reportf(addr.Pos(), "constrain.Holds needs a lock field of a pointer parameter")
+		pass.Reportf(addr.Pos(), "constrain.%s needs a lock field of a pointer parameter", name)
 		return
 	}
 	if t, ok := inside(p.Elem(), path); !ok || !IsLock(t) {
 		pass.Reportf(addr.Pos(), "%s is not a lock in the struct that %s points to", types.ExprString(addr), types.ExprString(rootIdent(addr)))
 		return
 	}
-	c.Holds = append(c.Holds, LockReq{Slot: slot, Path: path, Read: read, Src: types.ExprString(addr)})
+	for _, h := range c.Holds {
+		if h.Slot == slot && slices.Equal(h.Path, path) {
+			pass.Reportf(call.Pos(), "constrain.%s repeats a clause about %s", name, types.ExprString(addr))
+			return
+		}
+	}
+	c.Holds = append(c.Holds, LockReq{Kind: clause.kind, Slot: slot, Path: path, Read: clause.read, Src: types.ExprString(addr)})
 }
 
 func lockAddr(e ast.Expr) (ast.Expr, bool) {

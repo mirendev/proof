@@ -66,3 +66,13 @@ func Apply(f func()) { // want Apply:`func0=NoBlock`
 	constrain.NoBlock()
 	f()
 }
+
+func (s *Shared) Lock() { // want Lock:`holds=1`
+	constrain.Acquires(func() *sync.Mutex { return &s.Mu })
+	s.Mu.Lock()
+}
+
+func (s *Shared) Unlock() { // want Unlock:`holds=1`
+	constrain.Releases(func() *sync.Mutex { return &s.Mu })
+	s.Mu.Unlock()
+}

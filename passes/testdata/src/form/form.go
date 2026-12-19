@@ -122,3 +122,9 @@ func Funcs(f func(), n int) { // want Funcs:`func0=NoBlock`
 	constrain.Func(noop, constrain.NoBlock) // want `constrain.Func needs a parameter`
 	constrain.Func(f, noop)                 // want `takes effects such as constrain.NoBlock`
 }
+
+func (l *Locked) Wraps() { // want Wraps:`holds=1`
+	constrain.Acquires(func() *sync.Mutex { return &l.mu })
+	constrain.Releases(func() *sync.Mutex { return &l.mu }) // want `repeats a clause about l.mu`
+	constrain.Releases(func() *sync.Mutex { return nil })   // want `constrain.Releases needs a function that returns the address of a lock`
+}

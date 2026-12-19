@@ -192,7 +192,7 @@ func Imported(s *b.Shared) int { // want Imported:`max=5`
 
 func Spawn(c *Counter) { // want Spawn:`max=2`
 	c.mu.Lock()
-	go c.incLocked() // want `a goroutine doesn't hold its creator's locks`
+	go c.incLocked() // want `a goroutine doesn't share its creator's locks`
 	c.mu.Unlock()
 }
 
@@ -243,4 +243,78 @@ func Visit(c *Counter, f func()) { // want Visit:`max=2`
 	c.mu.Lock()
 	f()
 	c.mu.Unlock()
+}
+
+func (c *Counter) Lock() { // want Lock:`max=2`
+	constrain.Acquires(func() *sync.Mutex { return &c.mu })
+	c.mu.Lock()
+}
+
+func (c *Counter) Unlock() {
+	constrain.Releases(func() *sync.Mutex { return &c.mu })
+	c.n++ // still held here
+	c.mu.Unlock()
+}
+
+func (c *Counter) BadLock() { // want BadLock:`max=2`
+	constrain.Acquires(func() *sync.Mutex { return &c.mu })
+	if c.free > 0 {
+		c.mu.Lock()
+	}
+} // want `may return without c.mu, which it promises to acquire`
+
+func (c *Counter) BadUnlock() {
+	constrain.Releases(func() *sync.Mutex { return &c.mu })
+} // want `may return holding c.mu`
+
+func (c *Counter) DeferUnlock() {
+	constrain.Releases(func() *sync.Mutex { return &c.mu })
+	defer c.mu.Unlock()
+	c.n++
+}
+
+func Wrappers(c *Counter, k *Bank, s *b.Shared) { // want Wrappers:`max=5`
+	c.Lock()
+	c.n++
+	c.Unlock()
+	c.n++ // want `reads c.n without holding c.mu`
+	c.Lock()
+	defer c.Unlock()
+	c.Lock()     // want `locks c.mu, which it may already hold`
+	k.Deposit(1) // want `calls Deposit, which may acquire a lock of level 3`
+	s.Lock()     // want `locks s.Mu \(level 5\) while holding c.mu \(level 2\)`
+	s.N++
+	s.Unlock()
+}
+
+func Forgets(c *Counter) { // want Forgets:`max=2`
+	c.Lock()
+} // want `may return holding c.mu`
+
+func UnlockFree(c *Counter) {
+	c.Unlock() // want `calls Unlock without holding c.mu`
+}
+
+func Imports(s *b.Shared) int { // want Imports:`max=5`
+	s.Lock()
+	defer s.Unlock()
+	return s.N
+}
+
+func (ca *Cache) RLock() {
+	constrain.AcquiresRead(func() *sync.RWMutex { return &ca.mu })
+	ca.mu.RLock()
+}
+
+func (ca *Cache) RUnlock() {
+	constrain.ReleasesRead(func() *sync.RWMutex { return &ca.mu })
+	ca.mu.RUnlock()
+}
+
+func ReadWrap(ca *Cache) int {
+	ca.RLock()
+	n := len(ca.m)
+	ca.m = nil // want `writes ca.m holding only a read lock on ca.mu`
+	ca.RUnlock()
+	return n
 }

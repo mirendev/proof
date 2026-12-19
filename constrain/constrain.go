@@ -103,3 +103,24 @@ func Method[F any](method F, effects ...func()) {}
 // Calls through f may rely on them, and every caller must pass a function or
 // closure that keeps them, which also means it can't pass nil.
 func Func[F any](f F, effects ...func()) {}
+
+// Acquires states that the function returns holding a lock exclusively that
+// the caller didn't hold, as a Lock wrapper does:
+//
+//	func (c *Counter) Lock() {
+//		constrain.Acquires(func() *sync.Mutex { return &c.mu })
+//		c.mu.Lock()
+//	}
+func Acquires[L sync.Mutex | sync.RWMutex](func() *L) {}
+
+// AcquiresRead states that the function returns holding a sync.RWMutex's
+// read lock that the caller didn't hold.
+func AcquiresRead(func() *sync.RWMutex) {}
+
+// Releases states that the caller holds a lock exclusively and the function
+// returns without it, as an Unlock wrapper does.
+func Releases[L sync.Mutex | sync.RWMutex](func() *L) {}
+
+// ReleasesRead states that the caller holds at least a sync.RWMutex's read
+// lock and the function returns without it.
+func ReleasesRead(func() *sync.RWMutex) {}
