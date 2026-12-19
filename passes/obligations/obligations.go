@@ -234,49 +234,63 @@ func (a *analyzer) cond(f *facts, v ssa.Value, val bool) {
 	case *ssa.UnOp:
 		if v.Op == token.NOT {
 			a.cond(f, v.X, !val)
+			return
 		}
 	case *ssa.BinOp:
-		op := v.Op
-		if !val {
-			op = map[token.Token]token.Token{
-				token.LSS: token.GEQ, token.GEQ: token.LSS, token.GTR: token.LEQ,
-				token.LEQ: token.GTR, token.EQL: token.NEQ, token.NEQ: token.EQL,
-			}[op]
+		a.compare(f, v, val)
+		return
+	}
+	// Any other bool, such as a result or a parameter, is 1 or 0.
+	if b, ok := a.lin(v); ok {
+		if val {
+			f.le(lin{zero, 1}, b, 0)
+		} else {
+			f.le(b, lin{zero, 0}, 0)
 		}
-		if op == token.NEQ || op == token.EQL {
-			for _, pair := range [][2]ssa.Value{{v.X, v.Y}, {v.Y, v.X}} {
-				if c, ok := pair[1].(*ssa.Const); ok && c.IsNil() {
-					if op == token.NEQ {
-						f.nonNil = append(f.nonNil, a.canon(pair[0]))
-					} else {
-						f.isNil = append(f.isNil, a.canon(pair[0]))
-					}
+	}
+}
+
+func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
+	op := v.Op
+	if !val {
+		op = map[token.Token]token.Token{
+			token.LSS: token.GEQ, token.GEQ: token.LSS, token.GTR: token.LEQ,
+			token.LEQ: token.GTR, token.EQL: token.NEQ, token.NEQ: token.EQL,
+		}[op]
+	}
+	if op == token.NEQ || op == token.EQL {
+		for _, pair := range [][2]ssa.Value{{v.X, v.Y}, {v.Y, v.X}} {
+			if c, ok := pair[1].(*ssa.Const); ok && c.IsNil() {
+				if op == token.NEQ {
+					f.nonNil = append(f.nonNil, a.canon(pair[0]))
+				} else {
+					f.isNil = append(f.isNil, a.canon(pair[0]))
 				}
 			}
 		}
-		x, ok1 := a.lin(v.X)
-		y, ok2 := a.lin(v.Y)
-		if !ok1 || !ok2 {
-			return
-		}
-		switch op {
-		case token.LSS:
-			f.le(x, y, -1)
-		case token.LEQ:
-			f.le(x, y, 0)
-		case token.GTR:
-			f.le(y, x, -1)
-		case token.GEQ:
-			f.le(y, x, 0)
-		case token.EQL:
-			f.eq(x, y)
-		case token.NEQ:
-			var lt, gt facts
-			lt.le(x, y, -1)
-			gt.le(y, x, -1)
-			if len(lt.diffs) > 0 && len(gt.diffs) > 0 {
-				f.ors = append(f.ors, []facts{lt, gt})
-			}
+	}
+	x, ok1 := a.lin(v.X)
+	y, ok2 := a.lin(v.Y)
+	if !ok1 || !ok2 {
+		return
+	}
+	switch op {
+	case token.LSS:
+		f.le(x, y, -1)
+	case token.LEQ:
+		f.le(x, y, 0)
+	case token.GTR:
+		f.le(y, x, -1)
+	case token.GEQ:
+		f.le(y, x, 0)
+	case token.EQL:
+		f.eq(x, y)
+	case token.NEQ:
+		var lt, gt facts
+		lt.le(x, y, -1)
+		gt.le(y, x, -1)
+		if len(lt.diffs) > 0 && len(gt.diffs) > 0 {
+			f.ors = append(f.ors, []facts{lt, gt})
 		}
 	}
 }
@@ -381,12 +395,19 @@ func (a *analyzer) lin(v ssa.Value) (lin, bool) {
 }
 
 func (a *analyzer) linRef(r ref) (lin, bool) {
-	if !isInteger(r.typ()) {
+	if !isInteger(r.typ()) && !isBool(r.typ()) {
 		return lin{}, false
 	}
 	switch v := r.v.(type) {
 	case *ssa.Const:
 		if v.Value == nil {
+			return lin{zero, 0}, true
+		}
+		if v.Value.Kind() == constant.Bool {
+			// A bool is the integer 1 when true and 0 when false.
+			if constant.BoolVal(v.Value) {
+				return lin{zero, 1}, true
+			}
 			return lin{zero, 0}, true
 		}
 		n, ok := constant.Int64Val(constant.ToInt(v.Value))
@@ -413,6 +434,10 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 	t := r.typ().Underlying()
 	if p, ok := t.(*types.Pointer); ok {
 		t = p.Elem().Underlying()
+	}
+	if conv, ok := r.v.(*ssa.Convert); ok && kind == contract.Len && bytesOrString(conv.X.Type()) && bytesOrString(conv.Type()) {
+		// Converting between string and []byte copies the bytes.
+		return a.lenOf(conv.X, contract.Len)
 	}
 	c, isConst := r.v.(*ssa.Const)
 	switch t := t.(type) {
@@ -493,10 +518,9 @@ func (a *analyzer) atom(at contract.Atom, slot func(contract.Slot) ssa.Value, ve
 // every part of it could be read. A part may mention a value that doesn't exist
 // here, such as an unused result.
 //
-// The bounds also come back as goals. Facts drop a bound between a term and
-// itself, which is either trivial or a contradiction, and dropping either only
-// weakens facts. A goal like len(xs) - len(xs) <= -1 is false, so goals keep
-// every bound.
+// The bounds also come back as goals. Facts drop a trivial bound between a
+// term and itself, which only weakens them. A goal like len(xs) - len(xs) <= -1
+// is false, so goals keep every bound.
 func (a *analyzer) conj(c contract.Conj, slot func(contract.Slot) ssa.Value, ver memVer) (facts, []goal, bool) {
 	var f facts
 	var goals []goal
@@ -808,20 +832,86 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 		a.arith(ctx(), v)
 	case token.QUO, token.REM:
 		y, ok := a.lin(v.Y)
-		if !ok || !a.noPanic {
+		if !ok {
 			return
 		}
-		if !a.everyCase(ctx(), []term{y.t}, func(_ facts, s *solved) bool {
+		if a.noPanic && !a.everyCase(ctx(), []term{y.t}, func(_ facts, s *solved) bool {
 			return s.holds(lin{zero, 1}, y, 0) || s.holds(y, lin{zero, -1}, 0)
 		}) {
 			a.report(v, "NoPanic: cannot prove the divisor is not zero")
 		}
+		a.divide(ctx(), v, y)
 	case token.SHL, token.SHR:
 		if b, ok := v.Y.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned == 0 {
 			if y, ok := a.lin(v.Y); ok {
 				local.concat(a.check(ctx(), v, "the shift count is not negative", goal{lin{zero, 0}, y, 0}))
 			}
 		}
+	}
+}
+
+// divide bounds v = x / y or x % y when y >= 1. Go truncates toward zero, so
+// x % y has the sign of x and is smaller than y in magnitude, and x / y lies
+// between 0 and x when x >= 0. Neither can overflow with y >= 1.
+func (a *analyzer) divide(ctx facts, v *ssa.BinOp, y lin) {
+	x, ok := a.lin(v.X)
+	if !ok || !isInteger(v.Type()) {
+		return
+	}
+	pos, two, nonneg, xpos := true, true, true, true
+	a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+		pos = pos && s.holds(lin{zero, 1}, y, 0)
+		two = two && s.holds(lin{zero, 2}, y, 0)
+		nonneg = nonneg && s.holds(lin{zero, 0}, x, 0)
+		xpos = xpos && s.holds(lin{zero, 1}, x, 0)
+		return true
+	})
+	if !pos {
+		return
+	}
+	r := lin{term{contract.Value, ref{v: v}}, 0}
+	f := a.at(v.Block())
+	if nonneg {
+		f.le(lin{zero, 0}, r, 0)
+		f.le(r, x, 0)
+	}
+	if v.Op == token.QUO && two && xpos {
+		f.le(r, x, -1) // x / y <= x / 2 < x
+	}
+	if v.Op == token.REM {
+		f.le(r, y, -1)
+		if y.t == zero {
+			f.le(lin{zero, 1 - y.k}, r, 0) // y.k >= 1, so this can't wrap
+		}
+	}
+}
+
+// minus bounds v = x - y when x >= 0 and y >= 0, so that it can't wrap: v <= x,
+// and v >= 0 when also y <= x. An unsigned v needs y <= x for either. The exact v = x - y is a sum, which difference
+// constraints can't state.
+func (a *analyzer) minus(ctx facts, v *ssa.BinOp) {
+	x, ok1 := a.lin(v.X)
+	y, ok2 := a.lin(v.Y)
+	if !ok1 || !ok2 || !isInteger(v.Type()) {
+		return
+	}
+	nonneg, within := true, true
+	a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+		nonneg = nonneg && s.holds(lin{zero, 0}, x, 0) && s.holds(lin{zero, 0}, y, 0)
+		within = within && s.holds(y, x, 0)
+		return true
+	})
+	if b, ok := v.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned != 0 {
+		nonneg = nonneg && within // below 0, an unsigned difference wraps
+	}
+	if !nonneg {
+		return
+	}
+	r := lin{term{contract.Value, ref{v: v}}, 0}
+	f := a.at(v.Block())
+	f.le(r, x, 0)
+	if within {
+		f.le(lin{zero, 0}, r, 0)
 	}
 }
 
@@ -832,6 +922,9 @@ func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
 		x, k = v.Y, a.constOf(v.X)
 	}
 	if k == nil {
+		if v.Op == token.SUB {
+			a.minus(ctx, v)
+		}
 		return
 	}
 	n := *k
@@ -876,6 +969,32 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 			if a.noPanic {
 				a.report(call, "NoPanic: close panics if the channel is nil or closed")
 			}
+		case "min", "max":
+			// The result is one of the arguments, on the right side of all.
+			v, ok := call.(*ssa.Call)
+			if !ok || !isInteger(v.Type()) || len(common.Args) > 4 {
+				break
+			}
+			r := lin{term{contract.Value, ref{v: v}}, 0}
+			f := a.at(v.Block())
+			var alts []facts
+			for _, arg := range common.Args {
+				x, ok := a.lin(arg)
+				if !ok {
+					return
+				}
+				if b.Name() == "min" {
+					f.le(r, x, 0)
+				} else {
+					f.le(x, r, 0)
+				}
+				var alt facts
+				alt.eq(r, x)
+				alts = append(alts, alt)
+			}
+			if len(alts) > 1 {
+				f.ors = append(f.ors, alts)
+			}
 		case "append":
 			if v, ok := call.(*ssa.Call); ok {
 				rl, ok1 := a.lenOf(v, contract.Len)
@@ -898,6 +1017,13 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		return
 	}
 	c := a.contractOf(common)
+	if c == nil {
+		if fn := common.StaticCallee(); fn != nil {
+			if obj, ok := fn.Object().(*types.Func); ok && a.cres.Std[obj.Origin()] != nil {
+				c = &contract.Contract{Ensures: a.cres.Std[obj.Origin()]}
+			}
+		}
+	}
 	if c == nil {
 		return
 	}
@@ -1364,4 +1490,20 @@ func hasDefer(fn *ssa.Function) bool {
 func isInteger(t types.Type) bool {
 	b, ok := t.Underlying().(*types.Basic)
 	return ok && b.Info()&types.IsInteger != 0
+}
+
+func bytesOrString(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Basic:
+		return u.Info()&types.IsString != 0
+	case *types.Slice:
+		b, ok := u.Elem().Underlying().(*types.Basic)
+		return ok && b.Kind() == types.Byte
+	}
+	return false
+}
+
+func isBool(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsBoolean != 0
 }

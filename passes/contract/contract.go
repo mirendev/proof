@@ -85,6 +85,9 @@ type Result struct {
 	// Types holds the lock rules of types in this package and its
 	// dependencies.
 	Types map[*types.TypeName]*TypeContract
+	// Std holds the Ensures of the standard library functions that this
+	// package uses, from the trusted table in std.go.
+	Std map[*types.Func][]Pred
 
 	methods []*types.Func // interface methods given contracts in this package
 }
@@ -179,6 +182,24 @@ func run(pass *analysis.Pass) (any, error) {
 	for tn, tc := range res.Types {
 		if tn.Pkg() == pass.Pkg {
 			pass.ExportObjectFact(tn, tc)
+		}
+	}
+	res.Std = map[*types.Func][]Pred{}
+	for _, obj := range pass.TypesInfo.Uses {
+		fn, ok := obj.(*types.Func)
+		if !ok || fn.Pkg() == nil {
+			continue
+		}
+		fn = fn.Origin()
+		if _, done := res.Std[fn]; done {
+			continue
+		}
+		preds, err := StdEnsures(fn, pass.TypesSizes)
+		if err != nil {
+			return nil, err // a mistake in the table, which its test catches
+		}
+		if preds != nil {
+			res.Std[fn] = preds
 		}
 	}
 	return res, nil

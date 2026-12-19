@@ -78,9 +78,11 @@ func (f facts) cases() []facts {
 }
 
 // le adds x <= y + c. A fact whose constants overflow is dropped, which only
-// weakens what the prover knows.
+// weakens what the prover knows, and so is a trivial bound between a term and
+// itself. A false one, such as 1 <= 0, is kept: solve finds it as a negative
+// cycle and rules the case out.
 func (f *facts) le(x, y lin, c int64) {
-	if c, ok := shift(c, x, y); ok && x.t != y.t {
+	if c, ok := shift(c, x, y); ok && (x.t != y.t || c < 0) {
 		f.diffs = append(f.diffs, diff{x.t, y.t, c})
 	}
 }

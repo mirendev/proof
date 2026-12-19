@@ -1,6 +1,7 @@
 package a
 
 import (
+	"slices"
 	"strings"
 
 	"b"
@@ -91,4 +92,15 @@ func Writes(p *box, m map[int]int, xs []int, c chan int) int {
 	b.Loud(c)   // want `NoWrite: calls b.Loud, which does not promise NoWrite`
 	_ = b.Id(1) // want `NoWrite: calls b.Id, which does not promise NoWrite`
 	return q.n + arr[0] + local.n
+}
+
+func Search(s string, xs []int) int {
+	constrain.NoPanic()
+	constrain.NoWrite()
+	n := strings.LastIndex(s, "/")
+	if strings.HasPrefix(s, "a") {
+		n++
+	}
+	_ = strings.Repeat(s, n)       // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
+	return n + slices.Index(xs, 1) // want `calls slices.Index, which does not promise NoPanic\|NoWrite`
 }

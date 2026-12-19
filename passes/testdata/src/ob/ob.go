@@ -217,7 +217,7 @@ func Assumed(xs []int) int {
 
 func HalfUnknown(xs []int) int {
 	constrain.NoPanic()
-	n := len(xs) / 2
+	n := len(xs) - 5
 	constrain.Assume(func() bool { return n < len(xs) })
 	return xs[n] // want `index is in range`
 }

@@ -357,7 +357,7 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.
 	have := contractOf(cres, fn)
 	var assumed contract.Effect
 	for _, e := range contract.Effects {
-		if want&e != 0 && have&e == 0 && fn.Pkg() != nil && trusted[e][fn.Pkg().Path()] {
+		if want&e != 0 && have&e == 0 && fn.Pkg() != nil && (trusted[e][fn.Pkg().Path()] || contract.StdEffects(fn)&e != 0) {
 			assumed |= e
 		}
 	}

@@ -1,0 +1,141 @@
+package contract
+
+import (
+	"fmt"
+	"go/ast"
+	"go/parser"
+	"go/token"
+	"go/types"
+	"strings"
+)
+
+// stdEntry is the contract of a standard library function, which the passes
+// take on trust. Ensures are Go expressions over the function's parameter and
+// named result names. An unnamed result is res, or res0, res1, ... when there
+// are several.
+type stdEntry struct {
+	effects Effect
+	ensures []string
+}
+
+// Index's res+len(substr) <= len(s) relates three values, which difference
+// constraints can't state, so the table says res < len(s) unless substr is
+// empty.
+
+// search is what a function that only reads its arguments promises.
+const search = NoBlock | NoPanic | NoWrite | Terminates
+
+var stdTable = map[string]stdEntry{
+	"strings.Index":         {search, []string{"res == -1 || 0 <= res && res <= len(s)", "res == -1 || len(substr) == 0 || res < len(s)"}},
+	"strings.LastIndex":     {search, []string{"res == -1 || 0 <= res && res <= len(s)", "res == -1 || len(substr) == 0 || res < len(s)"}},
+	"strings.IndexByte":     {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"strings.LastIndexByte": {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"strings.IndexRune":     {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"strings.IndexAny":      {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"strings.LastIndexAny":  {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"strings.HasPrefix":     {search, []string{"!res || len(prefix) <= len(s)"}},
+	"strings.HasSuffix":     {search, []string{"!res || len(suffix) <= len(s)"}},
+	"strings.Cut":           {search, []string{"len(before) <= len(s) && len(after) <= len(s)"}},
+	"strings.CutPrefix":     {search, []string{"len(after) <= len(s)"}},
+	"strings.CutSuffix":     {search, []string{"len(before) <= len(s)"}},
+	"strings.TrimPrefix":    {search, []string{"len(res) <= len(s)"}},
+	"strings.TrimSuffix":    {search, []string{"len(res) <= len(s)"}},
+	"strings.TrimSpace":     {search, []string{"len(res) <= len(s)"}},
+	"strings.Count":         {search, []string{"0 <= res && res <= len(s)+1"}},
+	"strings.Compare":       {search, []string{"-1 <= res && res <= 1"}},
+	"strings.Contains":      {search, nil},
+	"strings.ContainsRune":  {search, nil},
+	"strings.ContainsAny":   {search, nil},
+	"strings.EqualFold":     {search, nil},
+
+	"bytes.Index":         {search, []string{"res == -1 || 0 <= res && res <= len(s)", "res == -1 || len(sep) == 0 || res < len(s)"}},
+	"bytes.LastIndex":     {search, []string{"res == -1 || 0 <= res && res <= len(s)", "res == -1 || len(sep) == 0 || res < len(s)"}},
+	"bytes.IndexByte":     {search, []string{"res == -1 || 0 <= res && res < len(b)"}},
+	"bytes.LastIndexByte": {search, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"bytes.HasPrefix":     {search, []string{"!res || len(prefix) <= len(s)"}},
+	"bytes.HasSuffix":     {search, []string{"!res || len(suffix) <= len(s)"}},
+	"bytes.Cut":           {search, []string{"len(before) <= len(s) && len(after) <= len(s)"}},
+	"bytes.TrimPrefix":    {search, []string{"len(res) <= len(s)"}},
+	"bytes.TrimSuffix":    {search, []string{"len(res) <= len(s)"}},
+	"bytes.TrimSpace":     {search, []string{"len(res) <= len(s)"}},
+	"bytes.Compare":       {search, []string{"-1 <= res && res <= 1"}},
+	"bytes.Equal":         {search, nil},
+	"bytes.Contains":      {search, nil},
+
+	"unicode/utf8.RuneLen":                {search, []string{"-1 <= res && res <= 4"}},
+	"unicode/utf8.DecodeRuneInString":     {search, []string{"0 <= size && size <= 4 && size <= len(s)", "len(s) == 0 || 1 <= size"}},
+	"unicode/utf8.DecodeRune":             {search, []string{"0 <= size && size <= 4 && size <= len(p)", "len(p) == 0 || 1 <= size"}},
+	"unicode/utf8.DecodeLastRuneInString": {search, []string{"0 <= size && size <= 4 && size <= len(s)", "len(s) == 0 || 1 <= size"}},
+	"unicode/utf8.DecodeLastRune":         {search, []string{"0 <= size && size <= 4 && size <= len(p)", "len(p) == 0 || 1 <= size"}},
+	"unicode/utf8.RuneCountInString":      {search, []string{"0 <= n && n <= len(s)"}},
+	"unicode/utf8.RuneCount":              {search, []string{"0 <= res && res <= len(p)"}},
+	"unicode/utf8.ValidString":            {search, nil},
+
+	// Comparing interface elements can panic, and the funcs passed can do
+	// anything, so these promise values only.
+	"slices.Index":        {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
+}
+
+// StdEffects returns the effects that the standard library table trusts fn to
+// have.
+func StdEffects(fn *types.Func) Effect {
+	return stdTable[fn.Origin().FullName()].effects
+}
+
+// StdEnsures returns the Ensures that the standard library table trusts fn to
+// meet, compiled against its signature, or nil when it lists none.
+func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
+	fn = fn.Origin()
+	e, ok := stdTable[fn.FullName()]
+	if !ok || len(e.ensures) == 0 {
+		return nil, nil
+	}
+	sig := fn.Type().(*types.Signature)
+	pkg := types.NewPackage("std/"+fn.Pkg().Path(), "std")
+	slots := map[*types.Var]Slot{}
+	declare := func(name string, t types.Type, s Slot) {
+		v := types.NewVar(token.NoPos, pkg, name, t)
+		pkg.Scope().Insert(v)
+		slots[v] = s
+	}
+	for i := range sig.Params().Len() {
+		p := sig.Params().At(i)
+		declare(p.Name(), p.Type(), Slot{Index: i})
+	}
+	for i := range sig.Results().Len() {
+		r := sig.Results().At(i)
+		name := r.Name()
+		switch {
+		case name != "":
+		case sig.Results().Len() == 1:
+			name = "res"
+		default:
+			name = fmt.Sprintf("res%d", i)
+		}
+		declare(name, r.Type(), Slot{Result: true, Index: i})
+	}
+	var preds []Pred
+	for _, src := range e.ensures {
+		fset := token.NewFileSet()
+		expr, err := parser.ParseExprFrom(fset, "", src, 0)
+		if err != nil {
+			return nil, err
+		}
+		info := &types.Info{Types: map[ast.Expr]types.TypeAndValue{}, Uses: map[*ast.Ident]types.Object{}, Selections: map[*ast.SelectorExpr]*types.Selection{}}
+		if err := types.CheckExpr(fset, pkg, token.NoPos, expr, info); err != nil {
+			return nil, fmt.Errorf("%s: %v", fn.FullName(), err)
+		}
+		p, err := compile(info, sizes, expr, func(v *types.Var) (Slot, bool) {
+			s, ok := slots[v]
+			return s, ok
+		})
+		if err != nil {
+			return nil, fmt.Errorf("%s: %v", fn.FullName(), err)
+		}
+		p.Src = strings.TrimSpace(src)
+		preds = append(preds, p)
+	}
+	return preds, nil
+}

@@ -42,12 +42,17 @@ func TestReport(t *testing.T) {
 	r, out := run(t, testdata, "a", "ob")
 	want := []string{
 		"Trusted functions (2)\n",
-		`a/a.go:62:6: a.Escape: "reviewed: the send never waits because c is buffered"`,
+		`a/a.go:63:6: a.Escape: "reviewed: the send never waits because c is buffered"`,
 		`ob/ob.go:`, `ob.Trusted: "callers check i"`,
 		"Assumptions in function bodies (3)\n",
 		"0 <= n && n < len(xs)",
-		"Calls trusted for their effects (1)\n",
-		"a/a.go:17:21: strings.ToUpper is taken to be NoBlock",
+		"Calls trusted for their effects (3)\n",
+		"a/a.go:18:21: strings.ToUpper is taken to be NoBlock",
+		"strings.LastIndex is taken to be NoPanic|NoWrite",
+		"Standard library results trusted (3)\n",
+		"strings.LastIndex ensures res == -1 || 0 <= res && res <= len(s); res == -1 || len(substr) == 0 || res < len(s)",
+		"strings.HasPrefix ensures !res || len(prefix) <= len(s)",
+		"slices.Index ensures",
 	}
 	for _, w := range want {
 		if !strings.Contains(out, w) {

@@ -13,6 +13,7 @@ import (
 	"fmt"
 	"go/ast"
 	"go/token"
+	"go/types"
 	"io"
 	"path/filepath"
 	"slices"
@@ -33,7 +34,7 @@ var Global = []string{
 	"go/types and go/ssa describe the program that the gc compiler builds (all passes)",
 	"no unsafe, reflect, cgo, assembly or go:linkname changes what the analyzed code does (all passes)",
 	"a slice's length times its element size fits in the address space (obligations)",
-	"the standard library packages in the effects table have the effects it lists (effects)",
+	"the standard library packages and functions in the trusted tables have the effects and results they list (effects, obligations)",
 	"data races don't occur; a goroutine's writes are seen only at channel operations and calls (obligations, locks)",
 }
 
@@ -47,6 +48,7 @@ type Report struct {
 	Trusted      []Item // functions that meet their contracts without proof
 	Assumes      []Item // facts stated without proof
 	TrustedCalls []Item // calls whose effects come from the trusted table
+	StdEnsures   []Item // standard library results taken from the trusted table
 	Problems     []Item // checks of the trusted base that failed
 }
 
@@ -67,6 +69,22 @@ func Collect(g *checker.Graph) *Report {
 				seen[fn.FullName()] = true
 				r.Trusted = append(r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), c.Trusted)})
 			}
+			// The first use of each standard library function with Ensures.
+			first := map[*types.Func]token.Pos{}
+			for id, obj := range act.Package.TypesInfo.Uses {
+				if fn, ok := obj.(*types.Func); ok && res.Std[fn.Origin()] != nil {
+					if p, seen := first[fn.Origin()]; !seen || id.Pos() < p {
+						first[fn.Origin()] = id.Pos()
+					}
+				}
+			}
+			for fn, pos := range first {
+				var srcs []string
+				for _, p := range res.Std[fn] {
+					srcs = append(srcs, p.Src)
+				}
+				r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fmt.Sprintf("%s ensures %s", fn.FullName(), strings.Join(srcs, "; "))})
+			}
 			for call, a := range res.Assumes {
 				r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
 			}
@@ -77,7 +95,7 @@ func Collect(g *checker.Graph) *Report {
 		}
 	}
 	r.Problems = checkConstrain(rootPackages(g))
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Problems} {
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.StdEnsures, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
 			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
 		})
@@ -138,6 +156,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Trusted functions", "none", r.Trusted)
 	section("Assumptions in function bodies", "none", r.Assumes)
 	section("Calls trusted for their effects", "none", r.TrustedCalls)
+	section("Standard library results trusted", "none", r.StdEnsures)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {
 		fmt.Fprintf(w, "  %s\n", g)

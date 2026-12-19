@@ -85,7 +85,7 @@ type compiler struct {
 
 func compile(info *types.Info, sizes types.Sizes, e ast.Expr, resolve func(*types.Var) (Slot, bool)) (Pred, error) {
 	c := &compiler{info: info, sizes: sizes, resolve: resolve}
-	cases, err := c.dnf(e)
+	cases, err := c.dnf(e, false)
 	if err != nil {
 		return Pred{}, err
 	}
@@ -99,31 +99,56 @@ func outside(e ast.Expr) error {
 	return fmt.Errorf("%s is outside the provable fragment", types.ExprString(e))
 }
 
-// dnf compiles e to a disjunction of conjunctions. No cases means false.
-func (c *compiler) dnf(e ast.Expr) ([]Conj, error) {
+// dnf compiles e to a disjunction of conjunctions, or its negation when neg
+// is set. No cases means false.
+func (c *compiler) dnf(e ast.Expr, neg bool) ([]Conj, error) {
 	e = ast.Unparen(e)
 	if tv := c.info.Types[e]; tv.Value != nil && tv.Value.Kind() == constant.Bool {
-		if constant.BoolVal(tv.Value) {
+		if constant.BoolVal(tv.Value) != neg {
 			return []Conj{{}}, nil
 		}
 		return nil, nil
+	}
+	if u, ok := e.(*ast.UnaryExpr); ok && u.Op == token.NOT {
+		return c.dnf(u.X, !neg)
+	}
+	if isBool(c.info.TypeOf(e)) {
+		switch e.(type) {
+		case *ast.Ident, *ast.SelectorExpr, *ast.StarExpr:
+			// A bool is the integer 1 when true and 0 when false.
+			s, path, err := c.ref(e)
+			b := Atom{Kind: Value, Slot: s, Path: path}
+			d := Diff{X: Atom{Kind: Zero}, Y: b, C: -1} // b >= 1
+			if neg {
+				d = Diff{X: b, Y: Atom{Kind: Zero}, C: 0} // b <= 0
+			}
+			return []Conj{{Diffs: []Diff{d}}}, err
+		}
 	}
 	b, ok := e.(*ast.BinaryExpr)
 	if !ok {
 		return nil, outside(e)
 	}
-	switch b.Op {
+	op := b.Op
+	if neg {
+		op = map[token.Token]token.Token{
+			token.LAND: token.LOR, token.LOR: token.LAND,
+			token.LSS: token.GEQ, token.GEQ: token.LSS, token.GTR: token.LEQ,
+			token.LEQ: token.GTR, token.EQL: token.NEQ, token.NEQ: token.EQL,
+		}[op]
+	}
+	switch op {
 	case token.LAND, token.LOR:
-		x, err := c.dnf(b.X)
+		x, err := c.dnf(b.X, neg)
 		if err != nil {
 			return nil, err
 		}
-		y, err := c.dnf(b.Y)
+		y, err := c.dnf(b.Y, neg)
 		if err != nil {
 			return nil, err
 		}
 		var out []Conj
-		if b.Op == token.LOR {
+		if op == token.LOR {
 			out = append(x, y...)
 		} else {
 			for _, p := range x {
@@ -141,6 +166,7 @@ func (c *compiler) dnf(e ast.Expr) ([]Conj, error) {
 		return out, nil
 	case token.EQL, token.NEQ:
 		if n, ok, err := c.nilTest(b); ok || err != nil {
+			n.IsNil = op == token.EQL
 			return []Conj{{Nils: []NilTest{n}}}, err
 		}
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
@@ -167,12 +193,12 @@ func (c *compiler) dnf(e ast.Expr) ([]Conj, error) {
 		return Diff{X: x, Y: y, C: k}, nil
 	}
 	one := func(ds ...Diff) []Conj { return []Conj{{Diffs: ds}} }
-	switch b.Op {
+	switch op {
 	case token.LSS, token.LEQ:
-		d, err := le(x, cx, y, cy, b.Op == token.LSS)
+		d, err := le(x, cx, y, cy, op == token.LSS)
 		return one(d), err
 	case token.GTR, token.GEQ:
-		d, err := le(y, cy, x, cx, b.Op == token.GTR)
+		d, err := le(y, cy, x, cx, op == token.GTR)
 		return one(d), err
 	case token.EQL:
 		d1, err1 := le(x, cx, y, cy, false)
@@ -197,7 +223,7 @@ func (c *compiler) nilTest(b *ast.BinaryExpr) (NilTest, bool, error) {
 	if err != nil {
 		return NilTest{}, true, err
 	}
-	return NilTest{Slot: slot, Path: path, IsNil: b.Op == token.EQL}, true, nil
+	return NilTest{Slot: slot, Path: path}, true, nil
 }
 
 // ref reads e as a slot or a chain of field selections from one.
@@ -305,6 +331,14 @@ func calleeIdent(e ast.Expr) *ast.Ident {
 	return id
 }
 
+func isBool(t types.Type) bool {
+	b, ok := t.(*types.Basic)
+	if t != nil {
+		b, ok = t.Underlying().(*types.Basic)
+	}
+	return ok && b.Info()&types.IsBoolean != 0
+}
+
 func isInteger(t types.Type) bool {
 	if t == nil {
 		return false
@@ -328,6 +362,9 @@ func sub(a, b int64) (int64, bool) {
 // Range returns the bounds of an integer type that fit in int64. hasMax is
 // false when the type's maximum exceeds math.MaxInt64.
 func Range(t types.Type, sizes types.Sizes) (min, max int64, hasMax bool) {
+	if isBool(t) {
+		return 0, 1, true
+	}
 	b, ok := t.Underlying().(*types.Basic)
 	if !ok || b.Info()&types.IsInteger == 0 {
 		return 0, 0, false

@@ -137,3 +137,13 @@ func (l *Locked) Wraps() { // want Wraps:`holds=1`
 	constrain.Releases(func() *sync.Mutex { return &l.mu }) // want `repeats a clause about l.mu`
 	constrain.Releases(func() *sync.Mutex { return nil })   // want `constrain.Releases needs a function that returns the address of a lock`
 }
+
+func Bools(ok bool, t *T, xs []int) (found bool) { // want Bools:`requires=3`
+	constrain.Requires(func() bool { return !ok || len(xs) > 0 })
+	constrain.Requires(func() bool { return !(t == nil || t.n > len(xs)) })
+	constrain.Requires(func() bool { return ok && !!ok })
+	constrain.Requires(func() bool { return ok == true }) // want `ok is outside the provable fragment`
+	constrain.Requires(func() bool { return !(1 < 2) })   // want `always false`
+	constrain.Ensures(func(found bool) bool { return found || !ok })
+	return ok
+}

@@ -1,0 +1,244 @@
+package vals
+
+import (
+	"slices"
+	"strings"
+	"unicode/utf8"
+
+	"miren.dev/proof/constrain"
+)
+
+func Find(xs []int, v int) (int, bool) {
+	constrain.Ensures(func(i int, ok bool) bool { return !ok || 0 <= i && i < len(xs) })
+	for j := 0; j < len(xs); j++ {
+		if xs[j] == v {
+			return j, true
+		}
+	}
+	return len(xs), false
+}
+
+func WrongFind(xs []int) (int, bool) {
+	constrain.Ensures(func(i int, ok bool) bool { return !ok || 0 <= i && i < len(xs) })
+	return len(xs), true // want `cannot prove postcondition`
+}
+
+func UseFind(xs []int) int {
+	constrain.NoPanic()
+	i, ok := Find(xs, 3)
+	if !ok {
+		return 0
+	}
+	return xs[i]
+}
+
+func UseFindIgnored(xs []int) int {
+	constrain.NoPanic()
+	i, _ := Find(xs, 3)
+	return xs[i] // want `cannot prove the index is in range`
+}
+
+func UseFindInverted(xs []int) int {
+	constrain.NoPanic()
+	i, ok := Find(xs, 3)
+	if ok {
+		return 0
+	}
+	return xs[i] // want `cannot prove the index is in range`
+}
+
+func Negated(xs []int, i int) int {
+	constrain.Requires(func() bool { return !(i < 0 || i >= len(xs)) })
+	constrain.NoPanic()
+	return xs[i]
+}
+
+func NegatedWeak(xs []int, i int) int {
+	constrain.Requires(func() bool { return !(i < 0 && i >= len(xs)) })
+	constrain.NoPanic()
+	return xs[i] // want `cannot prove the index is in range`
+}
+
+const alphabet = "0123456789abcdef"
+
+func Pick(b []byte) []byte {
+	constrain.NoPanic()
+	for i := range b {
+		b[i] = alphabet[int(b[i])%len(alphabet)]
+	}
+	return b
+}
+
+func PickSigned(xs []int, n int) byte {
+	constrain.NoPanic()
+	return alphabet[n%len(alphabet)] // want `cannot prove the index is in range`
+}
+
+func PickRem(xs []int, n int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 && n >= 0 })
+	constrain.NoPanic()
+	return xs[n%len(xs)]
+}
+
+func PickNegRem(xs []int, n int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 })
+	constrain.NoPanic()
+	i := n % len(xs)
+	if i < 0 {
+		// Needs i + len(xs) >= 1, a sum, which difference constraints can't state.
+		return xs[i+len(xs)] // want `cannot prove the index is in range`
+	}
+	return xs[i]
+}
+
+func PickNegRemWrong(xs []int, n int) int {
+	constrain.Requires(func() bool { return len(xs) > 1 })
+	constrain.NoPanic()
+	i := n % len(xs)
+	return xs[i+1] // want `cannot prove the index is in range`
+}
+
+func Half(xs []int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 })
+	constrain.NoPanic()
+	return xs[len(xs)/2]
+}
+
+func HalfOf(xs []int, n int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 && n < len(xs) })
+	constrain.NoPanic()
+	return xs[n/2] // want `cannot prove the index is in range`
+}
+
+func SuffixVar(s string, n int) string {
+	constrain.Requires(func() bool { return 0 <= n && n <= len(s) })
+	constrain.NoPanic()
+	return s[len(s)-n:]
+}
+
+func SuffixVarWrong(s string, n int) string {
+	constrain.Requires(func() bool { return 0 <= n })
+	constrain.NoPanic()
+	return s[len(s)-n:] // want `cannot prove the slice bounds are in range`
+}
+
+func Suffix(s string, n int) string {
+	constrain.Requires(func() bool { return n >= 0 })
+	constrain.NoPanic()
+	return s[len(s)-min(len(s), n):]
+}
+
+func SuffixMax(s string, n int) string {
+	constrain.NoPanic()
+	return s[max(n, 0):] // want `cannot prove the slice bounds are in range`
+}
+
+func Clamp(xs []int, i int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 })
+	constrain.NoPanic()
+	return xs[min(max(i, 0), len(xs)-1)]
+}
+
+func MinWrong(xs []int, i int) int {
+	constrain.NoPanic()
+	return xs[min(i, len(xs))] // want `cannot prove the index is in range`
+}
+
+func Bytes(s string) string {
+	constrain.Ensures(func(r string) bool { return len(r) == len(s) })
+	b := []byte(s)
+	return string(b)
+}
+
+func Runes(s string) string {
+	constrain.Ensures(func(r string) bool { return len(r) == len(s) })
+	return string([]rune(s)) // want `cannot prove postcondition`
+}
+
+// With unsigned integers, a - b wraps when b > a, so it isn't at most a.
+func UnsignedMinus(xs []int, a, b uint32) int {
+	constrain.Requires(func() bool { return int(a) < len(xs) })
+	constrain.NoPanic()
+	return xs[a-b] // want `cannot prove the index is in range`
+}
+
+func UnsignedMinusOK(xs []int, a, b uint32) int {
+	constrain.Requires(func() bool { return int(a) < len(xs) && b <= a })
+	constrain.NoPanic()
+	return xs[a-b]
+}
+
+func AfterSlash(id string) string {
+	constrain.NoPanic()
+	if i := strings.LastIndex(id, "/"); i >= 0 {
+		return id[i+1:]
+	}
+	return id
+}
+
+// sep may be empty, so i may equal len(id).
+func AfterSep(id, sep string) string {
+	constrain.NoPanic()
+	if i := strings.LastIndex(id, sep); i >= 0 {
+		return id[i+1:] // want `cannot prove the slice bounds are in range`
+	}
+	return id
+}
+
+func AfterSepIgnored(id string) string {
+	constrain.NoPanic()
+	i := strings.Index(id, "-")
+	_ = id[i+1:]  // i+1 is 0 when there is no "-"
+	return id[i:] // want `cannot prove the slice bounds are in range`
+}
+
+func TrimOb(id string) string {
+	constrain.NoPanic()
+	if strings.HasPrefix(id, "ob") {
+		return id[len("ob"):]
+	}
+	return id
+}
+
+func TrimVar(id, p string) string {
+	constrain.NoPanic()
+	if !strings.HasPrefix(id, p) {
+		return id
+	}
+	return id[len(p):]
+}
+
+func TrimUnchecked(id string) string {
+	constrain.NoPanic()
+	_ = strings.HasPrefix(id, "ob")
+	return id[2:] // want `cannot prove the slice bounds are in range`
+}
+
+func Rest(s string) string {
+	constrain.NoPanic()
+	_, n := utf8.DecodeRuneInString(s)
+	return s[n:]
+}
+
+func SecondRune(s string) byte {
+	constrain.NoPanic()
+	_, n := utf8.DecodeRuneInString(s)
+	return s[n] // want `cannot prove the index is in range`
+}
+
+func Found(xs []int) int {
+	i := slices.Index(xs, 3)
+	if i < 0 {
+		return 0
+	}
+	return At(xs, i)
+}
+
+func NotFound(xs []int) int {
+	return At(xs, slices.Index(xs, 3)) // want `cannot prove At's precondition`
+}
+
+func At(xs []int, i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
+	return xs[i]
+}
