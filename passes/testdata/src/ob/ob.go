@@ -367,3 +367,20 @@ func SliceArrayPtrOK(p *[8]byte) []byte {
 	constrain.NoPanic()
 	return p[2:]
 }
+
+// A callee whose NoPanic was inferred for a non-nil receiver needs its
+// caller to prove the receiver isn't nil.
+type cell struct{ v int }
+
+func (c *cell) get() int { return c.v }
+
+func GetCell(c *cell) int {
+	constrain.NoPanic()
+	return c.get() // want `NoPanic: cannot prove c != nil, which get needs to keep NoPanic`
+}
+
+func GetCellOK(c *cell) int {
+	constrain.Requires(func() bool { return c != nil })
+	constrain.NoPanic()
+	return c.get()
+}

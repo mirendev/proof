@@ -220,3 +220,46 @@ func IsSeven(a any) bool { return a == 7 } // want IsSeven:`^inferred\(NoBlock\|
 func Eq[T comparable](a, b T) bool { return a == b } // want Eq:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
 
 func Keyed(m map[any]int, k any) int { return m[k] } // want Keyed:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+// A method that only dereferences its receiver keeps NoPanic when callers
+// show the receiver isn't nil.
+type Node struct {
+	v    int
+	next *Node
+}
+
+// Next comes first, so it is proved before Val needs anything, and must be
+// proved again after.
+func (n *Node) Next() int { return n.next.Val() } // want Next:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func (n *Node) Val() int { return n.v } // want Val:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+
+func (n *Node) SafeVal() int { // want SafeVal:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if n == nil {
+		return 0
+	}
+	return n.v
+}
+
+func (n *Node) Chain() int { return n.Val() } // want Chain:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+
+func (n *Node) Len() int { // want Len:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+	if n.next == nil {
+		return 1
+	}
+	return n.next.Len()
+}
+
+func UsesVal(n *Node) int { return n.Val() } // want UsesVal:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func UsesValOK(n *Node) int { // want UsesValOK:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+	if n == nil {
+		return 0
+	}
+	return n.Val()
+}
+
+// The embedded pointer may be nil.
+type Outer struct{ *Node }
+
+func UsesPromoted(o Outer) int { return o.Val() } // want UsesPromoted:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`

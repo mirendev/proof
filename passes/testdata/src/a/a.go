@@ -114,3 +114,20 @@ func Compares(x, y any, err error, m map[any]int) bool {
 	return x == y || // want `NoPanic: comparing values whose dynamic type isn't comparable panics`
 		err == nil || x == "s"
 }
+
+// A NoPanic inferred for a non-nil receiver doesn't hold through an
+// interface, which may hold a nil pointer.
+type Getter interface{ Get() int }
+
+func _() {
+	var g Getter
+	constrain.Method(g.Get, constrain.NoPanic)
+}
+
+type cell struct{ v int }
+
+func (c *cell) Get() int { return c.v }
+
+func UseGetter(c *cell) Getter {
+	return c // want `NoPanic: converts \*a.cell to a.Getter, but \(\*a.cell\).Get does not promise NoPanic`
+}

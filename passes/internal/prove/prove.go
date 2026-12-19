@@ -35,16 +35,18 @@ type Prover struct {
 	cres    *contract.Result
 	assumes map[token.Pos]*contract.Assumption
 	noWrite func(*types.Func) bool
+	needs   func(*ssa.Function) []contract.Pred
 }
 
 // New returns a prover for pass. noWrite reports whether a static callee keeps
-// NoWrite, by its contract or its body.
-func New(pass *analysis.Pass, cres *contract.Result, noWrite func(*types.Func) bool) *Prover {
+// NoWrite, by its contract or its body. needs returns the preconditions that
+// a static call has to establish for the NoPanic inferred for its callee.
+func New(pass *analysis.Pass, cres *contract.Result, noWrite func(*types.Func) bool, needs func(*ssa.Function) []contract.Pred) *Prover {
 	assumes := map[token.Pos]*contract.Assumption{}
 	for call, a := range cres.Assumes {
 		assumes[call.Lparen] = a
 	}
-	return &Prover{pass: pass, cres: cres, assumes: assumes, noWrite: noWrite}
+	return &Prover{pass: pass, cres: cres, assumes: assumes, noWrite: noWrite, needs: needs}
 }
 
 // A Diag is an obligation that the prover couldn't prove.
@@ -63,8 +65,9 @@ func (p *Prover) Check(fn *ssa.Function, own *contract.Contract, noPanic, termin
 }
 
 // NoPanic reports whether fn has no implicit panic and establishes the
-// Requires of what it calls, given the Requires in own. It ignores own's
-// Ensures, which say nothing about panics.
+// Requires of what it calls, and what their inferred NoPanic needs, given
+// the Requires in own. It ignores own's Ensures, which say nothing about
+// panics.
 func (p *Prover) NoPanic(fn *ssa.Function, own *contract.Contract) bool {
 	if own != nil {
 		own = &contract.Contract{Requires: own.Requires}
@@ -1075,6 +1078,22 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		a.assume(call, local)
 		return
 	}
+	args := func(s contract.Slot) ssa.Value {
+		if s.Result || s.Index >= len(common.Args) {
+			return nil
+		}
+		return common.Args[s.Index]
+	}
+	if callee := common.StaticCallee(); a.noPanic && callee != nil {
+		if needs := a.needs(callee); len(needs) > 0 {
+			cx := ctx()
+			for _, p := range needs {
+				if !a.proves(cx, p, args, a.mem.before[call]) {
+					a.report(call, "NoPanic: cannot prove %s, which %s needs to keep NoPanic", p.Src, callee.Name())
+				}
+			}
+		}
+	}
 	c := a.contractOf(common)
 	if c == nil {
 		if fn := common.StaticCallee(); fn != nil {
@@ -1087,12 +1106,6 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 	}
 	if c == nil {
 		return
-	}
-	args := func(s contract.Slot) ssa.Value {
-		if s.Result || s.Index >= len(common.Args) {
-			return nil
-		}
-		return common.Args[s.Index]
 	}
 	if len(c.Requires) > 0 {
 		cx := ctx()

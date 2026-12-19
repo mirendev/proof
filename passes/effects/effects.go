@@ -65,6 +65,10 @@ type Inferences struct {
 type Inferred struct {
 	Effects contract.Effect
 	Funcs   contract.ParamEffects // Scoped parameters, by index
+	// NonNil lists the pointer parameters, by index with the receiver as
+	// 0, that NoPanic assumes aren't nil. A direct call keeps NoPanic only
+	// where the caller proves them; any other use doesn't keep it.
+	NonNil []int
 	// Results describes the func results that every return gives as a
 	// closure of the function, sorted by index.
 	Results []ResultEffects
@@ -83,6 +87,9 @@ func (*Inferred) AFact() {}
 
 func (i *Inferred) String() string {
 	s := fmt.Sprintf("inferred(%v", i.Effects) + funcsString(i.Funcs, " ")
+	for _, k := range i.NonNil {
+		s += fmt.Sprintf(" nonnil%d", k)
+	}
 	for _, r := range i.Results {
 		s += fmt.Sprintf(" res%d=%v", r.Index, r.Effects)
 		if f := funcsString(r.Funcs, ""); f != "" {
@@ -169,14 +176,78 @@ func (r *Inferences) inferredOf(fn *types.Func) *Inferred {
 }
 
 // Effects returns the effects fn promises by its contract or that were
-// inferred from its body. It doesn't include the standard library table.
+// inferred from its body. It doesn't include the standard library table, or
+// a NoPanic that holds only for some arguments, which CallEffects does.
 func (r *Inferences) Effects(fn *types.Func) contract.Effect {
 	fn = fn.Origin()
 	e := contractOf(r.cres, fn)
 	if inf := r.inferredOf(fn); inf != nil {
-		e |= inf.Effects
+		ie := inf.Effects
+		if len(inf.NonNil) > 0 {
+			ie &^= contract.NoPanic
+		}
+		e |= ie
 	}
 	return e
+}
+
+// CallEffects returns the effects that a static call to callee keeps, when
+// the caller proves Requires(callee).
+func (r *Inferences) CallEffects(callee *ssa.Function) contract.Effect {
+	obj, ok := callee.Object().(*types.Func)
+	if !ok {
+		return 0
+	}
+	e := r.Effects(obj)
+	if fn, ok := declared(callee); ok {
+		if inf := r.inferredOf(fn); inf != nil {
+			e |= inf.Effects & contract.NoPanic
+		}
+	}
+	return e
+}
+
+// Requires returns the preconditions that a static call to callee has to
+// establish for the NoPanic inferred for it: that the parameters in its
+// NonNil aren't nil.
+func (r *Inferences) Requires(callee *ssa.Function) []contract.Pred {
+	fn, ok := declared(callee)
+	if !ok {
+		return nil
+	}
+	inf := r.inferredOf(fn)
+	if inf == nil || inf.Effects&contract.NoPanic == 0 {
+		return nil
+	}
+	var out []contract.Pred
+	for _, i := range inf.NonNil {
+		out = append(out, nonNil(fn, i))
+	}
+	return out
+}
+
+// declared returns the function that callee's body comes from, when its
+// parameters are that function's. A wrapper for a promoted method takes the
+// outer receiver, and a method expression's thunk takes the receiver as a
+// parameter, so neither is.
+func declared(callee *ssa.Function) (*types.Func, bool) {
+	obj, ok := callee.Object().(*types.Func)
+	if !ok {
+		return nil, false
+	}
+	have, want := callee.Signature.Recv(), obj.Signature().Recv()
+	if (have == nil) != (want == nil) || have != nil && !types.Identical(have.Type(), want.Type()) {
+		return nil, false
+	}
+	return obj.Origin(), true
+}
+
+// nonNil is the precondition that parameter i of fn isn't nil.
+func nonNil(fn *types.Func, i int) contract.Pred {
+	return contract.Pred{
+		Src:   paramName(fn, i) + " != nil",
+		Cases: []contract.Conj{{Nils: []contract.NilTest{{Slot: contract.Slot{Index: i}}}}},
+	}
 }
 
 // FuncsOf returns what fn's func parameters promise, by parameter index,
@@ -448,8 +519,12 @@ func runInfer(pass *analysis.Pass) (any, error) {
 	// What is left of NoPanic holds for explicit panics and calls. The
 	// prover shows there are no implicit ones either, using NoWrite, which
 	// is now settled because no other effect's loss can remove it. A body
-	// that fails loses NoPanic, and so may its callers.
-	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 })
+	// that fails gets another try assuming its pointer receiver isn't nil,
+	// which its callers then have to prove. Either outcome weakens what
+	// callers can rely on, so they are proved again, until nothing changes:
+	// each function only goes from NoPanic to NoPanic for a non-nil
+	// receiver to neither.
+	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 }, infs.Requires)
 	implicit := func(fn *ssa.Function, own *contract.Contract) bool {
 		for i, b := range bodies(cres, fn) {
 			if i > 0 {
@@ -461,28 +536,56 @@ func runInfer(pass *analysis.Pass) (any, error) {
 		}
 		return true
 	}
-	for _, fn := range fns {
-		obj := fn.Object().(*types.Func)
-		inf := infs.inferred[obj]
-		lost := false
-		if inf.Effects&contract.NoPanic != 0 && !implicit(fn, cres.Contracts[obj]) {
-			inf.Effects &^= contract.NoPanic
-			lost = true
+	var proofs []*ssa.Function
+	toProve := map[*ssa.Function]bool{}
+	reprove := func(fns ...*ssa.Function) {
+		for _, fn := range fns {
+			if !toProve[fn] {
+				toProve[fn] = true
+				proofs = append(proofs, fn)
+			}
 		}
-		for j := range inf.Results {
-			re := &inf.Results[j]
-			for _, c := range results[fn][re.Index] {
-				if re.Effects&contract.NoPanic != 0 && !implicit(c, nil) {
-					re.Effects &^= contract.NoPanic
+	}
+	reprove(fns...)
+	for len(proofs) > 0 {
+		for len(proofs) > 0 {
+			fn := proofs[0]
+			proofs = proofs[1:]
+			toProve[fn] = false
+			obj := fn.Object().(*types.Func)
+			inf := infs.inferred[obj]
+			lost := false
+			if inf.Effects&contract.NoPanic != 0 {
+				own := cres.Contracts[obj]
+				switch {
+				case len(inf.NonNil) == 0 && implicit(fn, own):
+				case receiverPtr(fn) && implicit(fn, withRequires(own, nonNil(obj, 0))):
+					if len(inf.NonNil) == 0 {
+						inf.NonNil = []int{0}
+						lost = true
+					}
+				default:
+					inf.Effects &^= contract.NoPanic
+					inf.NonNil = nil
 					lost = true
 				}
 			}
+			for j := range inf.Results {
+				re := &inf.Results[j]
+				for _, c := range results[fn][re.Index] {
+					if re.Effects&contract.NoPanic != 0 && !implicit(c, nil) {
+						re.Effects &^= contract.NoPanic
+						lost = true
+					}
+				}
+			}
+			if lost {
+				enqueue(callers[obj]...)
+				reprove(callers[obj]...)
+			}
 		}
-		if lost {
-			enqueue(callers[obj]...)
-		}
+		propagate()
 	}
-	propagate()
 
 	for _, fn := range fns {
 		obj := fn.Object().(*types.Func)
@@ -699,7 +802,7 @@ func conversion(pass *analysis.Pass, res *Result, cres *contract.Result, instr s
 			continue
 		}
 		impl = impl.Origin()
-		if missing := want &^ promised(res, cres, impl, want, pos); missing != 0 {
+		if missing := want &^ promised(res, cres, impl, res.Effects(impl), want, pos); missing != 0 {
 			pass.Reportf(pos, "%s: converts %s to %s, but %s does not promise %s", missing, src, dst, impl.FullName(), missing)
 		}
 	}
@@ -808,7 +911,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		pass.Reportf(pos, "%s: can't show that the function passed for %s promises %s", want, param, want)
 		return
 	}
-	if missing := want &^ promised(res, cres, obj.Origin(), want, pos); missing != 0 {
+	if missing := want &^ promised(res, cres, obj.Origin(), res.Effects(obj), want, pos); missing != 0 {
 		pass.Reportf(pos, "%s: passes %s for %s, which does not promise %s", missing, obj.FullName(), param, missing)
 	}
 }
@@ -835,10 +938,10 @@ func contractOf(cres *contract.Result, fn *types.Func) contract.Effect {
 	return 0
 }
 
-// promised returns the effects that fn promises out of want, recording any
-// that come from the trusted table.
-func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.Effect, pos token.Pos) contract.Effect {
-	have := res.Effects(fn)
+// promised returns the effects that fn promises out of want, given what its
+// contract and inference give it, recording any that come from inference or
+// the trusted table.
+func promised(res *Result, cres *contract.Result, fn *types.Func, have, want contract.Effect, pos token.Pos) contract.Effect {
 	if inferred := want & have &^ contractOf(res.cres, fn); inferred != 0 {
 		res.InferredCalls = append(res.InferredCalls, TrustedCall{Pos: pos, Callee: fn.FullName(), Effects: inferred})
 	}
@@ -1028,6 +1131,26 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 		}
 	}
 	return 0, ""
+}
+
+// receiverPtr reports whether fn is a method with a pointer receiver.
+func receiverPtr(fn *ssa.Function) bool {
+	recv := fn.Signature.Recv()
+	if recv == nil {
+		return false
+	}
+	_, ok := recv.Type().Underlying().(*types.Pointer)
+	return ok
+}
+
+// withRequires returns c with more preconditions.
+func withRequires(c *contract.Contract, ps ...contract.Pred) *contract.Contract {
+	out := &contract.Contract{}
+	if c != nil {
+		out.Requires = slices.Clone(c.Requires)
+	}
+	out.Requires = append(out.Requires, ps...)
+	return out
 }
 
 // hashes reports whether comparing or hashing v can't panic. That happens
@@ -1275,7 +1398,7 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if obj.Pkg() != nil && obj.Pkg().Path() == "miren.dev/proof/constrain" {
 		return
 	}
-	have := promised(res, cres, obj, want, pos)
+	have := promised(res, cres, obj, res.CallEffects(callee), want, pos)
 	if missing := want &^ have; missing != 0 {
 		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
 	}

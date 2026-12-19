@@ -30,7 +30,7 @@ var Analyzer = &analysis.Analyzer{
 func run(pass *analysis.Pass) (any, error) {
 	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
 	infs := pass.ResultOf[effects.Infer].(*effects.Inferences)
-	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 })
+	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 }, infs.Requires)
 	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
 		if lit, ok := fn.Syntax().(*ast.FuncLit); ok && cres.Predicates[lit] {
 			continue
