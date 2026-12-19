@@ -25,13 +25,14 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/effects"
 	"miren.dev/proof/passes/internal/ssavars"
 )
 
 var Analyzer = &analysis.Analyzer{
 	Name:      "locks",
 	Doc:       "prove GuardedBy, Holds and LockLevel contracts",
-	Requires:  []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	Requires:  []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, effects.Infer},
 	FactTypes: []analysis.Fact{(*Acquires)(nil)},
 	Run:       run,
 }
@@ -110,6 +111,7 @@ func meet(s, t state) state {
 type checker struct {
 	pass      *analysis.Pass
 	cres      *contract.Result
+	infs      *effects.Inferences
 	info      map[lock]lockInfo
 	summaries map[*ssa.Function]*Acquires
 	accessed  map[string]bool // guarded accesses already reported
@@ -126,6 +128,7 @@ func run(pass *analysis.Pass) (any, error) {
 	c := &checker{
 		pass:      pass,
 		cres:      pass.ResultOf[contract.Analyzer].(*contract.Result),
+		infs:      pass.ResultOf[effects.Infer].(*effects.Inferences),
 		info:      map[lock]lockInfo{},
 		summaries: map[*ssa.Function]*Acquires{},
 		inherit:   map[*ssa.Function]map[lock]mode{},
@@ -362,12 +365,33 @@ func (c *checker) contractOf(common *ssa.CallCommon) *contract.Contract {
 	return c.cres.Contracts[obj.Origin()]
 }
 
+// paramEffects reports what a called func parameter promises: its Func
+// contract, or Scoped when inference found that the body keeps it so.
+func (c *checker) paramEffects(v ssa.Value) (contract.Effect, bool) {
+	if e, ok := c.cres.FuncEffects(v); ok {
+		return e, true
+	}
+	p, ok := v.(*ssa.Parameter)
+	if !ok || p.Parent().Parent() != nil {
+		return 0, false
+	}
+	obj, ok := p.Parent().Object().(*types.Func)
+	if !ok {
+		return 0, false
+	}
+	i := slices.Index(p.Parent().Params, p)
+	if e := c.infs.FuncsOf(obj)[i]; e&contract.Scoped != 0 {
+		return e, true
+	}
+	return 0, false
+}
+
 // summary returns what a call may acquire.
 func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 	if _, ok := common.Value.(*ssa.Builtin); ok {
 		return &Acquires{Max: -1}
 	}
-	if e, ok := c.cres.FuncEffects(common.Value); ok {
+	if e, ok := c.paramEffects(common.Value); ok {
 		// A Scoped parameter's locks are charged to the call that passes
 		// it, by withArgs.
 		if e&(contract.NoBlock|contract.Scoped) != 0 {
@@ -388,8 +412,9 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 		return &Acquires{Max: -1, Unknown: true}
 	}
 	if obj, ok := callee.Object().(*types.Func); ok {
-		// effects proves NoBlock, or the callee is Trusted for it.
-		if ct := c.cres.Contracts[obj.Origin()]; ct != nil && ct.Effects&contract.NoBlock != 0 {
+		// effects proves NoBlock, by contract or by inference, or the callee
+		// is Trusted for it.
+		if c.infs.Effects(obj)&contract.NoBlock != 0 {
 			return &Acquires{Max: -1}
 		}
 	}
@@ -427,7 +452,7 @@ func (c *checker) withArgs(common *ssa.CallCommon, sub *Acquires) *Acquires {
 }
 
 // funcsOf returns what a static callee's func parameters promise, from its
-// contract or the standard library tables.
+// contract, the standard library tables, or inference.
 func (c *checker) funcsOf(common *ssa.CallCommon) map[int]contract.Effect {
 	if common.IsInvoke() || common.StaticCallee() == nil {
 		return nil
@@ -436,7 +461,7 @@ func (c *checker) funcsOf(common *ssa.CallCommon) map[int]contract.Effect {
 	if !ok {
 		return nil
 	}
-	return c.cres.FuncsOf(obj)
+	return c.infs.FuncsOf(obj)
 }
 
 // funcValue summarizes what calling the func value v may acquire.
@@ -721,7 +746,7 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 	}
 	if lowest, held := c.lowestHeld(before); held {
 		sub := c.withArgs(common, c.summary(common))
-		if e, ok := c.cres.FuncEffects(common.Value); ok && e&contract.Scoped != 0 && e&contract.NoBlock == 0 {
+		if e, ok := c.paramEffects(common.Value); ok && e&contract.Scoped != 0 && e&contract.NoBlock == 0 {
 			// The callback was charged to our caller, who can't see the
 			// locks held here.
 			sub = &Acquires{Max: -1, Unknown: true}

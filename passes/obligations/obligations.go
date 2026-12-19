@@ -25,18 +25,20 @@ import (
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/effects"
 	"miren.dev/proof/passes/internal/ssavars"
 )
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "obligations",
 	Doc:      "prove Requires at each call, Ensures at each return, and that NoPanic functions have no implicit panics",
-	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, effects.Infer},
 	Run:      run,
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
+	infs := pass.ResultOf[effects.Infer].(*effects.Inferences)
 	assumes := map[token.Pos]*contract.Assumption{}
 	for call, a := range cres.Assumes {
 		assumes[call.Lparen] = a
@@ -54,7 +56,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if c != nil && c.Trusted != "" {
 			continue
 		}
-		a := &analyzer{pass: pass, cres: cres, assumes: assumes, fn: fn, rejected: map[hypKey]bool{}}
+		a := &analyzer{pass: pass, cres: cres, infs: infs, assumes: assumes, fn: fn, rejected: map[hypKey]bool{}}
 		if fn == top {
 			a.own = c
 		}
@@ -68,6 +70,7 @@ func run(pass *analysis.Pass) (any, error) {
 type analyzer struct {
 	pass       *analysis.Pass
 	cres       *contract.Result
+	infs       *effects.Inferences
 	assumes    map[token.Pos]*contract.Assumption
 	fn         *ssa.Function
 	own        *contract.Contract // nil for closures
@@ -119,8 +122,17 @@ func (a *analyzer) analyze() {
 		if e, ok := a.cres.FuncEffects(common.Value); ok {
 			return e&contract.NoWrite != 0
 		}
-		c := a.contractOf(common)
-		return c != nil && c.Effects&contract.NoWrite != 0
+		if common.IsInvoke() {
+			c := a.contractOf(common)
+			return c != nil && c.Effects&contract.NoWrite != 0
+		}
+		// A static callee keeps NoWrite by its contract or its body.
+		if callee := common.StaticCallee(); callee != nil {
+			if obj, ok := callee.Object().(*types.Func); ok {
+				return a.infs.Effects(obj)&contract.NoWrite != 0
+			}
+		}
+		return false
 	})
 	a.frozenVars = map[*ssa.Alloc]ssa.Value{}
 	if a.own != nil && len(a.own.Ensures) > 0 && (a.fn.Recover != nil || hasDefer(a.fn)) {

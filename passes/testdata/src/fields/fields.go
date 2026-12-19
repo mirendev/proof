@@ -20,9 +20,11 @@ func (v *Vec) At(i int) int {
 
 func (v *Vec) Reset() { v.xs = nil }
 
-// Get is At without NoWrite, so a caller forgets what it knew about fields.
+// Get is At without NoWrite, and it writes v.n, so a caller forgets what it
+// knew about fields.
 func (v *Vec) Get(i int) int {
 	constrain.Requires(func() bool { return v != nil && 0 <= i && i < len(v.xs) })
+	v.n++
 	return v.xs[i]
 }
 
@@ -30,6 +32,20 @@ func ForgetAfterGet(v *Vec, i int) {
 	if v != nil && i >= 0 && i < len(v.xs) {
 		_ = v.Get(i)
 		_ = v.Get(i) // want `cannot prove Get's precondition`
+	}
+}
+
+// Peek doesn't promise NoWrite, but its body writes nothing, so it is
+// inferred NoWrite and a caller keeps what it knew.
+func (v *Vec) Peek(i int) int {
+	constrain.Requires(func() bool { return v != nil && 0 <= i && i < len(v.xs) })
+	return v.xs[i]
+}
+
+func KeepAfterPeek(v *Vec, i int) {
+	if v != nil && i >= 0 && i < len(v.xs) {
+		_ = v.Peek(i)
+		_ = v.Peek(i)
 	}
 }
 

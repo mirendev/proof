@@ -179,7 +179,9 @@ func BadOrder(k *Bank, c *Counter) { // want BadOrder:`max=3`
 	c.mu.Unlock()
 }
 
-func CallWhileHolding(k *Bank, c *Counter, s *b.Shared, f func()) { // want CallWhileHolding:`acquires\(max=5 unknown=true\)`
+// f is only called, so it is inferred Scoped: what it acquires is charged to
+// each call of CallWhileHolding, and its summary is not unknown.
+func CallWhileHolding(k *Bank, c *Counter, s *b.Shared, f func()) { // want CallWhileHolding:`acquires\(max=5 unknown=false\)`
 	c.mu.Lock()
 	k.Deposit(1) // want `calls Deposit, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
 	s.Bump()     // want `calls Bump, which may acquire a lock of level 5`
@@ -356,7 +358,24 @@ func Search(keys []string, f func(string) bool) bool {
 // Later may keep f.
 func Later(keys []string, f func(string) bool) bool {
 	constrain.Func(f, constrain.NoBlock)
+	kept = f
 	return f(keys[0])
+}
+
+// searchPlain has no contract, but its body only calls f, so f is inferred
+// Scoped and a closure passed to it is checked under its creator's locks.
+func searchPlain(keys []string, f func(string) bool) bool {
+	for _, k := range keys {
+		if f(k) {
+			return true
+		}
+	}
+	return false
+}
+
+func (ca *Cache) HasPlain(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return searchPlain(keys, func(k string) bool { return ca.m[k] > 0 })
 }
 
 var kept func(string) bool
