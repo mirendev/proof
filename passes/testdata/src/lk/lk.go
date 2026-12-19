@@ -1,8 +1,11 @@
 package lk
 
 import (
+	"slices"
+	"sort"
 	"strings"
 	"sync"
+	"time"
 
 	"b"
 	"plain"
@@ -544,3 +547,37 @@ func (t *Table) MoreWrites(src []int) {
 }
 
 func bump(p *int) { *p++ }
+
+func (t *Table) Sorted() {
+	constrain.Holds(func() *sync.RWMutex { return &t.mu })
+	sort.Slice(t.xs, func(i, j int) bool { return t.xs[i] < t.xs[j] })
+}
+
+func (t *Table) Find(v int) int {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	return slices.IndexFunc(t.xs, func(x int) bool { return t.m["k"] == x })
+}
+
+func (t *Table) Init(once *sync.Once) {
+	constrain.Holds(func() *sync.RWMutex { return &t.mu })
+	once.Do(func() { t.m = map[string]int{} })
+}
+
+func (t *Table) Later() {
+	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
+	time.AfterFunc(time.Second, func() {
+		_ = t.m["k"] // want `reads \(\*t\).m without holding`
+	})
+	_ = sync.OnceFunc(func() {
+		_ = t.xs[0] // want `reads \(\*t\).xs without holding`
+	})
+}
+
+func (c *Counter) SortDeposit(k *Bank, xs []int) { // want SortDeposit:`acquires\(max=3 unknown=false\)`
+	c.mu.Lock()
+	sort.Slice(xs, func(i, j int) bool { // want `calls Slice, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
+		k.Deposit(1)
+		return false
+	})
+	c.mu.Unlock()
+}

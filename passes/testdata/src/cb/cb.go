@@ -2,6 +2,8 @@ package cb
 
 import (
 	"b"
+	"sort"
+	"time"
 
 	"miren.dev/proof/constrain"
 )
@@ -172,4 +174,16 @@ func UsesScoped() {
 	n := 0
 	Scoped(func() { n++ }, func(string) bool { return true })
 	Scoped(nil, nil)
+}
+
+func SortBy(xs []int, less func(i, j int) bool) {
+	constrain.Func(less, constrain.Scoped)
+	sort.Slice(xs, less)
+}
+
+func SortLater(xs []int, less func(i, j int) bool) {
+	constrain.Func(less, constrain.Scoped)
+	time.AfterFunc(time.Second, func() { // want `constrain.Scoped: may keep less`
+		sort.Slice(xs, less)
+	})
 }

@@ -39,7 +39,7 @@ func run(t *testing.T, gopath string, patterns ...string) (*report.Report, strin
 
 func TestReport(t *testing.T) {
 	testdata, _ := filepath.Abs("../testdata")
-	r, out := run(t, testdata, "a", "ob")
+	r, out := run(t, testdata, "a", "ob", "cb")
 	want := []string{
 		"Trusted functions (2)\n",
 		`a/a.go:63:6: a.Escape: "reviewed: the send never waits because c is buffered"`,
@@ -49,10 +49,11 @@ func TestReport(t *testing.T) {
 		"Calls trusted for their effects (3)\n",
 		"a/a.go:18:21: strings.ToUpper is taken to be NoBlock",
 		"strings.LastIndex is taken to be NoPanic|NoWrite",
-		"Standard library results trusted (3)\n",
+		"Standard library contracts trusted (4)\n",
 		"strings.LastIndex ensures res == -1 || 0 <= res && res <= len(s); res == -1 || len(substr) == 0 || res < len(s)",
 		"strings.HasPrefix ensures !res || len(prefix) <= len(s)",
 		"slices.Index ensures",
+		"sort.Slice calls less only during the call",
 	}
 	for _, w := range want {
 		if !strings.Contains(out, w) {

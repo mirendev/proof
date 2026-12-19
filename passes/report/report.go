@@ -34,7 +34,7 @@ var Global = []string{
 	"go/types and go/ssa describe the program that the gc compiler builds (all passes)",
 	"no unsafe, reflect, cgo, assembly or go:linkname changes what the analyzed code does (all passes)",
 	"a slice's length times its element size fits in the address space (obligations)",
-	"the standard library packages and functions in the trusted tables have the effects and results they list (effects, obligations)",
+	"the standard library packages and functions in the trusted tables have the effects, results and callbacks they list (effects, obligations, locks)",
 	"data races don't occur; a goroutine's writes are seen only at channel operations and calls (obligations, locks)",
 }
 
@@ -48,7 +48,7 @@ type Report struct {
 	Trusted      []Item // functions that meet their contracts without proof
 	Assumes      []Item // facts stated without proof
 	TrustedCalls []Item // calls whose effects come from the trusted table
-	StdEnsures   []Item // standard library results taken from the trusted table
+	StdEnsures   []Item // standard library results and callbacks taken from the trusted tables
 	Problems     []Item // checks of the trusted base that failed
 }
 
@@ -79,11 +79,25 @@ func Collect(g *checker.Graph) *Report {
 				}
 			}
 			for fn, pos := range first {
-				var srcs []string
-				for _, p := range res.Std[fn] {
-					srcs = append(srcs, p.Src)
+				var claims []string
+				if std := res.Std[fn]; len(std.Ensures) > 0 {
+					var srcs []string
+					for _, p := range std.Ensures {
+						srcs = append(srcs, p.Src)
+					}
+					claims = append(claims, "ensures "+strings.Join(srcs, "; "))
 				}
-				r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fmt.Sprintf("%s ensures %s", fn.FullName(), strings.Join(srcs, "; "))})
+				sig := fn.Type().(*types.Signature)
+				for i := range sig.Params().Len() {
+					k := i
+					if sig.Recv() != nil {
+						k++
+					}
+					if res.Std[fn].Funcs[k]&contract.Scoped != 0 {
+						claims = append(claims, "calls "+sig.Params().At(i).Name()+" only during the call")
+					}
+				}
+				r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
 			}
 			for call, a := range res.Assumes {
 				r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
@@ -156,7 +170,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Trusted functions", "none", r.Trusted)
 	section("Assumptions in function bodies", "none", r.Assumes)
 	section("Calls trusted for their effects", "none", r.TrustedCalls)
-	section("Standard library results trusted", "none", r.StdEnsures)
+	section("Standard library contracts trusted", "none", r.StdEnsures)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {
 		fmt.Fprintf(w, "  %s\n", g)

@@ -1019,8 +1019,10 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 	c := a.contractOf(common)
 	if c == nil {
 		if fn := common.StaticCallee(); fn != nil {
-			if obj, ok := fn.Object().(*types.Func); ok && a.cres.Std[obj.Origin()] != nil {
-				c = &contract.Contract{Ensures: a.cres.Std[obj.Origin()]}
+			if obj, ok := fn.Object().(*types.Func); ok {
+				if std := a.cres.Std[obj.Origin()]; std != nil && len(std.Ensures) > 0 {
+					c = &contract.Contract{Ensures: std.Ensures}
+				}
 			}
 		}
 	}

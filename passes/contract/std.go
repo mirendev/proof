@@ -78,6 +78,87 @@ var stdTable = map[string]stdEntry{
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
 }
 
+// stdScoped lists standard library functions whose func parameters, named
+// here, are called only during the call and never kept, so closures passed to
+// them keep their caller's locks. Each name must be a parameter of func type.
+var stdScoped = map[string][]string{
+	"sort.Slice":         {"less"},
+	"sort.SliceStable":   {"less"},
+	"sort.SliceIsSorted": {"less"},
+	"sort.Search":        {"f"},
+
+	"slices.IndexFunc":        {"f"},
+	"slices.ContainsFunc":     {"f"},
+	"slices.SortFunc":         {"cmp"},
+	"slices.SortStableFunc":   {"cmp"},
+	"slices.IsSortedFunc":     {"cmp"},
+	"slices.BinarySearchFunc": {"cmp"},
+	"slices.DeleteFunc":       {"del"},
+	"slices.EqualFunc":        {"eq"},
+	"slices.CompactFunc":      {"eq"},
+	"slices.MaxFunc":          {"cmp"},
+	"slices.MinFunc":          {"cmp"},
+	"maps.DeleteFunc":         {"del"},
+	"maps.EqualFunc":          {"eq"},
+
+	"strings.IndexFunc":     {"f"},
+	"strings.LastIndexFunc": {"f"},
+	"strings.ContainsFunc":  {"f"},
+	"strings.TrimFunc":      {"f"},
+	"strings.TrimLeftFunc":  {"f"},
+	"strings.TrimRightFunc": {"f"},
+	"strings.FieldsFunc":    {"f"},
+	"strings.Map":           {"mapping"},
+	"bytes.IndexFunc":       {"f"},
+	"bytes.LastIndexFunc":   {"f"},
+	"bytes.ContainsFunc":    {"f"},
+	"bytes.TrimFunc":        {"f"},
+	"bytes.FieldsFunc":      {"f"},
+	"bytes.Map":             {"mapping"},
+
+	"path/filepath.Walk":    {"fn"},
+	"path/filepath.WalkDir": {"fn"},
+	"io/fs.WalkDir":         {"fn"},
+	"(*sync.Once).Do":       {"f"},
+}
+
+// StdContract returns the contract that the standard library tables trust fn
+// to meet: its Ensures and its Scoped parameters, or nil when they list
+// neither. Parameters count the receiver as 0, as other contracts do.
+func StdContract(fn *types.Func, sizes types.Sizes) (*Contract, error) {
+	fn = fn.Origin()
+	ensures, err := StdEnsures(fn, sizes)
+	if err != nil {
+		return nil, err
+	}
+	c := &Contract{Ensures: ensures}
+	if names := stdScoped[fn.FullName()]; len(names) > 0 {
+		sig := fn.Type().(*types.Signature)
+		offset := 0
+		if sig.Recv() != nil {
+			offset = 1
+		}
+		c.Funcs = map[int]Effect{}
+		for _, name := range names {
+			found := false
+			for i := range sig.Params().Len() {
+				p := sig.Params().At(i)
+				if _, isFunc := p.Type().Underlying().(*types.Signature); p.Name() == name && isFunc {
+					c.Funcs[i+offset] = Scoped
+					found = true
+				}
+			}
+			if !found {
+				return nil, fmt.Errorf("%s has no func parameter %s", fn.FullName(), name)
+			}
+		}
+	}
+	if len(c.Ensures) == 0 && len(c.Funcs) == 0 {
+		return nil, nil
+	}
+	return c, nil
+}
+
 // StdEffects returns the effects that the standard library table trusts fn to
 // have.
 func StdEffects(fn *types.Func) Effect {

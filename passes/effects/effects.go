@@ -240,8 +240,7 @@ func passesScoped(cres *contract.Result, common *ssa.CallCommon, k int) bool {
 	if !ok {
 		return false
 	}
-	c := cres.Contracts[obj.Origin()]
-	return c != nil && c.Funcs[k]&contract.Scoped != 0
+	return cres.FuncsOf(obj)[k]&contract.Scoped != 0
 }
 
 // conversion checks that a value converted to an interface whose methods

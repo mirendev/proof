@@ -374,13 +374,13 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 // withArgs adds to sub, the summary of a call, what the functions it passes to
 // Scoped parameters may acquire, since they run during the call.
 func (c *checker) withArgs(common *ssa.CallCommon, sub *Acquires) *Acquires {
-	ct := c.contractOf(common)
-	if ct == nil || common.IsInvoke() {
+	funcs := c.funcsOf(common)
+	if funcs == nil {
 		return sub
 	}
 	out := *sub
 	for k, arg := range common.Args {
-		if ct.Funcs[k]&contract.Scoped == 0 {
+		if funcs[k]&contract.Scoped == 0 {
 			continue
 		}
 		a := c.funcValue(arg)
@@ -388,6 +388,19 @@ func (c *checker) withArgs(common *ssa.CallCommon, sub *Acquires) *Acquires {
 		out.Unknown = out.Unknown || a.Unknown
 	}
 	return &out
+}
+
+// funcsOf returns what a static callee's func parameters promise, from its
+// contract or the standard library tables.
+func (c *checker) funcsOf(common *ssa.CallCommon) map[int]contract.Effect {
+	if common.IsInvoke() || common.StaticCallee() == nil {
+		return nil
+	}
+	obj, ok := common.StaticCallee().Object().(*types.Func)
+	if !ok {
+		return nil
+	}
+	return c.cres.FuncsOf(obj)
 }
 
 // funcValue summarizes what calling the func value v may acquire.
@@ -751,14 +764,16 @@ func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report 
 // before the call, less any that the callee's lock clauses name, since it may
 // release those before calling the closure.
 func (c *checker) passClosures(common *ssa.CallCommon, s state) {
-	ct := c.contractOf(common)
-	if ct == nil || common.IsInvoke() {
+	funcs := c.funcsOf(common)
+	if funcs == nil {
 		return
 	}
 	named := map[lock]bool{}
-	for _, h := range ct.Holds {
-		if h.Slot.Index < len(common.Args) {
-			named[c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path)] = true
+	if ct := c.contractOf(common); ct != nil {
+		for _, h := range ct.Holds {
+			if h.Slot.Index < len(common.Args) {
+				named[c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path)] = true
+			}
 		}
 	}
 	for k, arg := range common.Args {
@@ -778,7 +793,7 @@ func (c *checker) passClosures(common *ssa.CallCommon, s state) {
 			only = only && used(arg)
 		}
 		mc, ok := arg.(*ssa.MakeClosure)
-		if !ok || !only || ct.Funcs[k]&contract.Scoped == 0 {
+		if !ok || !only || funcs[k]&contract.Scoped == 0 {
 			continue
 		}
 		fn := mc.Fn.(*ssa.Function)

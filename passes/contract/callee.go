@@ -10,6 +10,19 @@ import (
 	"miren.dev/proof/passes/internal/ssavars"
 )
 
+// FuncsOf returns what fn's func parameters promise, by parameter index,
+// from its contract or the standard library tables.
+func (r *Result) FuncsOf(fn *types.Func) map[int]Effect {
+	fn = fn.Origin()
+	if c := r.Contracts[fn]; c != nil && c.Funcs != nil {
+		return c.Funcs
+	}
+	if c := r.Std[fn]; c != nil {
+		return c.Funcs
+	}
+	return nil
+}
+
 // FuncEffects reports the effects that a called func value promises, when it
 // is a parameter with a Func contract, seen through variables assigned once.
 // A parameter that the body reassigns is a different SSA value, so it gets
