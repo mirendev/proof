@@ -1,0 +1,1101 @@
+// Package obligations proves that callers establish their callees' Requires,
+// that every return meets the function's Ensures, and that a NoPanic function
+// has no implicit panic: an index or slice out of range, a division by zero, a
+// negative shift, a nil dereference or a write to a nil map.
+//
+// It reads facts from the function's own Requires, from callees' Ensures, from
+// Assume, from the branches that dominate a point, from operations that already
+// succeeded, and from loop bounds that it proves by induction. Facts and goals
+// are difference constraints, which the prover in this package decides. A goal
+// that it can't prove is an error, so a function either proves its obligations
+// or states what it relies on.
+package obligations
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
+
+	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/internal/ssavars"
+)
+
+var Analyzer = &analysis.Analyzer{
+	Name:     "obligations",
+	Doc:      "prove Requires at each call, Ensures at each return, and that NoPanic functions have no implicit panics",
+	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	Run:      run,
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
+	assumes := map[token.Pos]*contract.Assumption{}
+	for call, a := range cres.Assumes {
+		assumes[call.Lparen] = a
+	}
+	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
+		if lit, ok := fn.Syntax().(*ast.FuncLit); ok && cres.Predicates[lit] {
+			continue
+		}
+		top := fn
+		for top.Parent() != nil {
+			top = top.Parent()
+		}
+		obj, _ := top.Object().(*types.Func)
+		c := cres.Contracts[obj]
+		if c != nil && c.Trusted != "" {
+			continue
+		}
+		a := &analyzer{pass: pass, cres: cres, assumes: assumes, fn: fn, rejected: map[hypKey]bool{}}
+		if fn == top {
+			a.own = c
+		}
+		a.noPanic = c != nil && c.Effects&contract.NoPanic != 0
+		a.analyze()
+	}
+	return nil, nil
+}
+
+type analyzer struct {
+	pass       *analysis.Pass
+	cres       *contract.Result
+	assumes    map[token.Pos]*contract.Assumption
+	fn         *ssa.Function
+	own        *contract.Contract // nil for closures
+	noPanic    bool
+	rejected   map[hypKey]bool
+	mem        *memory
+	frozenVars map[*ssa.Alloc]ssa.Value
+
+	// State of one run over the function.
+	// global holds facts about values, filed under the block that defines
+	// them. A fact holds only where its block dominates: elsewhere a value it
+	// mentions may come from another loop iteration, or not exist yet.
+	global map[*ssa.BasicBlock]*facts
+	// local holds the facts that each analyzed block's instructions establish
+	// for the code after them, such as an index that didn't panic.
+	local map[*ssa.BasicBlock]facts
+	hyps  []hyp
+	diags []diag
+}
+
+// A hyp is an inductive loop bound on a phi: phi - y <= c, or y - phi <= c for
+// a lower bound. It holds on entry to the loop by construction and is assumed
+// for the loop body. If a back edge doesn't keep it, it is rejected and the
+// function analyzed again without it.
+type hyp struct {
+	key   hypKey
+	c     int64
+	backs []int
+}
+
+type hypKey struct {
+	phi   *ssa.Phi
+	y     term
+	upper bool
+}
+
+type diag struct {
+	pos token.Pos
+	msg string
+}
+
+func (a *analyzer) analyze() {
+	if !a.needed() {
+		return
+	}
+	order := reversePostorder(a.fn)
+	a.mem = newMemory(order, a.isPredFn, func(common *ssa.CallCommon) bool {
+		if e, ok := a.cres.FuncEffects(common.Value); ok {
+			return e&contract.NoWrite != 0
+		}
+		c := a.contractOf(common)
+		return c != nil && c.Effects&contract.NoWrite != 0
+	})
+	a.frozenVars = map[*ssa.Alloc]ssa.Value{}
+	if a.own != nil && len(a.own.Ensures) > 0 && (a.fn.Recover != nil || hasDefer(a.fn)) {
+		a.pass.Reportf(a.fn.Pos(), "cannot check Ensures in a function with defer, which may change its results")
+		return
+	}
+	for {
+		a.global = map[*ssa.BasicBlock]*facts{}
+		a.local = map[*ssa.BasicBlock]facts{}
+		a.hyps = nil
+		a.diags = nil
+		if a.own != nil {
+			for _, p := range a.own.Requires {
+				a.apply(a.at(a.fn.Blocks[0]), p, a.paramSlot, a.mem.entry)
+			}
+		}
+		for _, b := range order {
+			a.block(b)
+		}
+		if a.validate() {
+			break
+		}
+	}
+	seen := map[diag]bool{}
+	for _, d := range a.diags {
+		if !seen[d] {
+			seen[d] = true
+			a.pass.Reportf(d.pos, "%s", d.msg)
+		}
+	}
+}
+
+// needed reports whether the function has anything to prove.
+func (a *analyzer) needed() bool {
+	if a.noPanic || (a.own != nil && len(a.own.Ensures) > 0) {
+		return true
+	}
+	for _, b := range a.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(ssa.CallInstruction); ok {
+				if c := a.contractOf(call.Common()); c != nil && len(c.Requires) > 0 {
+					return true
+				}
+			}
+		}
+	}
+	return false
+}
+
+// at returns the facts filed under b.
+func (a *analyzer) at(b *ssa.BasicBlock) *facts {
+	f := a.global[b]
+	if f == nil {
+		f = &facts{}
+		a.global[b] = f
+	}
+	return f
+}
+
+func (a *analyzer) contractOf(common *ssa.CallCommon) *contract.Contract {
+	if common.IsInvoke() {
+		return a.cres.Contracts[common.Method.Origin()]
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return nil
+	}
+	obj, ok := callee.Object().(*types.Func)
+	if !ok {
+		return nil
+	}
+	return a.cres.Contracts[obj.Origin()]
+}
+
+func (a *analyzer) report(instr ssa.Instruction, format string, args ...any) {
+	pos := instr.Pos()
+	if !pos.IsValid() {
+		pos = a.fn.Pos()
+	}
+	a.diags = append(a.diags, diag{pos, fmt.Sprintf(format, args...)})
+}
+
+// ctx returns the facts that hold in b after the instructions whose facts are
+// in cur.
+func (a *analyzer) ctx(b *ssa.BasicBlock, cur facts) facts {
+	var f facts
+	for d := b; d != nil; d = d.Idom() {
+		if g := a.global[d]; g != nil {
+			f.concat(*g)
+		}
+		if d != b {
+			f.concat(a.local[d])
+		}
+		if len(d.Preds) == 1 {
+			p := d.Preds[0]
+			if br, ok := p.Instrs[len(p.Instrs)-1].(*ssa.If); ok && p.Succs[0] != p.Succs[1] {
+				a.cond(&f, br.Cond, p.Succs[0] == d)
+			}
+		}
+	}
+	f.concat(cur)
+	return f
+}
+
+// cond adds what it means for v to be the given boolean.
+func (a *analyzer) cond(f *facts, v ssa.Value, val bool) {
+	switch v := v.(type) {
+	case *ssa.UnOp:
+		if v.Op == token.NOT {
+			a.cond(f, v.X, !val)
+		}
+	case *ssa.BinOp:
+		op := v.Op
+		if !val {
+			op = map[token.Token]token.Token{
+				token.LSS: token.GEQ, token.GEQ: token.LSS, token.GTR: token.LEQ,
+				token.LEQ: token.GTR, token.EQL: token.NEQ, token.NEQ: token.EQL,
+			}[op]
+		}
+		if op == token.NEQ {
+			for _, pair := range [][2]ssa.Value{{v.X, v.Y}, {v.Y, v.X}} {
+				if c, ok := pair[1].(*ssa.Const); ok && c.IsNil() {
+					f.nonNil = append(f.nonNil, a.canon(pair[0]))
+				}
+			}
+		}
+		x, ok1 := a.lin(v.X)
+		y, ok2 := a.lin(v.Y)
+		if !ok1 || !ok2 {
+			return
+		}
+		switch op {
+		case token.LSS:
+			f.le(x, y, -1)
+		case token.LEQ:
+			f.le(x, y, 0)
+		case token.GTR:
+			f.le(y, x, -1)
+		case token.GEQ:
+			f.le(y, x, 0)
+		case token.EQL:
+			f.eq(x, y)
+		}
+	}
+}
+
+// canon returns what a value is, seeing through type changes, conversions that
+// keep the value, and reads of struct fields and memory.
+func (a *analyzer) canon(v ssa.Value) ref {
+	for {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.Convert:
+			if contract.Lossless(x.X.Type(), x.Type(), a.pass.TypesSizes) {
+				v = x.X
+				continue
+			}
+		case *ssa.UnOp:
+			if x.Op == token.MUL {
+				if r, ok := a.read(x.X, a.mem.before[x], x.Type()); ok {
+					return r
+				}
+			}
+		case *ssa.Field:
+			return a.mem.loc(a.canon(x.X), []int{x.Field}, immutable, x.Type())
+		}
+		return ref{v: v}
+	}
+}
+
+// read returns what a load from addr reads in memory state ver. A variable
+// that is assigned once and never written through its address reads as the
+// value it was assigned; go/ssa keeps the variables that predicates capture in
+// memory. Stores to other local variables don't start memory states, so reads
+// of those have no name beyond the load itself, and read returns false.
+func (a *analyzer) read(addr ssa.Value, ver memVer, typ types.Type) (ref, bool) {
+	var seg []int
+	for {
+		fa, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			break
+		}
+		seg = append([]int{fa.Field}, seg...)
+		addr = fa.X
+	}
+	if alloc, ok := addr.(*ssa.Alloc); ok {
+		if v := a.frozen(alloc); v != nil {
+			return a.mem.loc(a.canon(v), seg, immutable, typ), true
+		}
+		if ssavars.LocalVar(alloc, a.isPredFn) {
+			return ref{}, false
+		}
+	}
+	return a.mem.loc(a.canon(addr), seg, ver, typ), true
+}
+
+// frozen returns the value of a local variable that is stored exactly once,
+// where it is declared, and only read after that.
+func (a *analyzer) frozen(alloc *ssa.Alloc) ssa.Value {
+	v, ok := a.frozenVars[alloc]
+	if !ok {
+		v = ssavars.Frozen(alloc, a.isPredFn)
+		a.frozenVars[alloc] = v
+	}
+	return v
+}
+
+func (a *analyzer) isPredFn(fn *ssa.Function) bool {
+	lit, ok := fn.Syntax().(*ast.FuncLit)
+	return ok && a.cres.Predicates[lit]
+}
+
+// lin reads an integer value as a term plus a constant.
+func (a *analyzer) lin(v ssa.Value) (lin, bool) {
+	return a.linRef(a.canon(v))
+}
+
+func (a *analyzer) linRef(r ref) (lin, bool) {
+	if !isInteger(r.typ()) {
+		return lin{}, false
+	}
+	switch v := r.v.(type) {
+	case *ssa.Const:
+		if v.Value == nil {
+			return lin{zero, 0}, true
+		}
+		n, ok := constant.Int64Val(constant.ToInt(v.Value))
+		return lin{zero, n}, ok
+	case *ssa.Call:
+		if b, ok := v.Call.Value.(*ssa.Builtin); ok {
+			switch b.Name() {
+			case "len":
+				return a.lenOf(v.Call.Args[0], contract.Len)
+			case "cap":
+				return a.lenOf(v.Call.Args[0], contract.Cap)
+			}
+		}
+	}
+	return lin{term{contract.Value, r}, 0}, true
+}
+
+func (a *analyzer) lenOf(v ssa.Value, kind contract.AtomKind) (lin, bool) {
+	return a.lenRef(a.canon(v), kind)
+}
+
+// lenRef returns len or cap of a string, slice, array or pointer to an array.
+func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
+	t := r.typ().Underlying()
+	if p, ok := t.(*types.Pointer); ok {
+		t = p.Elem().Underlying()
+	}
+	c, isConst := r.v.(*ssa.Const)
+	switch t := t.(type) {
+	case *types.Array:
+		return lin{zero, t.Len()}, true
+	case *types.Basic:
+		if t.Info()&types.IsString == 0 || kind != contract.Len {
+			return lin{}, false
+		}
+		if isConst {
+			return lin{zero, int64(len(constant.StringVal(c.Value)))}, true
+		}
+	case *types.Slice:
+		if isConst && c.IsNil() {
+			return lin{zero, 0}, true
+		}
+	default:
+		return lin{}, false
+	}
+	return lin{term{kind, r}, 0}, true
+}
+
+// path returns the field at a predicate's path from v, read in state ver.
+// Each pointer along the way starts a new read, as a selector does.
+func (a *analyzer) path(v ssa.Value, path []int, ver memVer) (ref, bool) {
+	cur := a.canon(v)
+	if len(path) == 0 {
+		return cur, true
+	}
+	t := v.Type()
+	var base ref
+	var seg []int
+	addressed := false
+	state := func() memVer {
+		if addressed {
+			return ver
+		}
+		return immutable
+	}
+	for n, idx := range path {
+		if p, ok := t.Underlying().(*types.Pointer); ok {
+			if n > 0 {
+				cur = a.mem.loc(base, seg, state(), t)
+			}
+			base, seg, addressed, t = cur, nil, true, p.Elem()
+		} else if n == 0 {
+			base = cur
+		}
+		st, ok := t.Underlying().(*types.Struct)
+		if !ok || idx >= st.NumFields() {
+			return ref{}, false
+		}
+		seg = append(seg, idx)
+		t = st.Field(idx).Type()
+	}
+	return a.mem.loc(base, seg, state(), t), true
+}
+
+func (a *analyzer) atom(at contract.Atom, slot func(contract.Slot) ssa.Value, ver memVer) (lin, bool) {
+	if at.Kind == contract.Zero {
+		return lin{zero, 0}, true
+	}
+	v := slot(at.Slot)
+	if v == nil {
+		return lin{}, false
+	}
+	r, ok := a.path(v, at.Path, ver)
+	if !ok {
+		return lin{}, false
+	}
+	if at.Kind == contract.Value {
+		return a.linRef(r)
+	}
+	return a.lenRef(r, at.Kind)
+}
+
+// apply adds a predicate's facts, read in memory state ver, skipping parts
+// that mention a value that doesn't exist here, such as an unused result.
+func (a *analyzer) apply(f *facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) {
+	for _, d := range p.Diffs {
+		x, ok1 := a.atom(d.X, slot, ver)
+		y, ok2 := a.atom(d.Y, slot, ver)
+		if ok1 && ok2 {
+			f.le(x, y, d.C)
+		}
+	}
+	for _, n := range p.Nils {
+		if v := slot(n.Slot); v != nil && !n.IsNil {
+			if r, ok := a.path(v, n.Path, ver); ok {
+				f.nonNil = append(f.nonNil, r)
+			}
+		}
+	}
+}
+
+// proves reports whether a predicate holds in ctx, reading memory in state
+// ver.
+func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) bool {
+	var goals [][2]lin
+	var ks []int64
+	var terms []term
+	for _, d := range p.Diffs {
+		x, ok1 := a.atom(d.X, slot, ver)
+		y, ok2 := a.atom(d.Y, slot, ver)
+		if !ok1 || !ok2 {
+			return false
+		}
+		goals = append(goals, [2]lin{x, y})
+		ks = append(ks, d.C)
+		terms = append(terms, x.t, y.t)
+	}
+	s := solve(ctx, a.pass.TypesSizes, terms...)
+	for i, g := range goals {
+		if !s.holds(g[0], g[1], ks[i]) {
+			return false
+		}
+	}
+	for _, n := range p.Nils {
+		v := slot(n.Slot)
+		if v == nil {
+			return false
+		}
+		r, ok := a.path(v, n.Path, ver)
+		if !ok {
+			return false
+		}
+		if n.IsNil {
+			if c, ok := r.v.(*ssa.Const); !ok || !c.IsNil() {
+				return false
+			}
+		} else if !a.nonNil(ctx, s, r) {
+			return false
+		}
+	}
+	return true
+}
+
+func (a *analyzer) nonNil(ctx facts, s *solved, r ref) bool {
+	switch r.v.(type) {
+	case *ssa.Alloc, *ssa.Global, *ssa.Function, *ssa.FieldAddr, *ssa.IndexAddr,
+		*ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.MakeInterface:
+		return true
+	case *ssa.FreeVar:
+		// In a function literal, a free variable is the address of a
+		// captured variable.
+		return true
+	}
+	for _, n := range ctx.nonNil {
+		if n == r {
+			return true
+		}
+	}
+	return s.infeasible
+}
+
+func (a *analyzer) paramSlot(s contract.Slot) ssa.Value {
+	if s.Result || s.Index >= len(a.fn.Params) {
+		return nil
+	}
+	return a.fn.Params[s.Index]
+}
+
+// goal is one bound to prove: x <= y + c.
+type goal struct {
+	x, y lin
+	c    int64
+}
+
+// check proves goals in ctx, reporting msg if any fails, and returns them as
+// facts for the code that runs after the instruction.
+func (a *analyzer) check(ctx facts, instr ssa.Instruction, msg string, goals ...goal) facts {
+	var post facts
+	var terms []term
+	for _, g := range goals {
+		post.le(g.x, g.y, g.c)
+		terms = append(terms, g.x.t, g.y.t)
+	}
+	if a.noPanic {
+		s := solve(ctx, a.pass.TypesSizes, terms...)
+		for _, g := range goals {
+			if !s.holds(g.x, g.y, g.c) {
+				a.report(instr, "NoPanic: cannot prove %s", msg)
+				break
+			}
+		}
+	}
+	return post
+}
+
+func (a *analyzer) checkNonNil(ctx facts, instr ssa.Instruction, v ssa.Value, what string) facts {
+	r := a.canon(v)
+	if a.noPanic && !a.nonNil(ctx, solve(ctx, a.pass.TypesSizes), r) {
+		a.report(instr, "NoPanic: cannot prove %s is not nil", what)
+	}
+	return facts{nonNil: []ref{r}}
+}
+
+func (a *analyzer) block(b *ssa.BasicBlock) {
+	var local facts
+	a.phis(b)
+	for _, instr := range b.Instrs {
+		ctx := func() facts { return a.ctx(b, local) }
+		switch i := instr.(type) {
+		case *ssa.BinOp:
+			a.binOp(ctx, i, &local)
+		case *ssa.IndexAddr:
+			if _, ok := i.X.Type().Underlying().(*types.Pointer); ok {
+				local.concat(a.checkNonNil(ctx(), i, i.X, "pointer to array"))
+			}
+			local.concat(a.index(ctx(), i, i.X, i.Index))
+		case *ssa.Index:
+			local.concat(a.index(ctx(), i, i.X, i.Index))
+		case *ssa.Slice:
+			local.concat(a.slice(ctx(), i))
+		case *ssa.UnOp:
+			if i.Op == token.MUL {
+				local.concat(a.checkNonNil(ctx(), i, i.X, "pointer"))
+			}
+		case *ssa.FieldAddr:
+			local.concat(a.checkNonNil(ctx(), i, i.X, "pointer to struct"))
+		case *ssa.Store:
+			cx := ctx()
+			local.concat(a.checkNonNil(cx, i, i.Addr, "pointer"))
+			// After the store, a read of the same place sees the value.
+			r, known := a.read(i.Addr, a.mem.after(i), i.Val.Type())
+			if !known {
+				break
+			}
+			if x, ok := a.linRef(r); ok {
+				if v, ok := a.lin(i.Val); ok {
+					local.eq(x, v)
+				}
+			}
+			for _, kind := range []contract.AtomKind{contract.Len, contract.Cap} {
+				x, ok1 := a.lenRef(r, kind)
+				v, ok2 := a.lenOf(i.Val, kind)
+				if ok1 && ok2 {
+					local.eq(x, v)
+				}
+			}
+			if a.nonNil(cx, solve(cx, a.pass.TypesSizes), a.canon(i.Val)) {
+				local.nonNil = append(local.nonNil, r)
+			}
+		case *ssa.MapUpdate:
+			local.concat(a.checkNonNil(ctx(), i, i.Map, "map"))
+		case *ssa.Send:
+			if a.noPanic {
+				a.report(i, "NoPanic: a send panics if the channel is closed")
+			}
+		case *ssa.SliceToArrayPointer:
+			n := i.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Array).Len()
+			if l, ok := a.lenOf(i.X, contract.Len); ok {
+				local.concat(a.check(ctx(), i, "the slice is long enough to convert", goal{lin{zero, n}, l, 0}))
+			}
+		case *ssa.MakeSlice:
+			a.makeSlice(ctx(), i, &local)
+		case *ssa.MakeChan:
+			if s, ok := a.lin(i.Size); ok {
+				local.concat(a.check(ctx(), i, "the channel size is not negative", goal{lin{zero, 0}, s, 0}))
+			}
+		case *ssa.Return:
+			a.ret(ctx(), i)
+		}
+		if call, ok := instr.(ssa.CallInstruction); ok {
+			a.call(ctx, call, &local)
+		}
+	}
+	a.local[b] = local
+}
+
+func (a *analyzer) index(ctx facts, instr ssa.Instruction, x, idx ssa.Value) facts {
+	i, ok1 := a.lin(idx)
+	l, ok2 := a.lenOf(x, contract.Len)
+	if !ok1 || !ok2 {
+		return facts{}
+	}
+	return a.check(ctx, instr, "the index is in range", goal{lin{zero, 0}, i, 0}, goal{i, l, -1})
+}
+
+func (a *analyzer) slice(ctx facts, s *ssa.Slice) facts {
+	isString := false
+	if b, ok := s.X.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+		isString = true
+	}
+	bound := func(v ssa.Value, def lin) (lin, bool) {
+		if v == nil {
+			return def, true
+		}
+		return a.lin(v)
+	}
+	length, ok1 := a.lenOf(s.X, contract.Len)
+	capacity, ok2 := length, true
+	if !isString {
+		capacity, ok2 = a.lenOf(s.X, contract.Cap)
+	}
+	lo, ok3 := bound(s.Low, lin{zero, 0})
+	hi, ok4 := bound(s.High, length)
+	max, ok5 := bound(s.Max, capacity)
+	if !ok1 || !ok2 || !ok3 || !ok4 || !ok5 {
+		return facts{}
+	}
+	post := a.check(ctx, s, "the slice bounds are in range",
+		goal{lin{zero, 0}, lo, 0}, goal{lo, hi, 0}, goal{hi, max, 0}, goal{max, capacity, 0})
+	// The result's length is hi - lo, which is a difference constraint when
+	// lo is a constant.
+	if rl, ok := a.lenOf(s, contract.Len); ok && lo.t == zero {
+		if h, ok := hi.plus(-lo.k); ok {
+			a.at(s.Block()).eq(rl, h)
+		}
+		if rc, ok := a.lenOf(s, contract.Cap); ok && !isString {
+			if m, ok := max.plus(-lo.k); ok {
+				a.at(s.Block()).eq(rc, m)
+			}
+		}
+	} else if ok {
+		a.at(s.Block()).le(rl, hi, 0)
+	}
+	return post
+}
+
+func (a *analyzer) makeSlice(ctx facts, m *ssa.MakeSlice, local *facts) {
+	l, ok1 := a.lin(m.Len)
+	c, ok2 := a.lin(m.Cap)
+	if !ok1 || !ok2 {
+		return
+	}
+	local.concat(a.check(ctx, m, "make's length and capacity are valid", goal{lin{zero, 0}, l, 0}, goal{l, c, 0}))
+	if rl, ok := a.lenOf(m, contract.Len); ok {
+		a.at(m.Block()).eq(rl, l)
+	}
+	if rc, ok := a.lenOf(m, contract.Cap); ok {
+		a.at(m.Block()).eq(rc, c)
+	}
+}
+
+func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
+	if !isInteger(v.Type()) && !isInteger(v.X.Type()) {
+		return
+	}
+	switch v.Op {
+	case token.ADD, token.SUB:
+		a.arith(ctx(), v)
+	case token.QUO, token.REM:
+		y, ok := a.lin(v.Y)
+		if !ok || !a.noPanic {
+			return
+		}
+		s := solve(ctx(), a.pass.TypesSizes, y.t)
+		if !s.holds(lin{zero, 1}, y, 0) && !s.holds(y, lin{zero, -1}, 0) {
+			a.report(v, "NoPanic: cannot prove the divisor is not zero")
+		}
+	case token.SHL, token.SHR:
+		if b, ok := v.Y.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsUnsigned == 0 {
+			if y, ok := a.lin(v.Y); ok {
+				local.concat(a.check(ctx(), v, "the shift count is not negative", goal{lin{zero, 0}, y, 0}))
+			}
+		}
+	}
+}
+
+// arith records v = x + k when the sum provably doesn't wrap.
+func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
+	x, k := v.X, a.constOf(v.Y)
+	if k == nil && v.Op == token.ADD {
+		x, k = v.Y, a.constOf(v.X)
+	}
+	if k == nil {
+		return
+	}
+	n := *k
+	if v.Op == token.SUB {
+		var ok bool
+		if n, ok = sub(0, n); !ok {
+			return
+		}
+	}
+	xl, ok := a.lin(x)
+	if !ok {
+		return
+	}
+	min, max, hasMax := contract.Range(v.Type(), a.pass.TypesSizes)
+	if !hasMax {
+		max = 1<<63 - 1
+	}
+	s := solve(ctx, a.pass.TypesSizes, xl.t)
+	var fits bool
+	if n >= 0 {
+		fits = s.holds(xl, lin{zero, max - n}, 0)
+	} else if lo, ok := sub(min, n); ok {
+		fits = s.holds(lin{zero, lo}, xl, 0)
+	}
+	if sum, ok := xl.plus(n); fits && ok {
+		a.at(v.Block()).eq(lin{term{contract.Value, ref{v: v}}, 0}, sum)
+	}
+}
+
+func (a *analyzer) constOf(v ssa.Value) *int64 {
+	if l, ok := a.lin(v); ok && l.t == zero {
+		return &l.k
+	}
+	return nil
+}
+
+func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts) {
+	common := call.Common()
+	if b, ok := common.Value.(*ssa.Builtin); ok {
+		switch b.Name() {
+		case "close":
+			if a.noPanic {
+				a.report(call, "NoPanic: close panics if the channel is nil or closed")
+			}
+		case "append":
+			if v, ok := call.(*ssa.Call); ok {
+				rl, ok1 := a.lenOf(v, contract.Len)
+				sl, ok2 := a.lenOf(common.Args[0], contract.Len)
+				if ok1 && ok2 {
+					a.at(v.Block()).le(sl, rl, 0)
+					if k, ok := a.appended(ctx(), common); ok {
+						// append panics rather than overflow the length.
+						if want, ok := sl.plus(k); ok {
+							a.at(v.Block()).eq(rl, want)
+						}
+					}
+				}
+			}
+		}
+		return
+	}
+	if callee := common.StaticCallee(); callee != nil && a.isAssume(callee) {
+		a.assume(call, local)
+		return
+	}
+	c := a.contractOf(common)
+	if c == nil {
+		return
+	}
+	args := func(s contract.Slot) ssa.Value {
+		if s.Result || s.Index >= len(common.Args) {
+			return nil
+		}
+		return common.Args[s.Index]
+	}
+	if len(c.Requires) > 0 {
+		cx := ctx()
+		for _, p := range c.Requires {
+			if !a.proves(cx, p, args, a.mem.before[call]) {
+				a.report(call, "cannot prove %s's precondition %s", common.StaticCallee().Name(), p.Src)
+			}
+		}
+	}
+	v, ok := call.(*ssa.Call)
+	if !ok {
+		return
+	}
+	results := func(s contract.Slot) ssa.Value {
+		if !s.Result {
+			return args(s)
+		}
+		if common.Signature().Results().Len() == 1 {
+			return v
+		}
+		for _, r := range *v.Referrers() {
+			if e, ok := r.(*ssa.Extract); ok && e.Index == s.Index {
+				return e
+			}
+		}
+		return nil
+	}
+	for _, p := range c.Ensures {
+		a.apply(a.at(v.Block()), p, results, a.mem.after(v))
+	}
+}
+
+// appended returns how many elements an append adds, when that is a constant.
+func (a *analyzer) appended(ctx facts, common *ssa.CallCommon) (int64, bool) {
+	if len(common.Args) < 2 {
+		return 0, true
+	}
+	n, ok := a.lenOf(common.Args[1], contract.Len)
+	if !ok {
+		return 0, false
+	}
+	s := solve(ctx, a.pass.TypesSizes, n.t)
+	hi, ok1 := s.bound(n.t, zero)
+	lo, ok2 := s.bound(zero, n.t)
+	if !ok1 || !ok2 || s.infeasible || hi != -lo {
+		return 0, false
+	}
+	return add(hi, n.k)
+}
+
+func (a *analyzer) isAssume(fn *ssa.Function) bool {
+	return fn.Pkg != nil && fn.Pkg.Pkg.Path() == "miren.dev/proof/constrain" && fn.Name() == "Assume"
+}
+
+// assume adds an Assume's facts. Its predicate names the variables that its
+// closure captures, and each must be stored once so that its value is known.
+func (a *analyzer) assume(call ssa.CallInstruction, local *facts) {
+	asm := a.assumes[call.Common().Pos()]
+	mc, ok := call.Common().Args[0].(*ssa.MakeClosure)
+	if asm == nil || !ok {
+		return
+	}
+	free := mc.Fn.(*ssa.Function).FreeVars
+	vals := make([]ssa.Value, len(asm.Vars))
+	for i, name := range asm.Vars {
+		for j, fv := range free {
+			if fv.Name() != name {
+				continue
+			}
+			if alloc, ok := mc.Bindings[j].(*ssa.Alloc); ok {
+				vals[i] = a.frozen(alloc)
+			}
+		}
+		if vals[i] == nil {
+			a.report(call, "Assume mentions %s, which must be a local variable assigned once", name)
+			return
+		}
+	}
+	a.apply(local, asm.Pred, func(s contract.Slot) ssa.Value { return vals[s.Index] }, a.mem.before[call])
+}
+
+func (a *analyzer) ret(ctx facts, r *ssa.Return) {
+	if a.own == nil {
+		return
+	}
+	slot := func(s contract.Slot) ssa.Value {
+		if s.Result {
+			return r.Results[s.Index]
+		}
+		return a.paramSlot(s)
+	}
+	for _, p := range a.own.Ensures {
+		if !a.proves(ctx, p, slot, a.mem.before[r]) {
+			a.report(r, "cannot prove postcondition %s on this return", p.Src)
+		}
+	}
+}
+
+// phis bounds the integer phis of b. A phi takes the value of the incoming
+// edge, so a bound that holds for every incoming value holds for the phi. When
+// some predecessors haven't been analyzed yet, which happens at a loop header,
+// the bound from the other edges becomes a hypothesis that validate checks
+// against the rest.
+func (a *analyzer) phis(b *ssa.BasicBlock) {
+	for _, instr := range b.Instrs {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		if !isInteger(phi.Type()) {
+			continue
+		}
+		var entries, backs []int
+		for i, p := range b.Preds {
+			if _, done := a.local[p]; done {
+				entries = append(entries, i)
+			} else {
+				backs = append(backs, i)
+			}
+		}
+		if len(entries) == 0 {
+			continue
+		}
+		p := lin{term{contract.Value, ref{v: phi}}, 0}
+		for _, y := range a.candidates(b, phi, entries) {
+			for _, upper := range []bool{true, false} {
+				key := hypKey{phi, y, upper}
+				if len(backs) > 0 && a.rejected[key] {
+					continue
+				}
+				c, ok := a.edgeBound(b, phi, entries, y, upper)
+				if !ok {
+					continue
+				}
+				if upper {
+					a.at(b).le(p, lin{y, 0}, c)
+				} else {
+					a.at(b).le(lin{y, 0}, p, c)
+				}
+				if len(backs) > 0 {
+					a.hyps = append(a.hyps, hyp{key: key, c: c, backs: backs})
+				}
+			}
+		}
+	}
+}
+
+// edgeBound returns the loosest of the tightest bounds on phi's incoming values
+// along the given edges: v - y <= c if upper, else y - v <= c.
+func (a *analyzer) edgeBound(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, y term, upper bool) (int64, bool) {
+	var worst int64
+	for n, i := range edges {
+		pred := b.Preds[i]
+		v, ok := a.lin(phi.Edges[i])
+		if !ok {
+			return 0, false
+		}
+		s := solve(a.ctx(pred, a.local[pred]), a.pass.TypesSizes, v.t, y)
+		var c int64
+		if upper {
+			c, ok = s.bound(v.t, y)
+			if ok {
+				c, ok = add(c, v.k)
+			}
+		} else {
+			c, ok = s.bound(y, v.t)
+			if ok {
+				c, ok = sub(c, v.k)
+			}
+		}
+		if !ok {
+			return 0, false
+		}
+		if n == 0 || c > worst {
+			worst = c
+		}
+	}
+	return worst, true
+}
+
+// candidates returns the terms to bound phi against: 0 and every term that
+// exists before b and that the entry edge's facts or the conditions of the
+// branches that b dominates mention.
+func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []term {
+	pred := b.Preds[entries[0]]
+	f := a.ctx(pred, a.local[pred])
+	for _, d := range a.fn.Blocks {
+		if br, ok := d.Instrs[len(d.Instrs)-1].(*ssa.If); ok && b.Dominates(d) {
+			a.cond(&f, br.Cond, true)
+		}
+	}
+	seen := map[term]bool{zero: true}
+	out := []term{zero}
+	for _, d := range f.diffs {
+		for _, t := range []term{d.x, d.y} {
+			if seen[t] || t.r == (ref{v: phi}) {
+				continue
+			}
+			seen[t] = true
+			if a.exists(t.r, b) {
+				out = append(out, t)
+			}
+		}
+	}
+	return out
+}
+
+// exists reports whether r has one value throughout b and the code it
+// dominates: it is defined, and any memory state it reads is created, in a
+// block that strictly dominates b.
+func (a *analyzer) exists(r ref, b *ssa.BasicBlock) bool {
+	strictly := func(d *ssa.BasicBlock) bool { return d != b && d.Dominates(b) }
+	if m := r.m; m != nil {
+		switch {
+		case m.ver.instr != nil && !strictly(m.ver.instr.Block()):
+			return false
+		case m.ver.block != nil && !strictly(m.ver.block):
+			return false
+		}
+		return a.exists(m.base, b)
+	}
+	if instr, ok := r.v.(ssa.Instruction); ok {
+		return strictly(instr.Block())
+	}
+	return true
+}
+
+// validate checks each loop hypothesis along the back edges, now that their
+// blocks have been analyzed. It rejects those that fail and reports whether
+// all held.
+func (a *analyzer) validate() bool {
+	ok := true
+	for _, h := range a.hyps {
+		b := h.key.phi.Block()
+		for _, i := range h.backs {
+			pred := b.Preds[i]
+			if _, done := a.local[pred]; !done {
+				a.rejected[h.key] = true
+				ok = false
+				break
+			}
+			c, held := a.edgeBound(b, h.key.phi, []int{i}, h.key.y, h.key.upper)
+			if !held || c > h.c {
+				a.rejected[h.key] = true
+				ok = false
+				break
+			}
+		}
+	}
+	return ok
+}
+
+func reversePostorder(fn *ssa.Function) []*ssa.BasicBlock {
+	var post []*ssa.BasicBlock
+	seen := map[*ssa.BasicBlock]bool{}
+	var visit func(b *ssa.BasicBlock)
+	visit = func(b *ssa.BasicBlock) {
+		seen[b] = true
+		for _, s := range b.Succs {
+			if !seen[s] {
+				visit(s)
+			}
+		}
+		post = append(post, b)
+	}
+	if len(fn.Blocks) > 0 {
+		visit(fn.Blocks[0])
+	}
+	for i, j := 0, len(post)-1; i < j; i, j = i+1, j-1 {
+		post[i], post[j] = post[j], post[i]
+	}
+	return post
+}
+
+func hasDefer(fn *ssa.Function) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if _, ok := instr.(*ssa.Defer); ok {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func isInteger(t types.Type) bool {
+	b, ok := t.Underlying().(*types.Basic)
+	return ok && b.Info()&types.IsInteger != 0
+}

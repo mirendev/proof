@@ -1,0 +1,77 @@
+package report_test
+
+import (
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
+
+	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/effects"
+	"miren.dev/proof/passes/report"
+)
+
+// run loads packages from a GOPATH-style tree and returns the report text.
+func run(t *testing.T, gopath string, patterns ...string) (*report.Report, string) {
+	t.Helper()
+	cfg := &packages.Config{
+		Mode: packages.LoadAllSyntax,
+		Dir:  filepath.Join(gopath, "src"),
+		Env:  append(os.Environ(), "GOPATH="+gopath, "GO111MODULE=off", "GOPROXY=off"),
+	}
+	pkgs, err := packages.Load(cfg, patterns...)
+	if err != nil || packages.PrintErrors(pkgs) > 0 {
+		t.Fatalf("load: %v", err)
+	}
+	g, err := checker.Analyze([]*analysis.Analyzer{contract.Analyzer, effects.Analyzer}, pkgs, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	r := report.Collect(g)
+	var b strings.Builder
+	r.Write(&b, filepath.Join(gopath, "src"))
+	return r, b.String()
+}
+
+func TestReport(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	r, out := run(t, testdata, "a", "ob")
+	want := []string{
+		"Trusted functions (2)\n",
+		`a/a.go:62:6: a.Escape: "reviewed: the send never waits because c is buffered"`,
+		`ob/ob.go:`, `ob.Trusted: "callers check i"`,
+		"Assumptions in function bodies (3)\n",
+		"0 <= n && n < len(xs)",
+		"Calls trusted for their effects (1)\n",
+		"a/a.go:17:21: strings.ToUpper is taken to be NoBlock",
+	}
+	for _, w := range want {
+		if !strings.Contains(out, w) {
+			t.Errorf("report lacks %q:\n%s", w, out)
+		}
+	}
+	if len(r.Problems) != 0 || strings.Contains(out, "Problems") {
+		t.Errorf("unexpected problems:\n%s", out)
+	}
+}
+
+func TestConstrainMustBeEmpty(t *testing.T) {
+	gopath := t.TempDir()
+	write := func(path, src string) {
+		path = filepath.Join(gopath, "src", path)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("miren.dev/proof/constrain/c.go", "package constrain\n\nfunc Requires(f func() bool) { _ = f() }\n\nfunc NoBlock() {}\n")
+	write("p/p.go", "package p\n\nimport \"miren.dev/proof/constrain\"\n\nfunc F() { constrain.NoBlock() }\n")
+	r, out := run(t, gopath, "p")
+	if len(r.Problems) != 1 || !strings.Contains(out, "constrain.Requires has a body, so its contracts run") {
+		t.Errorf("want one problem for Requires:\n%s", out)
+	}
+}

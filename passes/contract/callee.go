@@ -1,0 +1,53 @@
+package contract
+
+import (
+	"go/ast"
+	"go/token"
+	"go/types"
+
+	"golang.org/x/tools/go/ssa"
+
+	"miren.dev/proof/passes/internal/ssavars"
+)
+
+// FuncEffects reports the effects that a called func value promises, when it
+// is a parameter with a Func contract, seen through variables assigned once.
+// A parameter that the body reassigns is a different SSA value, so it gets
+// nothing.
+func (r *Result) FuncEffects(v ssa.Value) (Effect, bool) {
+	isPred := func(fn *ssa.Function) bool {
+		lit, ok := fn.Syntax().(*ast.FuncLit)
+		return ok && r.Predicates[lit]
+	}
+	for {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if alloc, ok := x.X.(*ssa.Alloc); ok && x.Op == token.MUL {
+				if s := ssavars.Frozen(alloc, isPred); s != nil {
+					v = s
+					continue
+				}
+			}
+		case *ssa.Parameter:
+			fn := x.Parent()
+			obj, ok := fn.Object().(*types.Func)
+			if !ok || fn.Parent() != nil {
+				return 0, false
+			}
+			c := r.Contracts[obj.Origin()]
+			if c == nil {
+				return 0, false
+			}
+			for i, p := range fn.Params {
+				if p == x {
+					e, ok := c.Funcs[i]
+					return e, ok
+				}
+			}
+		}
+		return 0, false
+	}
+}

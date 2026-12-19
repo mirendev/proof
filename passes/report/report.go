@@ -1,0 +1,145 @@
+// Package report lists what the proofs rest on: functions taken as Trusted,
+// facts stated with Assume, calls whose effects come from the trusted table of
+// standard library packages, and the assumptions every proof shares. This is
+// the part of a program a reviewer has to read, as Rattle prints its axioms.
+//
+// The report doesn't check proofs; proofvet does. It does check one piece of
+// the trusted base itself: that every function in package constrain has an
+// empty body, so a contract never runs.
+package report
+
+import (
+	"cmp"
+	"fmt"
+	"go/ast"
+	"go/token"
+	"io"
+	"path/filepath"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis/checker"
+	"golang.org/x/tools/go/packages"
+
+	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/effects"
+)
+
+const constrainPath = "miren.dev/proof/constrain"
+
+// Global lists the assumptions that every proof makes, wherever they are
+// used. Each names the pass that relies on it.
+var Global = []string{
+	"go/types and go/ssa describe the program that the gc compiler builds (all passes)",
+	"no unsafe, reflect, cgo, assembly or go:linkname changes what the analyzed code does (all passes)",
+	"a slice's length times its element size fits in the address space (obligations)",
+	"the standard library packages in the effects table have the effects it lists (effects)",
+	"data races don't occur; a goroutine's writes are seen only at channel operations and calls (obligations, locks)",
+}
+
+// Item is one entry of the report.
+type Item struct {
+	Pos  token.Position
+	Text string
+}
+
+type Report struct {
+	Trusted      []Item // functions that meet their contracts without proof
+	Assumes      []Item // facts stated without proof
+	TrustedCalls []Item // calls whose effects come from the trusted table
+	Problems     []Item // checks of the trusted base that failed
+}
+
+// Collect builds the report from a graph that ran contract.Analyzer and
+// effects.Analyzer over the root packages.
+func Collect(g *checker.Graph) *Report {
+	r := &Report{}
+	seen := map[string]bool{}
+	for _, act := range g.Roots {
+		fset := act.Package.Fset
+		switch res := act.Result.(type) {
+		case *contract.Result:
+			// Contracts include every dependency's, read from facts.
+			for fn, c := range res.Contracts {
+				if c.Trusted == "" || seen[fn.FullName()] {
+					continue
+				}
+				seen[fn.FullName()] = true
+				r.Trusted = append(r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), c.Trusted)})
+			}
+			for call, a := range res.Assumes {
+				r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
+			}
+		case *effects.Result:
+			for _, tc := range res.TrustedCalls {
+				r.TrustedCalls = append(r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
+			}
+		}
+	}
+	r.Problems = checkConstrain(rootPackages(g))
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Problems} {
+		slices.SortFunc(*items, func(a, b Item) int {
+			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
+		})
+	}
+	return r
+}
+
+func rootPackages(g *checker.Graph) []*packages.Package {
+	var pkgs []*packages.Package
+	for _, act := range g.Roots {
+		if !slices.Contains(pkgs, act.Package) {
+			pkgs = append(pkgs, act.Package)
+		}
+	}
+	return pkgs
+}
+
+// checkConstrain reports any function in package constrain, among the roots
+// and their dependencies, whose body does anything.
+func checkConstrain(roots []*packages.Package) []Item {
+	var problems []Item
+	packages.Visit(roots, nil, func(p *packages.Package) {
+		if p.PkgPath != constrainPath {
+			return
+		}
+		for _, f := range p.Syntax {
+			for _, d := range f.Decls {
+				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && len(fd.Body.List) > 0 {
+					problems = append(problems, Item{p.Fset.Position(fd.Pos()), fmt.Sprintf("constrain.%s has a body, so its contracts run", fd.Name.Name)})
+				}
+			}
+		}
+	})
+	return problems
+}
+
+// Write prints the report, with file names relative to dir when possible.
+func (r *Report) Write(w io.Writer, dir string) {
+	where := func(p token.Position) string {
+		if rel, err := filepath.Rel(dir, p.Filename); err == nil && !strings.HasPrefix(rel, "..") {
+			p.Filename = rel
+		}
+		return p.String()
+	}
+	section := func(title, none string, items []Item) {
+		fmt.Fprintf(w, "%s (%d)\n", title, len(items))
+		if len(items) == 0 {
+			fmt.Fprintf(w, "  %s\n", none)
+		}
+		for _, it := range items {
+			fmt.Fprintf(w, "  %s: %s\n", where(it.Pos), it.Text)
+		}
+		fmt.Fprintln(w)
+	}
+	if len(r.Problems) > 0 {
+		section("Problems with the trusted base", "", r.Problems)
+	}
+	section("Trusted functions", "none", r.Trusted)
+	section("Assumptions in function bodies", "none", r.Assumes)
+	section("Calls trusted for their effects", "none", r.TrustedCalls)
+	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
+	for _, g := range Global {
+		fmt.Fprintf(w, "  %s\n", g)
+	}
+}

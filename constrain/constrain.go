@@ -1,0 +1,105 @@
+// Package constrain declares contracts that the proofvet analyzers check.
+//
+// A function states its contract as calls to this package at the start of its
+// body, before any other statement:
+//
+//	func (v *Vec) At(i int) int {
+//		constrain.Requires(func() bool { return 0 <= i && i < len(v.xs) })
+//		constrain.NoBlock()
+//		return v.xs[i]
+//	}
+//
+// Every function here has an empty body, so a contract never runs. Predicates
+// are closures rather than plain bool arguments because Go evaluates an
+// argument even when the callee ignores it: Requires(i < len(v.xs)) would
+// dereference v at run time and could panic. A closure that is never called
+// compiles to nothing at the call site.
+package constrain
+
+import "sync"
+
+// Requires states a precondition. Each caller must establish it; nothing
+// checks it at run time.
+func Requires(func() bool) {}
+
+// Ensures states a postcondition. F is a func whose parameters match the
+// function's results and which returns bool, such as func(n int, err error) bool.
+func Ensures[F any](F) {}
+
+// NoBlock states that the function never blocks: no channel operation that can
+// wait, no lock acquisition, no IO, and only calls to functions that are NoBlock.
+func NoBlock() {}
+
+// NoPanic states that the function never panics: no call to panic and only
+// calls to functions that are NoPanic. Implicit panics, such as an index out of
+// range, are discharged by the bounds pass.
+func NoPanic() {}
+
+// NoAlloc states that the function never allocates on the heap and only calls
+// functions that are NoAlloc.
+func NoAlloc() {}
+
+// NoWrite states that the function never writes memory that existed before
+// the call, never synchronizes with another goroutine, and only calls functions
+// that are NoWrite. Callers keep what they know about fields across the call.
+func NoWrite() {}
+
+// Assume states a fact without proof inside a function body. proofvet lists
+// every Assume so reviewers can read them.
+func Assume(func() bool) {}
+
+// Trusted states that the function meets its contract without the analyzers
+// checking its body. The reason is printed with the other assumptions.
+func Trusted(reason string) {}
+
+// Holds states that the caller holds a lock exclusively: a sync.Mutex, or a
+// sync.RWMutex's write lock. The closure names the lock, as in
+//
+//	constrain.Holds(func() *sync.Mutex { return &c.mu })
+//
+// and never runs, so it can't dereference c. The function must return still
+// holding the lock.
+func Holds[L sync.Mutex | sync.RWMutex](func() *L) {}
+
+// HoldsRead states that the caller holds at least a sync.RWMutex's read lock.
+func HoldsRead(func() *sync.RWMutex) {}
+
+// GuardedBy states that a field is only read or written while the lock is
+// held, and only written while it is held exclusively. It goes in a func _()
+// block in the type's package, which never runs:
+//
+//	func _() {
+//		var c Counter
+//		constrain.GuardedBy(&c.n, &c.mu)
+//	}
+func GuardedBy[F any, L sync.Mutex | sync.RWMutex](field *F, mu *L) {}
+
+// LockLevel gives a lock a level, in a func _() block. While holding a lock,
+// code may only acquire locks with lower levels, which rules out deadlock
+// among leveled locks.
+func LockLevel[L sync.Mutex | sync.RWMutex](mu *L, level int) {}
+
+// Method gives an interface method effects, in a func _() block in the
+// interface's package:
+//
+//	func _() {
+//		var r Reader
+//		constrain.Method(r.Read, constrain.NoBlock, constrain.NoPanic)
+//	}
+//
+// A call through the interface may then rely on them, and every conversion of
+// a concrete type to the interface must have a method that promises as much.
+func Method[F any](method F, effects ...func()) {}
+
+// Func states the effects that a func-valued parameter promises, in the
+// function's leading block:
+//
+//	func Each(xs []int, f func(int)) {
+//		constrain.Func(f, constrain.NoBlock)
+//		constrain.NoBlock()
+//		...
+//	}
+//
+// Calls through f may rely on them, and every caller must pass a function or
+// closure that keeps them, which also means it can't pass nil.
+func Func[F any](f F, effects ...func()) {}

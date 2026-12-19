@@ -1,0 +1,255 @@
+package ob
+
+import (
+	"b"
+
+	"miren.dev/proof/constrain"
+)
+
+func At(xs []int, i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
+	constrain.NoPanic()
+	return xs[i]
+}
+
+func Unchecked(xs []int, i int) int {
+	constrain.NoPanic()
+	return xs[i] // want `NoPanic: cannot prove the index is in range`
+}
+
+func Callers(xs []int, i int) {
+	_ = At(xs, 0) // want `cannot prove At's precondition 0 <= i && i < len\(xs\)`
+	if len(xs) > 0 {
+		_ = At(xs, 0)
+		_ = At(xs, len(xs)-1)
+		_ = At(xs, len(xs)) // want `precondition`
+	}
+	if i >= 0 && i < len(xs) {
+		_ = At(xs, i)
+		_ = b.Get(xs, i)
+	}
+	if i < len(xs) {
+		_ = At(xs, i) // want `precondition`
+	}
+	_ = b.Get(xs, i) // want `cannot prove Get's precondition`
+	go At(xs, i)     // want `precondition`
+}
+
+func Loops(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := 0; i < len(xs); i++ {
+		s += xs[i]
+	}
+	for i := range xs {
+		s += xs[i]
+	}
+	for i := len(xs) - 1; i >= 0; i-- {
+		s += xs[i]
+	}
+	for i := 0; i < len(xs); i += 2 {
+		s += xs[i]
+	}
+	for i := 1; i < len(xs); i++ {
+		s += xs[i-1] + xs[i]
+	}
+	return s
+}
+
+func NeverExits(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := 0; i <= len(xs); i++ {
+		s += xs[i] // want `index is in range`
+	}
+	// This loop panics on its last iteration, so the code after it can't
+	// run and its goals hold.
+	return s + xs[len(xs)]
+}
+
+func Doubling(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := 0; i < len(xs); i = i * 2 {
+		s += xs[i] // want `index is in range`
+	}
+	return s
+}
+
+func ByteSteps(bs []byte) int {
+	constrain.NoPanic()
+	s := 0
+	// A []byte can be as long as the largest int, so i += 2 may wrap.
+	for i := 0; i < len(bs); i += 2 {
+		s += int(bs[i]) // want `index is in range`
+	}
+	return s
+}
+
+func Wrap(xs []int, i int) int {
+	constrain.NoPanic()
+	if i < 0 {
+		return 0
+	}
+	if i < len(xs)-1 {
+		return xs[i+1]
+	}
+	j := i + 1 // may wrap to a negative number
+	if j < len(xs) {
+		return xs[j] // want `index is in range`
+	}
+	return 0
+}
+
+func Bytes(t [256]int, u uint8) int {
+	constrain.NoPanic()
+	return t[u]
+}
+
+func Window(xs []int, n int) []int {
+	constrain.Requires(func() bool { return 0 <= n && n <= len(xs) })
+	constrain.Ensures(func(r []int) bool { return len(r) == n })
+	constrain.NoPanic()
+	return xs[:n]
+}
+
+func BadWindow(xs []int, n int) []int {
+	constrain.Requires(func() bool { return 0 <= n && n <= len(xs) })
+	constrain.Ensures(func(r []int) bool { return len(r) == n })
+	return xs[1:] // want `cannot prove postcondition len\(r\) == n on this return`
+}
+
+func UseWindow(xs []int) int {
+	constrain.NoPanic()
+	if len(xs) < 3 {
+		return 0
+	}
+	w := Window(xs, 3)
+	s := w[2] + w[0]
+	h := b.Half(len(xs))
+	s += xs[h] // want `index is in range`
+	if h < len(xs) {
+		s += xs[h]
+	}
+	return s + w[3] // want `index is in range`
+}
+
+func Slices(xs []int, s string, i int) {
+	constrain.NoPanic()
+	_ = s[1:] // want `slice bounds`
+	if len(s) >= 2 && i >= 0 && i <= len(xs) {
+		_ = s[1:]
+		_ = s[:2]
+		_ = xs[i:]
+		_ = xs[:i]
+		_ = xs[i:i]
+		_ = xs[:i:cap(xs)]
+	}
+	if len(xs) > 4 {
+		ys := xs[1:4]
+		_ = ys[2]
+		_ = ys[3] // want `index is in range`
+	}
+}
+
+func Div(a, n int, u uint) int {
+	constrain.NoPanic()
+	_ = a / 2
+	_ = u / (u + 0) // want `divisor`
+	if n > 0 {
+		return a / n
+	}
+	if n < 0 {
+		return a % n
+	}
+	if n != 0 {
+		return a / n // want `divisor`
+	}
+	return a / n // want `divisor`
+}
+
+func Shift(x uint, s int, u uint) uint {
+	constrain.NoPanic()
+	_ = x << u
+	if s >= 0 {
+		_ = x << s
+	}
+	return x >> s // want `shift count`
+}
+
+type Node struct {
+	next *Node
+	v    int
+}
+
+func Val(n *Node) int {
+	constrain.Requires(func() bool { return n != nil })
+	constrain.NoPanic()
+	return n.v
+}
+
+func Walk(n *Node) int {
+	constrain.NoPanic()
+	s := 0
+	for n != nil {
+		s += Val(n)
+		n = n.next
+	}
+	return s + n.v // want `pointer to struct is not nil`
+}
+
+func Maps(m map[string]int) {
+	constrain.NoPanic()
+	m2 := map[string]int{}
+	m2["c"] = 3
+	if m != nil {
+		m["b"] = 2
+	}
+	m["a"] = 1 // want `map is not nil`
+}
+
+func Assumed(xs []int) int {
+	constrain.NoPanic()
+	n := len(xs) / 2
+	constrain.Assume(func() bool { return 0 <= n && n < len(xs) })
+	return xs[n]
+}
+
+func HalfUnknown(xs []int) int {
+	constrain.NoPanic()
+	n := len(xs) / 2
+	constrain.Assume(func() bool { return n < len(xs) })
+	return xs[n] // want `index is in range`
+}
+
+func Reassigned(xs []int) int {
+	constrain.NoPanic()
+	n := 0
+	n = len(xs) / 2
+	constrain.Assume(func() bool { return n < len(xs) }) // want `Assume mentions n, which must be a local variable assigned once`
+	return xs[n]                                         // want `index is in range`
+}
+
+func Make(n int) []int {
+	constrain.NoPanic()
+	xs := make([]int, 4)
+	xs[3] = 1
+	if n > 0 {
+		ys := make([]int, n, n+1) // want `length and capacity`
+		ys[n-1] = 1
+	}
+	return make([]int, n) // want `length and capacity`
+}
+
+func Trusted(xs []int, i int) int {
+	constrain.Trusted("callers check i")
+	constrain.NoPanic()
+	return xs[i]
+}
+
+func Closure(xs []int) func() int {
+	constrain.NoPanic()
+	return func() int {
+		return xs[0] // want `index is in range`
+	}
+}

@@ -1,0 +1,124 @@
+package form
+
+import (
+	"sync"
+
+	"miren.dev/proof/constrain"
+)
+
+func f() bool { return true }
+
+var ok = func() bool { return true }
+
+func Misplaced() {
+	x := 1
+	constrain.NoBlock() // want `must be in the leading block`
+	_ = x
+}
+
+func Predicates(xs []int, i int) (n int, err error) { // want Predicates:`requires=1`
+	constrain.Requires(ok)                         // want `must be a function literal`
+	constrain.Requires(func() bool { return f() }) // want `may only use operators`
+	constrain.Requires(func() bool { return int64(i) < int64(len(xs)) })
+	constrain.Requires(func() bool { x := i > 0; return x })                       // want `single return statement`
+	constrain.Ensures(func(n int) bool { return n >= 0 })                          // want `takes \(n int\), want the function's results`
+	constrain.Ensures(func(n int, err error) bool { return err != nil || n >= 0 }) // want `outside the provable fragment`
+	constrain.Ensures(func(m int, err error) bool { return err == nil && m >= 0 && m < len(xs) })
+	constrain.Trusted("") // want `constant, non-empty reason`
+	constrain.Assume(func() bool { return i >= 0 })
+	return 0, nil
+}
+
+func InClosure() {
+	_ = func() {
+		constrain.NoBlock() // want `must be in the leading block`
+	}
+}
+
+func Later(i int) { // want Later:`contract\(NoBlock`
+	constrain.NoBlock()
+	i++
+	constrain.Assume(func() bool { return i > 0 })
+}
+
+type T struct {
+	xs   []int
+	next *T
+	E
+}
+
+type E struct{ n int }
+
+func (T) M() int { return 0 }
+
+func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`requires=7`
+	constrain.Requires(func() bool { return t != nil && 0 <= a && a+1 < len(t.xs) })
+	constrain.Requires(func() bool { return a+1 <= b-2 && len(s) == 3 })
+	constrain.Requires(func() bool { return int(u) < b })
+	constrain.Requires(func() bool { return int8(a) < 3 })  // want `may change the value`
+	constrain.Requires(func() bool { return int64(w) < 3 }) // want `may change the value`
+	constrain.Requires(func() bool { return a*2 < b })      // want `a \* 2 is outside`
+	constrain.Requires(func() bool { return a != b })       // want `a != b is outside`
+	constrain.Requires(func() bool { return t != nil })
+	constrain.Requires(func() bool { return uint64(u) <= w })
+	constrain.Requires(func() bool { return t.next != nil && t.next.n < len((*t).next.xs) })
+	constrain.Requires(func() bool { return t.E.n == t.n })
+	constrain.Requires(func() bool { return t.M() > 0 })         // want `may only use operators`
+	constrain.Requires(func() bool { return len(t.xs[1:]) > 0 }) // want `t.xs\[1:\] is outside`
+	constrain.Requires(func() bool { return 1 > 2 })             // want `always false`
+}
+
+func Assumes(xs []int) {
+	n := len(xs)
+	constrain.Assume(func() bool { return n > 0 && len(xs) == n })
+	constrain.Assume(func() bool { return n > global }) // want `may not mention global`
+}
+
+var global int
+
+type Locked struct { // want Locked:`types\(guards=1 levels=0\)`
+	mu  sync.Mutex
+	n   int
+	p   *Locked
+	not int
+}
+
+func _() {
+	var l Locked
+	var other Locked
+	constrain.GuardedBy(&l.n, &l.mu)
+	constrain.GuardedBy(&l.n, &other.mu) // want `needs a lock in the same variable`
+	constrain.LockLevel(&l.mu, -1)       // want `constant level of at least 0`
+	constrain.LockLevel(&l.p.mu, 1)      // want `can't follow a pointer`
+	constrain.GuardedBy(&global, &l.mu)  // want `needs the address of a field of a variable declared in this block`
+	constrain.NoBlock()                  // want `may only declare variables`
+}
+
+func (l *Locked) Held() { // want Held:`holds=1`
+	constrain.Holds(func() *sync.Mutex { return &l.mu })
+	constrain.Holds(func() *sync.Mutex { return &l.p.mu }) // want `not a lock in the struct that l points to`
+	constrain.Holds(func() *sync.Mutex { return nil })     // want `returns the address of a lock`
+	constrain.GuardedBy(&l.n, &l.mu)                       // want `belongs in a func _\(\) block`
+}
+
+type Iface interface {
+	M() // want M:`contract\(NoBlock`
+}
+
+func noop() {}
+
+func _() {
+	var i Iface
+	var l Locked
+	var w interface{ Write([]byte) (int, error) }
+	constrain.Method(i.M, constrain.NoBlock, noop) // want `takes effects such as constrain.NoBlock`
+	constrain.Method(l.Held, constrain.NoBlock)    // want `needs a method of a variable of interface type`
+	constrain.Method(w.Write, constrain.NoBlock)   // want `needs a named interface type`
+}
+
+func Funcs(f func(), n int) { // want Funcs:`func0=NoBlock`
+	constrain.Func(f, constrain.NoBlock)
+	constrain.Func(n, constrain.NoBlock)    // want `needs a parameter of func type, and n is int`
+	constrain.Func(noop, constrain.NoBlock) // want `constrain.Func needs a parameter`
+	constrain.Func(f, noop)                 // want `takes effects such as constrain.NoBlock`
+}

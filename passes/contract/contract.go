@@ -1,0 +1,361 @@
+// Package contract reads each function's constrain calls, checks that they are
+// well formed, and exports them as facts so passes in other packages can read a
+// callee's contract without seeing its body.
+package contract
+
+import (
+	"fmt"
+	"go/ast"
+	"go/constant"
+	"go/token"
+	"go/types"
+	"reflect"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/inspect"
+	"golang.org/x/tools/go/ast/inspector"
+	"golang.org/x/tools/go/types/typeutil"
+)
+
+const constrainPath = "miren.dev/proof/constrain"
+
+// Effect is a set of effects that a function promises not to have.
+type Effect uint8
+
+const (
+	NoBlock Effect = 1 << iota
+	NoPanic
+	NoAlloc
+	NoWrite
+)
+
+var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite}
+
+func (e Effect) String() string {
+	var names []string
+	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite"} {
+		if e&effectNames[n] != 0 {
+			names = append(names, n)
+		}
+	}
+	return strings.Join(names, "|")
+}
+
+// Contract is the fact exported for each function that declares constraints.
+type Contract struct {
+	Effects  Effect
+	Trusted  string // reason given to constrain.Trusted, if any
+	Requires []Pred
+	Ensures  []Pred
+	Holds    []LockReq
+	// Funcs holds the effects that func-valued parameters promise, by
+	// parameter index, counting the receiver as parameter 0.
+	Funcs map[int]Effect
+}
+
+func (*Contract) AFact() {}
+
+func (c *Contract) String() string {
+	s := fmt.Sprintf("contract(%v trusted=%q requires=%d", c.Effects, c.Trusted, len(c.Requires))
+	if len(c.Holds) > 0 {
+		s += fmt.Sprintf(" holds=%d", len(c.Holds))
+	}
+	for i := range 8 {
+		if e, ok := c.Funcs[i]; ok {
+			s += fmt.Sprintf(" func%d=%v", i, e)
+		}
+	}
+	return s + ")"
+}
+
+// Result is what this pass hands to later passes in the same package.
+type Result struct {
+	// Contracts holds the contracts of this package and of its dependencies.
+	Contracts map[*types.Func]*Contract
+	// Predicates holds every closure passed to Requires, Ensures or Assume.
+	// They never run, so effect passes skip them.
+	Predicates map[*ast.FuncLit]bool
+	// Assumes holds each constrain.Assume call in this package.
+	Assumes map[*ast.CallExpr]*Assumption
+	// Types holds the lock rules of types in this package and its
+	// dependencies.
+	Types map[*types.TypeName]*TypeContract
+
+	methods []*types.Func // interface methods given contracts in this package
+}
+
+var Analyzer = &analysis.Analyzer{
+	Name:       "contract",
+	Doc:        "check the form of constrain calls and export them as facts",
+	Requires:   []*analysis.Analyzer{inspect.Analyzer},
+	FactTypes:  []analysis.Fact{(*Contract)(nil), (*TypeContract)(nil)},
+	ResultType: reflect.TypeOf((*Result)(nil)),
+	Run:        run,
+}
+
+func constrainCall(info *types.Info, n ast.Node) (*ast.CallExpr, string) {
+	call, ok := n.(*ast.CallExpr)
+	if !ok {
+		return nil, ""
+	}
+	fn, ok := typeutil.Callee(info, call).(*types.Func)
+	if !ok || fn.Pkg() == nil || fn.Pkg().Path() != constrainPath {
+		return nil, ""
+	}
+	return call, fn.Name()
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	res := &Result{Contracts: map[*types.Func]*Contract{}, Predicates: map[*ast.FuncLit]bool{}, Assumes: map[*ast.CallExpr]*Assumption{}, Types: map[*types.TypeName]*TypeContract{}}
+	// Only this analyzer can read its facts, so hand later passes the
+	// contracts of every dependency along with this package's own.
+	for _, f := range pass.AllObjectFacts() {
+		switch fact := f.Fact.(type) {
+		case *Contract:
+			res.Contracts[f.Object.(*types.Func)] = fact
+		case *TypeContract:
+			res.Types[f.Object.(*types.TypeName)] = fact
+		}
+	}
+	ins := pass.ResultOf[inspect.Analyzer].(*inspector.Inspector)
+
+	ins.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {
+		decl := n.(*ast.FuncDecl)
+		if decl.Body == nil {
+			return
+		}
+		if decl.Name.Name == "_" && decl.Recv == nil {
+			typeBlock(pass, res, decl)
+			return
+		}
+		obj, _ := pass.TypesInfo.Defs[decl.Name].(*types.Func)
+		c := &Contract{}
+		declared := false
+		leading := map[*ast.CallExpr]bool{}
+
+		// The contract is the leading run of constrain calls.
+		for _, stmt := range decl.Body.List {
+			es, ok := stmt.(*ast.ExprStmt)
+			if !ok {
+				break
+			}
+			call, name := constrainCall(pass.TypesInfo, es.X)
+			if call == nil || name == "Assume" {
+				break
+			}
+			leading[call] = true
+			declared = true
+			readClause(pass, res, decl, c, call, name)
+		}
+
+		// Any other constrain call is misplaced, except Assume, which states a
+		// fact at a point in the body.
+		ast.Inspect(decl.Body, func(n ast.Node) bool {
+			call, name := constrainCall(pass.TypesInfo, n)
+			if call == nil || leading[call] {
+				return true
+			}
+			if name == "Assume" {
+				assume(pass, res, call)
+				return true
+			}
+			pass.Reportf(call.Pos(), "constrain.%s must be in the leading block of constrain calls of a named function", name)
+			return true
+		})
+
+		if declared && obj != nil {
+			res.Contracts[obj] = c
+			pass.ExportObjectFact(obj, c)
+		}
+	})
+	for _, m := range res.methods {
+		pass.ExportObjectFact(m, res.Contracts[m])
+	}
+	for tn, tc := range res.Types {
+		if tn.Pkg() == pass.Pkg {
+			pass.ExportObjectFact(tn, tc)
+		}
+	}
+	return res, nil
+}
+
+func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contract, call *ast.CallExpr, name string) {
+	fnSig := pass.TypesInfo.Defs[decl.Name].Type().(*types.Signature)
+	switch name {
+	case "NoBlock", "NoPanic", "NoAlloc", "NoWrite":
+		c.Effects |= effectNames[name]
+	case "Func":
+		readFunc(pass, fnSig, c, call)
+	case "Holds", "HoldsRead":
+		readHolds(pass, res, fnSig, c, call, name == "HoldsRead")
+	case "GuardedBy", "LockLevel":
+		pass.Reportf(call.Pos(), "constrain.%s belongs in a func _() block", name)
+	case "Trusted":
+		tv := pass.TypesInfo.Types[call.Args[0]]
+		if tv.Value == nil || tv.Value.Kind() != constant.String || constant.StringVal(tv.Value) == "" {
+			pass.Reportf(call.Pos(), "constrain.Trusted needs a constant, non-empty reason")
+			return
+		}
+		c.Trusted = constant.StringVal(tv.Value)
+	case "Requires":
+		if lit := predicate(pass, res, call); lit != nil {
+			if p, ok := compilePred(pass, lit, params(fnSig)); ok {
+				c.Requires = append(c.Requires, p)
+			}
+		}
+	case "Ensures":
+		lit := predicate(pass, res, call)
+		if lit == nil {
+			return
+		}
+		sig := pass.TypesInfo.TypeOf(lit).(*types.Signature)
+		want := fnSig.Results()
+		if !sameTypes(sig.Params(), want) {
+			pass.Reportf(lit.Pos(), "constrain.Ensures predicate takes %s, want the function's results %s", sig.Params(), want)
+			return
+		}
+		resolveParam := params(fnSig)
+		resolve := func(v *types.Var) (Slot, bool) {
+			for i := range sig.Params().Len() {
+				if sig.Params().At(i) == v {
+					return Slot{Result: true, Index: i}, true
+				}
+			}
+			return resolveParam(v)
+		}
+		if p, ok := compilePred(pass, lit, resolve); ok {
+			c.Ensures = append(c.Ensures, p)
+		}
+	default:
+		pass.Reportf(call.Pos(), "unknown constraint constrain.%s", name)
+	}
+}
+
+// predicate checks that a constraint's argument is a closure of the form
+// func(...) bool { return <expr> } whose expression has no side effects.
+func predicate(pass *analysis.Pass, res *Result, call *ast.CallExpr) *ast.FuncLit {
+	lit, ok := ast.Unparen(call.Args[0]).(*ast.FuncLit)
+	if !ok {
+		pass.Reportf(call.Args[0].Pos(), "constraint predicate must be a function literal")
+		return nil
+	}
+	res.Predicates[lit] = true
+	sig := pass.TypesInfo.TypeOf(lit).(*types.Signature)
+	if sig.Results().Len() != 1 || !types.Identical(sig.Results().At(0).Type(), types.Typ[types.Bool]) {
+		pass.Reportf(lit.Pos(), "constraint predicate must return bool")
+		return nil
+	}
+	ret, ok := singleReturn(lit)
+	if !ok {
+		pass.Reportf(lit.Pos(), "constraint predicate must be a single return statement")
+		return nil
+	}
+	var bad token.Pos
+	ast.Inspect(ret, func(n ast.Node) bool {
+		switch n := n.(type) {
+		case *ast.FuncLit:
+			bad = n.Pos()
+		case *ast.CallExpr:
+			if !pureCall(pass.TypesInfo, n) {
+				bad = n.Pos()
+			}
+		case *ast.UnaryExpr:
+			if n.Op == token.ARROW {
+				bad = n.Pos()
+			}
+		}
+		return bad == token.NoPos
+	})
+	if bad != token.NoPos {
+		pass.Reportf(bad, "constraint predicate may only use operators, len, cap and conversions")
+		return nil
+	}
+	return lit
+}
+
+// params resolves a function's receiver and parameters to slots, counting the
+// receiver as parameter 0.
+func params(sig *types.Signature) func(*types.Var) (Slot, bool) {
+	var vars []*types.Var
+	if sig.Recv() != nil {
+		vars = append(vars, sig.Recv())
+	}
+	for i := range sig.Params().Len() {
+		vars = append(vars, sig.Params().At(i))
+	}
+	return func(v *types.Var) (Slot, bool) {
+		for i, p := range vars {
+			if p == v {
+				return Slot{Index: i}, true
+			}
+		}
+		return Slot{}, false
+	}
+}
+
+// compilePred compiles a checked predicate's expression, reporting what falls
+// outside the provable fragment.
+func compilePred(pass *analysis.Pass, lit *ast.FuncLit, resolve func(*types.Var) (Slot, bool)) (Pred, bool) {
+	e := lit.Body.List[0].(*ast.ReturnStmt).Results[0]
+	p, err := compile(pass.TypesInfo, pass.TypesSizes, e, resolve)
+	if err != nil {
+		pass.Reportf(e.Pos(), "%v", err)
+		return Pred{}, false
+	}
+	return p, true
+}
+
+// assume compiles an Assume, whose predicate may mention any local variable
+// that the closure captures.
+func assume(pass *analysis.Pass, res *Result, call *ast.CallExpr) {
+	lit := predicate(pass, res, call)
+	if lit == nil {
+		return
+	}
+	a := &Assumption{}
+	resolve := func(v *types.Var) (Slot, bool) {
+		if v.IsField() || v.Parent() == nil || v.Parent() == pass.Pkg.Scope() || (lit.Pos() <= v.Pos() && v.Pos() < lit.End()) {
+			return Slot{}, false
+		}
+		for i, name := range a.Vars {
+			if name == v.Name() {
+				return Slot{Index: i}, true
+			}
+		}
+		a.Vars = append(a.Vars, v.Name())
+		return Slot{Index: len(a.Vars) - 1}, true
+	}
+	if p, ok := compilePred(pass, lit, resolve); ok {
+		a.Pred = p
+		res.Assumes[call] = a
+	}
+}
+
+func singleReturn(lit *ast.FuncLit) (*ast.ReturnStmt, bool) {
+	if len(lit.Body.List) != 1 {
+		return nil, false
+	}
+	ret, ok := lit.Body.List[0].(*ast.ReturnStmt)
+	return ret, ok && len(ret.Results) == 1
+}
+
+func pureCall(info *types.Info, call *ast.CallExpr) bool {
+	if tv := info.Types[call.Fun]; tv.IsType() {
+		return true // conversion
+	}
+	b, ok := typeutil.Callee(info, call).(*types.Builtin)
+	return ok && (b.Name() == "len" || b.Name() == "cap")
+}
+
+func sameTypes(a, b *types.Tuple) bool {
+	if a.Len() != b.Len() {
+		return false
+	}
+	for i := range a.Len() {
+		if !types.Identical(a.At(i).Type(), b.At(i).Type()) {
+			return false
+		}
+	}
+	return true
+}
