@@ -29,16 +29,20 @@ const (
 	NoAlloc
 	NoWrite
 	Terminates
+	// Scoped promises, for a func parameter, that the function calls it only
+	// before returning and never keeps it. It isn't in Effects, since a
+	// function body can't promise it.
+	Scoped
 )
 
 // Effects lists every effect.
 var Effects = []Effect{NoBlock, NoPanic, NoAlloc, NoWrite, Terminates}
 
-var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite, "Terminates": Terminates}
+var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite, "Terminates": Terminates, "Scoped": Scoped}
 
 func (e Effect) String() string {
 	var names []string
-	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite", "Terminates"} {
+	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite", "Terminates", "Scoped"} {
 		if e&effectNames[n] != 0 {
 			names = append(names, n)
 		}
@@ -214,6 +218,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		c.Effects |= Terminates | NoBlock
 	case "Func":
 		readFunc(pass, fnSig, c, call)
+	case "Scoped":
+		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":
 		readHolds(pass, res, fnSig, c, call, name)
 	case "GuardedBy", "LockLevel":

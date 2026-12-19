@@ -64,6 +64,17 @@ func run(pass *analysis.Pass) (any, error) {
 		check(pass, res, cres, fn, c.Effects)
 	}
 	recursion(pass, cres, ssaRes)
+	for _, fn := range ssaRes.SrcFuncs {
+		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
+			if c := cres.Contracts[obj]; c != nil && c.Trusted == "" {
+				for i, e := range c.Funcs {
+					if e&contract.Scoped != 0 && i < len(fn.Params) {
+						scoped(pass, cres, fn.Params[i], fn.Params[i].Name(), fn.Params[i].Pos())
+					}
+				}
+			}
+		}
+	}
 	// Conversions run wherever they are, not only in functions with
 	// contracts, and package-level variables convert in the initializer.
 	funcs := slices.Clone(ssaRes.SrcFuncs)
@@ -166,6 +177,71 @@ func recursion(pass *analysis.Pass, cres *contract.Result, ssaRes *buildssa.SSA)
 			}
 		}
 	}
+}
+
+// scoped proves a Scoped promise: v, a func parameter, is only called, deferred,
+// or passed on to another Scoped parameter. Anything else, such as storing it,
+// capturing it in a closure or starting it with go, could let it run after the
+// call returns.
+func scoped(pass *analysis.Pass, cres *contract.Result, v ssa.Value, name string, decl token.Pos) {
+	for _, r := range *v.Referrers() {
+		switch r := r.(type) {
+		case *ssa.ChangeType:
+			scoped(pass, cres, r, name, decl)
+			continue
+		case *ssa.Call, *ssa.Defer:
+			common := r.(ssa.CallInstruction).Common()
+			if fn := common.StaticCallee(); fn != nil && fn.Object() != nil && fn.Object().Pkg() != nil && fn.Object().Pkg().Path() == "miren.dev/proof/constrain" {
+				continue // the contract itself, which never runs
+			}
+			ok := true
+			for k, arg := range common.Args {
+				if arg == v {
+					ok = ok && passesScoped(cres, common, k)
+				}
+			}
+			if ok {
+				continue
+			}
+		}
+		pos := r.Pos()
+		// A captured parameter is stored to a cell that the func literal
+		// binds; point at the literal.
+		if st, ok := r.(*ssa.Store); ok {
+			if cell, ok := st.Addr.(*ssa.Alloc); ok {
+				for _, u := range *cell.Referrers() {
+					if mc, ok := u.(*ssa.MakeClosure); ok {
+						pos = mc.Fn.Pos()
+					}
+				}
+			}
+		}
+		if mc, ok := r.(*ssa.MakeClosure); ok {
+			pos = mc.Fn.Pos()
+		}
+		if !pos.IsValid() {
+			pos = decl
+		}
+		pass.Reportf(pos, "constrain.Scoped: may keep %s past the call, since only calling it or passing it to a Scoped parameter is allowed", name)
+	}
+}
+
+// passesScoped reports whether argument k of a call goes to a parameter with
+// a Scoped contract.
+func passesScoped(cres *contract.Result, common *ssa.CallCommon, k int) bool {
+	if common.IsInvoke() {
+		return false
+	}
+	fn := common.StaticCallee()
+	if fn == nil {
+		return false
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok {
+		return false
+	}
+	c := cres.Contracts[obj.Origin()]
+	return c != nil && c.Funcs[k]&contract.Scoped != 0
 }
 
 // conversion checks that a value converted to an interface whose methods
@@ -296,6 +372,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		}
 		arg = ct.X
 	}
+	want &^= contract.Scoped // a promise of the callee, not of what is passed
 	if want == 0 {
 		return
 	}

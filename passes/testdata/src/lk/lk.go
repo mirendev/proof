@@ -1,6 +1,7 @@
 package lk
 
 import (
+	"strings"
 	"sync"
 
 	"b"
@@ -337,3 +338,145 @@ func CallsWithoutLocks(c *Counter) { // want CallsWithoutLocks:`acquires\(max=2 
 	_ = sum(func() int { return 1 })
 	c.mu.Unlock()
 }
+
+// Search calls f only while it runs.
+func Search(keys []string, f func(string) bool) bool {
+	constrain.Func(f, constrain.Scoped)
+	for _, k := range keys {
+		if f(k) {
+			return true
+		}
+	}
+	return false
+}
+
+// Later may keep f.
+func Later(keys []string, f func(string) bool) bool {
+	constrain.Func(f, constrain.NoBlock)
+	return f(keys[0])
+}
+
+var kept func(string) bool
+
+func (ca *Cache) Has(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return Search(keys, func(k string) bool { return ca.m[k] > 0 })
+}
+
+func (ca *Cache) HasUnlocked(keys []string) bool {
+	return Search(keys, func(k string) bool {
+		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+	})
+}
+
+func (ca *Cache) HasKept(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	f := func(k string) bool {
+		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+	}
+	kept = f
+	return Search(keys, f)
+}
+
+func (ca *Cache) HasLater(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return Later(keys, func(k string) bool {
+		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+	})
+}
+
+func (ca *Cache) Write(keys []string) {
+	constrain.Holds(func() *sync.RWMutex { return &ca.mu })
+	Search(keys, func(k string) bool {
+		ca.m[k] = 1
+		return false
+	})
+}
+
+func (ca *Cache) WriteUnderRead(keys []string) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	Search(keys, func(k string) bool {
+		ca.m = nil // want `writes \(\*ca\).m holding only a read lock on ca.mu`
+		return false
+	})
+}
+
+func (ca *Cache) Relock(keys []string) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	Search(keys, func(k string) bool {
+		ca.mu.RLock() // want `locks \(\*ca\).mu, which it may already hold`
+		ca.mu.RUnlock()
+		return false // want `may return without \(\*ca\).mu`
+	})
+}
+
+func (ca *Cache) Drops(keys []string) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	Search(keys, func(k string) bool {
+		ca.mu.RUnlock()
+		return false // want `may return without ca.mu, which its caller holds`
+	})
+}
+
+// SearchUnlocked releases ca.mu before it calls f.
+func (ca *Cache) SearchUnlocked(f func()) {
+	constrain.ReleasesRead(func() *sync.RWMutex { return &ca.mu })
+	constrain.Func(f, constrain.Scoped)
+	ca.mu.RUnlock()
+	f()
+}
+
+func (ca *Cache) AfterRelease() {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	ca.SearchUnlocked(func() {
+		_ = ca.m["a"] // want `reads \(\*ca\).m without holding`
+	})
+	ca.mu.RLock()
+}
+
+func (k *Bank) Each(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	f()
+}
+
+func (c *Counter) DepositUnder(k *Bank) { // want DepositUnder:`acquires\(max=3 unknown=false\)`
+	c.mu.Lock()
+	k.Each(func() { k.Deposit(1) }) // want `calls Each, which may acquire a lock of level 3, while holding c.mu \(level 2\)`
+	k.Each(func() {})
+	c.mu.Unlock()
+}
+
+func (c *Counter) Under(f func()) { // want Under:`acquires\(max=2 unknown=false\)`
+	constrain.Func(f, constrain.Scoped)
+	c.mu.Lock()
+	f() // want `calls through an unknown target while holding c.mu`
+	c.mu.Unlock()
+}
+
+type Check func(string) bool
+
+func SearchCheck(keys []string, f Check) bool {
+	constrain.Func(f, constrain.Scoped)
+	return len(keys) > 0 && f(keys[0])
+}
+
+func (ca *Cache) HasCheck(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return SearchCheck(keys, func(k string) bool { return ca.m[k] > 0 })
+}
+
+func (ca *Cache) HasCheckKept(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	var f Check = func(k string) bool {
+		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+	}
+	kept = f
+	return SearchCheck(keys, f)
+}
+
+func (ca *Cache) PassesNamed(keys []string) bool {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	return Search(keys, isEmpty) && SearchCheck(keys, nil) && strings.HasPrefix(keys[0], "a")
+}
+
+func isEmpty(s string) bool { return s == "" }

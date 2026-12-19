@@ -107,6 +107,9 @@ type checker struct {
 	info      map[lock]lockInfo
 	summaries map[*ssa.Function]*Acquires
 	accessed  map[string]bool // guarded accesses already reported
+	// inherit holds, for a closure passed only to a Scoped parameter, the
+	// locks its creator holds at that call, in the closure's own terms.
+	inherit map[*ssa.Function]map[lock]mode
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -115,6 +118,7 @@ func run(pass *analysis.Pass) (any, error) {
 		cres:      pass.ResultOf[contract.Analyzer].(*contract.Result),
 		info:      map[lock]lockInfo{},
 		summaries: map[*ssa.Function]*Acquires{},
+		inherit:   map[*ssa.Function]map[lock]mode{},
 	}
 	var funcs []*ssa.Function
 	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
@@ -123,8 +127,25 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	c.summarize(funcs)
+	// A closure is checked after the function that creates it, which finds
+	// the locks it inherits.
+	in := map[*ssa.Function]bool{}
 	for _, fn := range funcs {
+		in[fn] = true
+	}
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
 		c.check(fn)
+		for _, anon := range fn.AnonFuncs {
+			if in[anon] {
+				visit(anon)
+			}
+		}
+	}
+	for _, fn := range funcs {
+		if fn.Parent() == nil {
+			visit(fn)
+		}
 	}
 	return nil, nil
 }
@@ -311,7 +332,9 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 		return &Acquires{Max: -1}
 	}
 	if e, ok := c.cres.FuncEffects(common.Value); ok {
-		if e&contract.NoBlock != 0 {
+		// A Scoped parameter's locks are charged to the call that passes
+		// it, by withArgs.
+		if e&(contract.NoBlock|contract.Scoped) != 0 {
 			return &Acquires{Max: -1}
 		}
 		return &Acquires{Max: -1, Unknown: true}
@@ -348,6 +371,46 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 	return &Acquires{Max: -1}
 }
 
+// withArgs adds to sub, the summary of a call, what the functions it passes to
+// Scoped parameters may acquire, since they run during the call.
+func (c *checker) withArgs(common *ssa.CallCommon, sub *Acquires) *Acquires {
+	ct := c.contractOf(common)
+	if ct == nil || common.IsInvoke() {
+		return sub
+	}
+	out := *sub
+	for k, arg := range common.Args {
+		if ct.Funcs[k]&contract.Scoped == 0 {
+			continue
+		}
+		a := c.funcValue(arg)
+		out.Max = max(out.Max, a.Max)
+		out.Unknown = out.Unknown || a.Unknown
+	}
+	return &out
+}
+
+// funcValue summarizes what calling the func value v may acquire.
+func (c *checker) funcValue(v ssa.Value) *Acquires {
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	switch x := v.(type) {
+	case *ssa.Const:
+		return &Acquires{Max: -1} // calling nil takes no locks
+	case *ssa.MakeClosure:
+		v = x.Fn
+	}
+	if fn, ok := v.(*ssa.Function); ok {
+		return c.summary(&ssa.CallCommon{Value: fn})
+	}
+	return c.summary(&ssa.CallCommon{Value: v})
+}
+
 // summarize computes what each function may acquire, to a fixed point over
 // calls within the package, and exports it.
 func (c *checker) summarize(funcs []*ssa.Function) {
@@ -374,7 +437,7 @@ func (c *checker) summarize(funcs []*ssa.Function) {
 						s.Max = max(s.Max, c.info[c.lockAt(base, path)].level)
 						continue
 					}
-					sub := c.summary(common)
+					sub := c.withArgs(common, c.summary(common))
 					s.Max = max(s.Max, sub.Max)
 					s.Unknown = s.Unknown || sub.Unknown
 				}
@@ -415,6 +478,11 @@ func (c *checker) check(fn *ssa.Function) {
 	// and nothing else.
 	entry := state{must: map[lock]mode{}, may: map[lock]bool{}, deferred: map[lock]bool{}}
 	exit := map[lock]reqInfo{}
+	for l, m := range c.inherit[fn] {
+		entry.must[l] = m
+		entry.may[l] = true
+		exit[l] = reqInfo{m, contract.LockHolds}
+	}
 	if own != nil {
 		for _, h := range own.Holds {
 			if h.Slot.Index >= len(fn.Params) {
@@ -603,8 +671,16 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 	if report == nil {
 		return
 	}
+	if report != nil {
+		c.passClosures(common, before)
+	}
 	if lowest, held := c.lowestHeld(before); held {
-		sub := c.summary(common)
+		sub := c.withArgs(common, c.summary(common))
+		if e, ok := c.cres.FuncEffects(common.Value); ok && e&contract.Scoped != 0 && e&contract.NoBlock == 0 {
+			// The callback was charged to our caller, who can't see the
+			// locks held here.
+			sub = &Acquires{Max: -1, Unknown: true}
+		}
 		switch {
 		case !sub.Unknown && acquired >= 0 && sub.Max <= acquired:
 			// acquire already checked the order of what the callee takes.
@@ -668,6 +744,96 @@ func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report 
 			report(r.Pos(), "may return without %s, %s", c.info[l].name, why)
 		}
 	}
+}
+
+// passClosures records the locks that a closure inherits when it is passed to
+// a Scoped parameter of this call and used nowhere else. s holds the locks
+// before the call, less any that the callee's lock clauses name, since it may
+// release those before calling the closure.
+func (c *checker) passClosures(common *ssa.CallCommon, s state) {
+	ct := c.contractOf(common)
+	if ct == nil || common.IsInvoke() {
+		return
+	}
+	named := map[lock]bool{}
+	for _, h := range ct.Holds {
+		if h.Slot.Index < len(common.Args) {
+			named[c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path)] = true
+		}
+	}
+	for k, arg := range common.Args {
+		// The closure, perhaps converted to a named func type, must have
+		// no other use.
+		used := func(v ssa.Value) bool {
+			refs := v.Referrers() // nil for constants and functions
+			return refs != nil && len(*refs) == 1
+		}
+		only := used(arg)
+		for {
+			conv, ok := arg.(*ssa.ChangeType)
+			if !ok {
+				break
+			}
+			arg = conv.X
+			only = only && used(arg)
+		}
+		mc, ok := arg.(*ssa.MakeClosure)
+		if !ok || !only || ct.Funcs[k]&contract.Scoped == 0 {
+			continue
+		}
+		fn := mc.Fn.(*ssa.Function)
+		got := map[lock]mode{}
+		for l, m := range s.must {
+			if named[l] {
+				continue
+			}
+			if base, ok := c.captured(mc, l.base); ok {
+				cl := lock{base, l.path}
+				if _, ok := c.info[cl]; !ok {
+					c.info[cl] = c.info[l]
+				}
+				got[cl] = m
+			}
+		}
+		if old, seen := c.inherit[fn]; seen {
+			for l, m := range old { // held at every call that passes it
+				if n, ok := got[l]; ok {
+					got[l] = min(m, n)
+				}
+			}
+			for l := range got {
+				if _, ok := old[l]; !ok {
+					delete(got, l)
+				}
+			}
+		}
+		c.inherit[fn] = got
+	}
+}
+
+// captured returns the value inside mc's closure that names base, a value of
+// its creator, when the closure captures it.
+func (c *checker) captured(mc *ssa.MakeClosure, base ssa.Value) (ssa.Value, bool) {
+	fn := mc.Fn.(*ssa.Function)
+	for j, b := range mc.Bindings {
+		fv := fn.FreeVars[j]
+		alloc, isAlloc := b.(*ssa.Alloc)
+		if !isAlloc {
+			if c.canon(b) == base {
+				return fv, true
+			}
+			continue
+		}
+		if v := ssavars.Frozen(alloc, c.isPred); v == nil || c.canon(v) != base {
+			continue
+		}
+		for _, r := range *fv.Referrers() {
+			if u, ok := r.(*ssa.UnOp); ok && u.Op == token.MUL {
+				return c.canon(u), true
+			}
+		}
+	}
+	return nil, false
 }
 
 // accesses checks the guarded fields that an instruction reads or writes.

@@ -147,3 +147,17 @@ func Bools(ok bool, t *T, xs []int) (found bool) { // want Bools:`requires=3`
 	constrain.Ensures(func(found bool) bool { return found || !ok })
 	return ok
 }
+
+func ScopedForm(f func()) { // want ScopedForm:`func0=Scoped`
+	constrain.Func(f, constrain.Scoped)
+	constrain.Scoped() // want `constrain.Scoped is a promise about a func parameter`
+}
+
+type Sink interface {
+	Put() // want Put:`contract\(NoBlock`
+}
+
+func _() {
+	var s Sink
+	constrain.Method(s.Put, constrain.NoBlock, constrain.Scoped) // want `constrain.Method can't promise Scoped`
+}

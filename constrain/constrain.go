@@ -102,7 +102,21 @@ func Method[F any](method F, effects ...func()) {}
 //
 // Calls through f may rely on them, and every caller must pass a function or
 // closure that keeps them, which also means it can't pass nil.
+//
+// Scoped is the one promise in the other direction: the function calls f only
+// before it returns and never keeps it. A closure passed to a Scoped parameter
+// is checked under the locks its creator holds at the call:
+//
+//	func (m *Store) find(id string) bool {
+//		constrain.Holds(func() *sync.Mutex { return &m.mu })
+//		return Search(func(k string) bool { return m.items[k] }) // m.mu is held
+//	}
 func Func[F any](f F, effects ...func()) {}
+
+// Scoped is the promise, given to Func, that a func parameter is called only
+// during the call and never kept: not stored, captured by a closure, run with
+// go, or passed where it might be.
+func Scoped() {}
 
 // Acquires states that the function returns holding a lock exclusively that
 // the caller didn't hold, as a Lock wrapper does:
@@ -125,8 +139,8 @@ func Releases[L sync.Mutex | sync.RWMutex](func() *L) {}
 // lock and the function returns without it.
 func ReleasesRead(func() *sync.RWMutex) {}
 
-// Terminates states that every call returns: every loop has a counter that
-// moves toward a bound fixed before the loop, there is no recursion, every
-// callee terminates, and there are no calls through interfaces or func values,
-// which could call back. It includes NoBlock, since a wait can last forever.
+// Terminates states that every call returns: every loop has an integer that
+// each pass moves the same way by at least 1 without wrapping, there is no
+// recursion, every callee terminates, and there are no calls through
+// interfaces or func values, which could call back. It includes NoBlock, since a wait can last forever.
 func Terminates() {}

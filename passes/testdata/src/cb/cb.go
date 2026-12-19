@@ -109,3 +109,67 @@ func Side() {
 	useIter(It{})    // want `\(cb.It\).Each has Func contracts, so it can't be called through cb.Iter`
 	sink = It{}.Each // want `\(cb.It\).Each has Func contracts, so it can only be called directly`
 }
+
+type Check func(string) bool
+
+var saved func()
+
+func Scoped(f func(), g Check) {
+	constrain.Func(f, constrain.Scoped)
+	constrain.Func(g, constrain.Scoped)
+	f()
+	defer f()
+	PassOn(f)
+	_ = PassCheck(Check(g))
+}
+
+func PassOn(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	f()
+}
+
+func PassCheck(g Check) bool {
+	constrain.Func(g, constrain.Scoped)
+	return g("x")
+}
+
+func Keeps(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	saved = f // want `constrain.Scoped: may keep f past the call`
+}
+
+func Captures(f func()) func() {
+	constrain.Func(f, constrain.Scoped)
+	return func() { f() } // want `constrain.Scoped: may keep f`
+}
+
+func Starts(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	go f() // want `constrain.Scoped: may keep f`
+}
+
+func Leaks(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	Store(f) // want `constrain.Scoped: may keep f`
+}
+
+func Store(f func()) { saved = f }
+
+// The new value is a different function, so f itself is never kept.
+func Reassigns(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	f = func() {}
+	f()
+}
+
+func Aliases(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	g := f
+	saved = g // want `constrain.Scoped: may keep f`
+}
+
+func UsesScoped() {
+	n := 0
+	Scoped(func() { n++ }, func(string) bool { return true })
+	Scoped(nil, nil)
+}

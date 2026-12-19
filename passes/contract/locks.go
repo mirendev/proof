@@ -230,6 +230,10 @@ func effectArgs(pass *analysis.Pass, name string, args []ast.Expr) Effect {
 			pass.Reportf(arg.Pos(), "%s takes effects such as constrain.NoBlock", name)
 			continue
 		}
+		if e == Scoped && name != "constrain.Func" {
+			pass.Reportf(arg.Pos(), "%s can't promise Scoped, which only describes a func parameter", name)
+			continue
+		}
 		if e == Terminates {
 			// The implementation could call back into its caller, so
 			// each side's proof would assume the other's.
