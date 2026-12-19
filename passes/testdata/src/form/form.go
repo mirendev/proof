@@ -116,11 +116,20 @@ func _() {
 	constrain.Method(w.Write, constrain.NoBlock)   // want `needs a named interface type`
 }
 
+type Ender interface {
+	End() // want End:`contract\(NoBlock`
+}
+
+func _() {
+	var e Ender
+	constrain.Method(e.End, constrain.NoBlock, constrain.Terminates) // want `constrain.Method can't promise Terminates, because a call through it could recurse`
+}
+
 func Funcs(f func(), n int) { // want Funcs:`func0=NoBlock`
-	constrain.Func(f, constrain.NoBlock)
-	constrain.Func(n, constrain.NoBlock)    // want `needs a parameter of func type, and n is int`
-	constrain.Func(noop, constrain.NoBlock) // want `constrain.Func needs a parameter`
-	constrain.Func(f, noop)                 // want `takes effects such as constrain.NoBlock`
+	constrain.Func(f, constrain.NoBlock, constrain.Terminates) // want `constrain.Func can't promise Terminates`
+	constrain.Func(n, constrain.NoBlock)                       // want `needs a parameter of func type, and n is int`
+	constrain.Func(noop, constrain.NoBlock)                    // want `constrain.Func needs a parameter`
+	constrain.Func(f, noop)                                    // want `takes effects such as constrain.NoBlock`
 }
 
 func (l *Locked) Wraps() { // want Wraps:`holds=1`

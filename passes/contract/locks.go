@@ -230,6 +230,12 @@ func effectArgs(pass *analysis.Pass, name string, args []ast.Expr) Effect {
 			pass.Reportf(arg.Pos(), "%s takes effects such as constrain.NoBlock", name)
 			continue
 		}
+		if e == Terminates {
+			// The implementation could call back into its caller, so
+			// each side's proof would assume the other's.
+			pass.Reportf(arg.Pos(), "%s can't promise Terminates, because a call through it could recurse", name)
+			continue
+		}
 		all |= e
 	}
 	return all

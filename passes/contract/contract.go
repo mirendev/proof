@@ -28,13 +28,17 @@ const (
 	NoPanic
 	NoAlloc
 	NoWrite
+	Terminates
 )
 
-var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite}
+// Effects lists every effect.
+var Effects = []Effect{NoBlock, NoPanic, NoAlloc, NoWrite, Terminates}
+
+var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite, "Terminates": Terminates}
 
 func (e Effect) String() string {
 	var names []string
-	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite"} {
+	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite", "Terminates"} {
 		if e&effectNames[n] != 0 {
 			names = append(names, n)
 		}
@@ -185,6 +189,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 	switch name {
 	case "NoBlock", "NoPanic", "NoAlloc", "NoWrite":
 		c.Effects |= effectNames[name]
+	case "Terminates":
+		c.Effects |= Terminates | NoBlock
 	case "Func":
 		readFunc(pass, fnSig, c, call)
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":

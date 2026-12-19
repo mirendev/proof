@@ -59,6 +59,7 @@ func run(pass *analysis.Pass) (any, error) {
 			a.own = c
 		}
 		a.noPanic = c != nil && c.Effects&contract.NoPanic != 0
+		a.terminates = c != nil && c.Effects&contract.Terminates != 0
 		a.analyze()
 	}
 	return nil, nil
@@ -71,6 +72,7 @@ type analyzer struct {
 	fn         *ssa.Function
 	own        *contract.Contract // nil for closures
 	noPanic    bool
+	terminates bool
 	rejected   map[hypKey]bool
 	mem        *memory
 	frozenVars map[*ssa.Alloc]ssa.Value
@@ -142,6 +144,9 @@ func (a *analyzer) analyze() {
 			break
 		}
 	}
+	if a.terminates {
+		a.loopsEnd(order)
+	}
 	seen := map[diag]bool{}
 	for _, d := range a.diags {
 		if !seen[d] {
@@ -153,7 +158,7 @@ func (a *analyzer) analyze() {
 
 // needed reports whether the function has anything to prove.
 func (a *analyzer) needed() bool {
-	if a.noPanic || (a.own != nil && len(a.own.Ensures) > 0) {
+	if a.noPanic || a.terminates || (a.own != nil && len(a.own.Ensures) > 0) {
 		return true
 	}
 	for _, b := range a.fn.Blocks {
@@ -1169,6 +1174,158 @@ func (a *analyzer) validate() bool {
 		}
 	}
 	return ok
+}
+
+// loopsEnd proves that every loop ends. A loop ends when one of its header's
+// integer phis moves the same way by at least 1 along every back edge. The
+// prover records a sum only when it can't wrap, so the phi then moves
+// strictly within its type's finite range, which bounds the passes.
+func (a *analyzer) loopsEnd(order []*ssa.BasicBlock) {
+	if irreducible(a.fn, order) {
+		a.diags = append(a.diags, diag{a.fn.Pos(), "Terminates: a loop that goto enters in the middle can't be checked"})
+		return
+	}
+	for _, h := range order {
+		var backs []int
+		for i, p := range h.Preds {
+			if h.Dominates(p) {
+				backs = append(backs, i)
+			}
+		}
+		if len(backs) > 0 && !a.loopEnds(h, backs) {
+			a.diags = append(a.diags, diag{loopPos(h, a.fn), "Terminates: cannot prove this loop ends; it needs an integer that every pass moves the same way by at least 1, without wrapping"})
+		}
+	}
+}
+
+func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
+	for _, instr := range h.Instrs {
+		phi, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		if !isInteger(phi.Type()) {
+			continue
+		}
+		p := lin{term{contract.Value, ref{v: phi}}, 0}
+		for _, up := range []bool{true, false} {
+			// along every back edge, with next the value it takes:
+			// up: p + 1 <= next; down: next + 1 <= p.
+			if a.everyBack(h, phi, backs, func(s *solved, next lin) bool {
+				if up {
+					return s.holds(p, next, -1)
+				}
+				return s.holds(next, p, -1)
+			}) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// everyBack reports whether ok holds along every back edge into h, in every
+// case of the facts there, given the value that phi takes along the edge.
+func (a *analyzer) everyBack(h *ssa.BasicBlock, phi *ssa.Phi, backs []int, ok func(s *solved, next lin) bool) bool {
+	for _, i := range backs {
+		pred := h.Preds[i]
+		next, isLin := a.lin(phi.Edges[i])
+		if !isLin {
+			return false
+		}
+		terms := []term{{contract.Value, ref{v: phi}}, next.t}
+		if !a.everyCase(a.ctx(pred, a.local[pred]), terms, func(_ facts, s *solved) bool { return ok(s, next) }) {
+			return false
+		}
+	}
+	return true
+}
+
+// irreducible reports whether fn has a cycle without a header that
+// dominates it, which only goto can make. Without back edges to a dominating
+// header, the remaining graph must be acyclic.
+func irreducible(fn *ssa.Function, order []*ssa.BasicBlock) bool {
+	state := map[*ssa.BasicBlock]int{} // 1 on the stack, 2 done
+	var visit func(b *ssa.BasicBlock) bool
+	visit = func(b *ssa.BasicBlock) bool {
+		state[b] = 1
+		for _, s := range b.Succs {
+			if s.Dominates(b) {
+				continue // a back edge
+			}
+			if state[s] == 1 || (state[s] == 0 && visit(s)) {
+				return true
+			}
+		}
+		state[b] = 2
+		return false
+	}
+	return len(order) > 0 && visit(order[0])
+}
+
+// loopPos finds the statement of the loop headed by h: the innermost for or
+// range statement of fn that holds every instruction of the loop with a
+// position. Phis are skipped, since they carry their variable's position. A
+// goto loop gets the position of its first such instruction.
+func loopPos(h *ssa.BasicBlock, fn *ssa.Function) token.Pos {
+	// The loop's blocks reach a back edge into h without passing h.
+	in := map[*ssa.BasicBlock]bool{h: true}
+	var work []*ssa.BasicBlock
+	for _, p := range h.Preds {
+		if h.Dominates(p) && !in[p] {
+			in[p] = true
+			work = append(work, p)
+		}
+	}
+	for len(work) > 0 {
+		b := work[len(work)-1]
+		work = work[:len(work)-1]
+		for _, p := range b.Preds {
+			if !in[p] {
+				in[p] = true
+				work = append(work, p)
+			}
+		}
+	}
+	var pos []token.Pos
+	for b := range in {
+		for _, instr := range b.Instrs {
+			if _, phi := instr.(*ssa.Phi); !phi && instr.Pos().IsValid() {
+				pos = append(pos, instr.Pos())
+			}
+		}
+	}
+	var loops []ast.Node
+	if syn := fn.Syntax(); syn != nil {
+		ast.Inspect(syn, func(n ast.Node) bool {
+			switch n.(type) {
+			case *ast.FuncLit:
+				return n == syn
+			case *ast.ForStmt, *ast.RangeStmt:
+				loops = append(loops, n)
+			}
+			return true
+		})
+	}
+	var best ast.Node
+	for _, l := range loops {
+		holds := true
+		for _, p := range pos {
+			holds = holds && l.Pos() <= p && p < l.End()
+		}
+		if holds && (best == nil || best.Pos() <= l.Pos() && l.End() <= best.End()) {
+			best = l
+		}
+	}
+	switch {
+	case best != nil && (len(pos) > 0 || len(loops) == 1):
+		return best.Pos()
+	case len(pos) > 0:
+		return slices.Min(pos)
+	case len(loops) > 0:
+		return loops[0].Pos()
+	}
+	return fn.Pos()
 }
 
 func reversePostorder(fn *ssa.Function) []*ssa.BasicBlock {

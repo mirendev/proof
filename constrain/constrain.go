@@ -124,3 +124,9 @@ func Releases[L sync.Mutex | sync.RWMutex](func() *L) {}
 // ReleasesRead states that the caller holds at least a sync.RWMutex's read
 // lock and the function returns without it.
 func ReleasesRead(func() *sync.RWMutex) {}
+
+// Terminates states that every call returns: every loop has a counter that
+// moves toward a bound fixed before the loop, there is no recursion, every
+// callee terminates, and there are no calls through interfaces or func values,
+// which could call back. It includes NoBlock, since a wait can last forever.
+func Terminates() {}

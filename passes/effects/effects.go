@@ -43,10 +43,11 @@ type TrustedCall struct {
 // trusted lists standard library packages whose exported functions are taken
 // to have these effects' absence without proof. It is part of the trusted base.
 var trusted = map[contract.Effect]map[string]bool{
-	contract.NoBlock: {"math": true, "math/bits": true, "strconv": true, "strings": true, "unicode": true, "unicode/utf8": true},
-	contract.NoPanic: {"math": true, "math/bits": true},
-	contract.NoAlloc: {"math": true, "math/bits": true, "unicode": true, "unicode/utf8": true},
-	contract.NoWrite: {"math": true, "math/bits": true, "unicode": true},
+	contract.NoBlock:    {"math": true, "math/bits": true, "strconv": true, "strings": true, "unicode": true, "unicode/utf8": true},
+	contract.NoPanic:    {"math": true, "math/bits": true},
+	contract.NoAlloc:    {"math": true, "math/bits": true, "unicode": true, "unicode/utf8": true},
+	contract.NoWrite:    {"math": true, "math/bits": true, "unicode": true},
+	contract.Terminates: {"math": true, "math/bits": true, "strconv": true, "strings": true, "unicode": true, "unicode/utf8": true},
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -62,6 +63,7 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		check(pass, res, cres, fn, c.Effects)
 	}
+	recursion(pass, cres, ssaRes)
 	// Conversions run wherever they are, not only in functions with
 	// contracts, and package-level variables convert in the initializer.
 	funcs := slices.Clone(ssaRes.SrcFuncs)
@@ -84,6 +86,86 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 	}
 	return res, nil
+}
+
+// recursion refuses calls by a Terminates function to a function of this
+// package that can call it back. The call graph has an edge for every static
+// call, with a closure's calls counted as its enclosing function's, which only
+// adds edges. A cycle can't leave the package through static calls, because
+// imports are acyclic, nor through dynamic calls, which Terminates functions
+// can't make and only Terminates functions can be called.
+func recursion(pass *analysis.Pass, cres *contract.Result, ssaRes *buildssa.SSA) {
+	top := func(fn *ssa.Function) *types.Func {
+		for fn.Parent() != nil {
+			fn = fn.Parent()
+		}
+		obj, _ := fn.Object().(*types.Func)
+		return obj
+	}
+	calls := map[*types.Func]map[*types.Func]bool{}
+	type site struct {
+		pos    token.Pos
+		callee *types.Func
+	}
+	sites := map[*types.Func][]site{}
+	for _, fn := range ssaRes.SrcFuncs {
+		from := top(fn)
+		if from == nil {
+			continue
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				call, ok := instr.(ssa.CallInstruction)
+				if _, isGo := instr.(*ssa.Go); !ok || isGo {
+					continue
+				}
+				callee := call.Common().StaticCallee()
+				if callee == nil || callee.Parent() != nil {
+					continue
+				}
+				to, ok := callee.Object().(*types.Func)
+				if !ok || to.Pkg() != pass.Pkg {
+					continue
+				}
+				to = to.Origin()
+				if calls[from] == nil {
+					calls[from] = map[*types.Func]bool{}
+				}
+				calls[from][to] = true
+				sites[from] = append(sites[from], site{position(instr, fn), to})
+			}
+		}
+	}
+	reaches := func(from, target *types.Func) bool {
+		seen := map[*types.Func]bool{}
+		stack := []*types.Func{from}
+		for len(stack) > 0 {
+			f := stack[len(stack)-1]
+			stack = stack[:len(stack)-1]
+			if f == target {
+				return true
+			}
+			if seen[f] {
+				continue
+			}
+			seen[f] = true
+			for g := range calls[f] {
+				stack = append(stack, g)
+			}
+		}
+		return false
+	}
+	for fn, ss := range sites {
+		c := cres.Contracts[fn]
+		if c == nil || c.Effects&contract.Terminates == 0 || c.Trusted != "" {
+			continue
+		}
+		for _, st := range ss {
+			if reaches(st.callee, fn) {
+				pass.Reportf(st.pos, "Terminates: calls %s, which can call %s again; recursion isn't supported", st.callee.Name(), fn.Name())
+			}
+		}
+	}
 }
 
 // conversion checks that a value converted to an interface whose methods
@@ -274,7 +356,7 @@ func contractOf(cres *contract.Result, fn *types.Func) contract.Effect {
 func promised(res *Result, cres *contract.Result, fn *types.Func, want contract.Effect, pos token.Pos) contract.Effect {
 	have := contractOf(cres, fn)
 	var assumed contract.Effect
-	for _, e := range []contract.Effect{contract.NoBlock, contract.NoPanic, contract.NoAlloc, contract.NoWrite} {
+	for _, e := range contract.Effects {
 		if want&e != 0 && have&e == 0 && fn.Pkg() != nil && trusted[e][fn.Pkg().Path()] {
 			assumed |= e
 		}
@@ -445,7 +527,7 @@ func fresh(addr ssa.Value) bool {
 
 func checkCall(pass *analysis.Pass, res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos) {
 	if _, ok := call.(*ssa.Go); ok {
-		want &^= contract.NoBlock | contract.NoPanic // the callee runs on another goroutine
+		want &^= contract.NoBlock | contract.NoPanic | contract.Terminates // the callee runs on another goroutine
 		if want == 0 {
 			return
 		}
