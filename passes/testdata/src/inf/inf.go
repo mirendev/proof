@@ -250,7 +250,7 @@ func (n *Node) Len() int { // want Len:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|No
 	return n.next.Len()
 }
 
-func UsesVal(n *Node) int { return n.Val() } // want UsesVal:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func UsesVal(n *Node) int { return n.Val() } // want UsesVal:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
 
 func UsesValOK(n *Node) int { // want UsesValOK:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
 	if n == nil {
@@ -263,3 +263,26 @@ func UsesValOK(n *Node) int { // want UsesValOK:`^inferred\(NoBlock\|NoPanic\|No
 type Outer struct{ *Node }
 
 func UsesPromoted(o Outer) int { return o.Val() } // want UsesPromoted:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+// Any pointer parameter can be assumed not nil, and only those the body
+// needs are kept.
+func OnlyFirst(a, b *Node) int { return a.v } // want OnlyFirst:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+
+func Both(a, b *Node) int { return a.v + b.v } // want Both:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0 nonnil1\)$`
+
+func Second(a, b *Node) int { // want Second:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil1\)$`
+	if a == nil {
+		return 0
+	}
+	return a.v + b.v
+}
+
+func (n *Node) Add(m *Node) int { return n.v + m.v } // want Add:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0 nonnil1\)$`
+
+// Callers prove each argument the callee needs, by position.
+func CallsSecond(a *Node) int { return Second(nil, a) } // want CallsSecond:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+
+func CallsBothNil(a *Node) int { return Both(a, nil) } // want CallsBothNil:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+// A precondition about a field can't be stated, so nothing is assumed.
+func ViaField(o Outer) int { return o.Node.v } // want ViaField:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`

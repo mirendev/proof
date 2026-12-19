@@ -66,7 +66,7 @@ type Inferred struct {
 	Effects contract.Effect
 	Funcs   contract.ParamEffects // Scoped parameters, by index
 	// NonNil lists the pointer parameters, by index with the receiver as
-	// 0, that NoPanic assumes aren't nil. A direct call keeps NoPanic only
+	// 0, that NoPanic assumes aren't nil, in order. A direct call keeps NoPanic only
 	// where the caller proves them; any other use doesn't keep it.
 	NonNil []int
 	// Results describes the func results that every return gives as a
@@ -519,11 +519,11 @@ func runInfer(pass *analysis.Pass) (any, error) {
 	// What is left of NoPanic holds for explicit panics and calls. The
 	// prover shows there are no implicit ones either, using NoWrite, which
 	// is now settled because no other effect's loss can remove it. A body
-	// that fails gets another try assuming its pointer receiver isn't nil,
-	// which its callers then have to prove. Either outcome weakens what
-	// callers can rely on, so they are proved again, until nothing changes:
-	// each function only goes from NoPanic to NoPanic for a non-nil
-	// receiver to neither.
+	// that fails gets another try assuming its pointer parameters aren't
+	// nil, and keeps only the assumptions it needs, which its callers then
+	// have to prove. Either outcome weakens what callers can rely on, so
+	// they are proved again, until nothing changes: a function's assumptions
+	// only grow, until it loses NoPanic.
 	p := prove.New(pass, cres, func(fn *types.Func) bool { return infs.Effects(fn)&contract.NoWrite != 0 }, infs.Requires)
 	implicit := func(fn *ssa.Function, own *contract.Contract) bool {
 		for i, b := range bodies(cres, fn) {
@@ -557,11 +557,34 @@ func runInfer(pass *analysis.Pass) (any, error) {
 			lost := false
 			if inf.Effects&contract.NoPanic != 0 {
 				own := cres.Contracts[obj]
+				assuming := func(ps []int) *contract.Contract {
+					var preds []contract.Pred
+					for _, i := range ps {
+						preds = append(preds, nonNil(obj, i))
+					}
+					return withRequires(own, preds...)
+				}
+				ptrs := pointerParams(fn)
 				switch {
 				case len(inf.NonNil) == 0 && implicit(fn, own):
-				case receiverPtr(fn) && implicit(fn, withRequires(own, nonNil(obj, 0))):
-					if len(inf.NonNil) == 0 {
-						inf.NonNil = []int{0}
+				case len(ptrs) > 0 && implicit(fn, assuming(ptrs)):
+					// Drop each assumption that the body doesn't need,
+					// keeping those from earlier rounds so that callers'
+					// obligations only grow.
+					need := ptrs
+					if len(ptrs) <= maxMinimize {
+						for _, i := range ptrs {
+							if slices.Contains(inf.NonNil, i) {
+								continue
+							}
+							without := slices.DeleteFunc(slices.Clone(need), func(k int) bool { return k == i })
+							if implicit(fn, assuming(without)) {
+								need = without
+							}
+						}
+					}
+					if !slices.Equal(need, inf.NonNil) {
+						inf.NonNil = need
 						lost = true
 					}
 				default:
@@ -1133,15 +1156,21 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 	return 0, ""
 }
 
-// receiverPtr reports whether fn is a method with a pointer receiver.
-func receiverPtr(fn *ssa.Function) bool {
-	recv := fn.Signature.Recv()
-	if recv == nil {
-		return false
+// pointerParams returns the indexes of fn's pointer parameters, counting the
+// receiver as 0.
+func pointerParams(fn *ssa.Function) []int {
+	var out []int
+	for i, p := range fn.Params {
+		if _, ok := p.Type().Underlying().(*types.Pointer); ok {
+			out = append(out, i)
+		}
 	}
-	_, ok := recv.Type().Underlying().(*types.Pointer)
-	return ok
+	return out
 }
+
+// maxMinimize bounds the pointer parameters whose assumptions inference
+// tries to drop one at a time. A function with more assumes them all.
+const maxMinimize = 8
 
 // withRequires returns c with more preconditions.
 func withRequires(c *contract.Contract, ps ...contract.Pred) *contract.Contract {
