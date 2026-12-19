@@ -30,6 +30,14 @@ func FindAny[T comparable](xs []T, v T) (int, bool) {
 	return len(xs), false
 }
 
+// A nil *string is not a string: len reaches through pointers to arrays only.
+var zone *string
+
+func ResetZone() {
+	constrain.NoPanic()
+	zone = nil
+}
+
 type pair[T any] struct {
 	a T
 	n int

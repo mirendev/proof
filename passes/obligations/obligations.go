@@ -433,7 +433,12 @@ func (a *analyzer) lenOf(v ssa.Value, kind contract.AtomKind) (lin, bool) {
 func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 	t := r.typ().Underlying()
 	if p, ok := t.(*types.Pointer); ok {
-		t = p.Elem().Underlying()
+		// len and cap see through a pointer to an array, and nothing else.
+		a, ok := p.Elem().Underlying().(*types.Array)
+		if !ok {
+			return lin{}, false
+		}
+		t = a
 	}
 	if conv, ok := r.v.(*ssa.Convert); ok && kind == contract.Len && bytesOrString(conv.X.Type()) && bytesOrString(conv.Type()) {
 		// Converting between string and []byte copies the bytes.
