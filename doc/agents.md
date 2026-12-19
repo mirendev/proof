@@ -20,6 +20,7 @@ Work on one package at a time, and start where the code already states its rules
 - A function that indexes or slices with a parameter, and whose callers are expected to pass a valid index, gets `constrain.Requires` for the bound and `constrain.NoPanic()`.
 - A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
 - Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.
+- Code a lock holder calls that may wait, such as an fsync or a write-ahead log's `Append`, but never takes a leveled lock gets `constrain.NoLock()`, or `NoLock` in its interface's `Method` contract.
 
 Don't write contracts for dependencies or for every function. proofvet infers effects, `Scoped` callbacks, nil-receiver preconditions and simple postconditions for functions without contracts, including those in other modules, and callers use them. Add a contract only where a caller needs a promise that inference doesn't give, or where the contract states an intent worth checking.
 
@@ -66,7 +67,7 @@ The messages say what failed; these are the common ones and what usually fixes t
 - `reads f without holding mu`, `writes f without holding mu`, `writes f holding only a read lock on mu`: a guarded field accessed without its lock. Either a bug or a missing `Holds` on the function.
 - `calls F without holding mu`: F's `Holds` isn't met at this call.
 - `locks a (level 2) while holding b (level 1); take locks from the highest level to the lowest`, and `calls F, which may acquire a lock of level N, while holding ...`: locks taken out of order. This is usually a real deadlock risk; report it, unless the levels you assigned are wrong.
-- `calls through an unknown target while holding mu (level N), which may acquire any lock`: an interface or func-value call under a leveled lock. Give the target a `Method` or `Func` contract with `NoBlock`, which means it takes no locks, or move the call outside the lock.
+- `calls through an unknown target while holding mu (level N), which may acquire any lock`: an interface or func-value call under a leveled lock. Give the target a `Method` or `Func` contract with `NoLock`, which lets it block but not take a leveled lock (`NoBlock` also works when it never waits), or move the call outside the lock.
 - `may return holding mu` and `unlocks mu, which it doesn't hold`: lock balance. Lock wrappers need `Acquires` or `Releases`.
 
 ## Known limits that cause findings on correct code

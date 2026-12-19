@@ -122,6 +122,7 @@ type checker struct {
 	// is no way to state a lock handoff, such as a helper that locks for
 	// its caller, so lock balance isn't checked.
 	contracts bool
+	prog      *ssa.Program
 	// loads names each pointer loaded from a field path, as in f.d, by the
 	// first load of that path from the same base, so that f.d.mu.Lock()
 	// and a later f.d.mu.Unlock() name one lock.
@@ -150,8 +151,10 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, imp := range pass.Pkg.Imports() {
 		c.contracts = c.contracts || imp.Path() == "miren.dev/proof/constrain"
 	}
+	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
+	c.prog = ssaRes.Pkg.Prog
 	var funcs []*ssa.Function
-	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
+	for _, fn := range ssaRes.SrcFuncs {
 		if !c.isPred(fn) && !inBlank(fn) {
 			funcs = append(funcs, fn)
 		}
@@ -177,7 +180,190 @@ func run(pass *analysis.Pass) (any, error) {
 			visit(fn)
 		}
 	}
+	// NoLock promises, where they are made and where values are handed to
+	// interfaces and func parameters that rely on them. Conversions also
+	// happen in the package initializer.
+	all := slices.Clone(funcs)
+	if init := ssaRes.Pkg.Func("init"); init != nil {
+		all = append(all, init)
+	}
+	for _, fn := range all {
+		if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
+			if ct := c.cres.Contracts[obj]; ct != nil && ct.Effects&contract.NoLock != 0 && ct.Trusted == "" {
+				c.checkNoLock(fn)
+			}
+		}
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				c.noLockConversion(instr, convPos(instr, fn))
+				c.noLockArgs(instr)
+			}
+		}
+	}
 	return nil, nil
+}
+
+// takesLocks describes what a summary may acquire, or returns "" when it
+// acquires no leveled lock.
+func takesLocks(a *Acquires) string {
+	switch {
+	case a.Unknown:
+		return "may acquire any lock through a call whose target is unknown"
+	case a.Max >= 0:
+		return fmt.Sprintf("may acquire a lock of level %d", a.Max)
+	}
+	return ""
+}
+
+// checkNoLock reports what a NoLock function does that may acquire a leveled
+// lock: a Lock itself, or a call that may.
+func (c *checker) checkNoLock(fn *ssa.Function) {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if _, isGo := instr.(*ssa.Go); isGo {
+				continue // another goroutine's locks
+			}
+			common := call.Common()
+			if op, l := lockOp(common); op == "Lock" || op == "RLock" {
+				base, path := c.fieldPath(l)
+				lk := c.lockAt(base, path)
+				if lv := c.info[lk].level; lv >= 0 {
+					c.pass.Reportf(call.Pos(), "NoLock: locks %s (level %d)", c.info[lk].name, lv)
+				}
+				continue
+			}
+			if why := takesLocks(c.withArgs(common, c.summary(common))); why != "" {
+				c.pass.Reportf(call.Pos(), "NoLock: calls %s, which %s", calleeName(common), why)
+			}
+		}
+	}
+}
+
+func calleeName(common *ssa.CallCommon) string {
+	if common.IsInvoke() {
+		return common.Method.FullName()
+	}
+	if fn := common.StaticCallee(); fn != nil {
+		if obj, ok := fn.Object().(*types.Func); ok {
+			return obj.Origin().FullName()
+		}
+		return fn.String()
+	}
+	return "a func value of type " + common.Value.Type().String()
+}
+
+// noLockConversion checks that a value converted to an interface whose
+// methods promise NoLock keeps it.
+func (c *checker) noLockConversion(instr ssa.Instruction, pos token.Pos) {
+	var src, dst types.Type
+	switch i := instr.(type) {
+	case *ssa.MakeInterface:
+		src, dst = i.X.Type(), i.Type()
+	case *ssa.ChangeInterface:
+		src, dst = i.X.Type(), i.Type()
+	case *ssa.ChangeType:
+		src, dst = i.X.Type(), i.Type()
+	default:
+		return
+	}
+	iface, ok := dst.Underlying().(*types.Interface)
+	if !ok {
+		return
+	}
+	_, isParam := types.Unalias(src).(*types.TypeParam)
+	_, fromIface := src.Underlying().(*types.Interface)
+	for m := range iface.Methods() {
+		m = m.Origin()
+		ct := c.cres.Contracts[m]
+		if ct == nil || ct.Effects&contract.NoLock == 0 || ct.Effects&contract.NoBlock != 0 {
+			continue // NoBlock, which implies NoLock, is proved by effects
+		}
+		if isParam {
+			c.pass.Reportf(pos, "NoLock: converting type parameter %s to %s can't check that every instantiation keeps %s's contract", src, dst, m.Name())
+			continue
+		}
+		obj, _, _ := types.LookupFieldOrMethod(src, false, m.Pkg(), m.Name())
+		impl, ok := obj.(*types.Func)
+		if !ok {
+			continue
+		}
+		impl = impl.Origin()
+		if fromIface {
+			if sc := c.cres.Contracts[impl]; sc == nil || sc.Effects&(contract.NoLock|contract.NoBlock) == 0 {
+				c.pass.Reportf(pos, "NoLock: converts %s to %s, but %s does not promise NoLock", src, dst, impl.FullName())
+			}
+			continue
+		}
+		fv := c.prog.FuncValue(impl)
+		if fv == nil {
+			continue
+		}
+		if why := takesLocks(c.summary(&ssa.CallCommon{Value: fv})); why != "" {
+			c.pass.Reportf(pos, "NoLock: converts %s to %s, but %s %s", src, dst, impl.FullName(), why)
+		}
+	}
+}
+
+// convPos finds a source position for a conversion. An implicit one has
+// none, so it falls back to the instruction that uses the value.
+func convPos(instr ssa.Instruction, fn *ssa.Function) token.Pos {
+	if p := instr.Pos(); p.IsValid() {
+		return p
+	}
+	if v, ok := instr.(ssa.Value); ok && v.Referrers() != nil {
+		for _, r := range *v.Referrers() {
+			if p := r.Pos(); p.IsValid() {
+				return p
+			}
+		}
+	}
+	return fn.Pos()
+}
+
+// noLockArgs checks that what a call passes for a func parameter whose Func
+// contract promises NoLock keeps it.
+func (c *checker) noLockArgs(instr ssa.Instruction) {
+	call, ok := instr.(ssa.CallInstruction)
+	if !ok {
+		return
+	}
+	common := call.Common()
+	fn := common.StaticCallee()
+	if fn == nil {
+		return
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok {
+		return
+	}
+	ct := c.cres.Contracts[obj.Origin()]
+	if ct == nil {
+		return
+	}
+	for i, want := range ct.Funcs {
+		if want&contract.NoLock == 0 || want&contract.NoBlock != 0 || i >= len(common.Args) {
+			continue
+		}
+		if why := takesLocks(c.funcValue(common.Args[i])); why != "" {
+			c.pass.Reportf(instr.Pos(), "NoLock: passes a function for %s that %s", paramName(obj, i), why)
+		}
+	}
+}
+
+// paramName names parameter i of fn, counting the receiver as 0.
+func paramName(fn *types.Func, i int) string {
+	sig := fn.Signature()
+	if sig.Recv() != nil {
+		if i == 0 {
+			return sig.Recv().Name()
+		}
+		i--
+	}
+	return sig.Params().At(i).Name()
 }
 
 // inBlank reports whether fn is, or is inside, a func _(), which never runs.
@@ -480,15 +666,16 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 	if e, ok := c.paramEffects(common.Value); ok {
 		// A Scoped parameter's locks are charged to the call that passes
 		// it, by withArgs.
-		if e&(contract.NoBlock|contract.Scoped) != 0 {
+		if e&(contract.NoBlock|contract.NoLock|contract.Scoped) != 0 {
 			return &Acquires{Max: -1}
 		}
 		return &Acquires{Max: -1, Unknown: true}
 	}
 	if common.IsInvoke() {
 		// Acquiring a lock blocks, and effects proves that every type
-		// converted to the interface keeps its method's NoBlock.
-		if ct := c.cres.Contracts[common.Method.Origin()]; ct != nil && ct.Effects&contract.NoBlock != 0 {
+		// converted to the interface keeps its method's NoBlock; this pass
+		// proves NoLock the same way.
+		if ct := c.cres.Contracts[common.Method.Origin()]; ct != nil && ct.Effects&(contract.NoBlock|contract.NoLock) != 0 {
 			return &Acquires{Max: -1}
 		}
 		return &Acquires{Max: -1, Unknown: true}
@@ -511,9 +698,22 @@ func (c *checker) summary(common *ssa.CallCommon) *Acquires {
 		if c.infs.Effects(obj)&contract.NoBlock != 0 {
 			return &Acquires{Max: -1}
 		}
+		// NoLock is proved where it is declared.
+		if ct := c.cres.Contracts[obj.Origin()]; ct != nil && ct.Effects&contract.NoLock != 0 {
+			return &Acquires{Max: -1}
+		}
 	}
 	if s := c.summaries[callee]; s != nil {
 		return s
+	}
+	if obj, ok := callee.Object().(*types.Func); ok && obj.Pkg() == c.pass.Pkg {
+		// A method value's wrapper, or an instance of a generic function,
+		// runs the body of the function it was made from.
+		if fv := c.prog.FuncValue(obj.Origin()); fv != nil && fv != callee {
+			if s := c.summaries[fv]; s != nil {
+				return s
+			}
+		}
 	}
 	if obj, ok := callee.Object().(*types.Func); ok {
 		fact := new(Acquires)

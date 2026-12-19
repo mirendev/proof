@@ -333,10 +333,10 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, fn := range ssaRes.SrcFuncs {
 		obj, _ := fn.Object().(*types.Func)
 		c := cres.Contracts[obj]
-		if c == nil || c.Effects == 0 || c.Trusted != "" {
+		if c == nil || c.Effects&^contract.NoLock == 0 || c.Trusted != "" {
 			continue
 		}
-		check(res, cres, fn, c.Effects, rep, nil)
+		check(res, cres, fn, c.Effects&^contract.NoLock, rep, nil)
 	}
 	recursion(pass, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -894,7 +894,7 @@ func conversion(pass *analysis.Pass, res *Result, cres *contract.Result, instr s
 		src, dst = i.X.Type(), i.Type()
 	case *ssa.TypeAssert:
 		if m := contracted(cres, i.AssertedType); m != nil {
-			pass.Reportf(pos, "%s: asserting to %s can't check that the dynamic type keeps %s's contract", contractOf(cres, m), i.AssertedType, m.Name())
+			pass.Reportf(pos, "%s: asserting to %s can't check that the dynamic type keeps %s's contract", declaredEffects(cres, m), i.AssertedType, m.Name())
 		}
 		return
 	default:
@@ -1008,6 +1008,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		arg = ct.X
 	}
 	want &^= contract.Scoped // a promise of the callee, not of what is passed
+	want &^= contract.NoLock // proved by the locks pass
 	if want == 0 {
 		return
 	}
@@ -1049,14 +1050,21 @@ func contracted(cres *contract.Result, t types.Type) *types.Func {
 		return nil
 	}
 	for m := range iface.Methods() {
-		if contractOf(cres, m.Origin()) != 0 {
+		if declaredEffects(cres, m.Origin()) != 0 {
 			return m
 		}
 	}
 	return nil
 }
 
+// contractOf returns the effects that fn's contract promises and this pass
+// proves. NoLock is left to the locks pass.
 func contractOf(cres *contract.Result, fn *types.Func) contract.Effect {
+	return declaredEffects(cres, fn) &^ contract.NoLock
+}
+
+// declaredEffects returns every effect that fn's contract promises.
+func declaredEffects(cres *contract.Result, fn *types.Func) contract.Effect {
 	if c := cres.Contracts[fn]; c != nil {
 		return c.Effects
 	}

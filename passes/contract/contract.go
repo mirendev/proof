@@ -36,16 +36,20 @@ const (
 	// before returning and never keeps it. It isn't in Effects, since a
 	// function body can't promise it.
 	Scoped
+	// NoLock promises that the function acquires no lock that has a
+	// LockLevel, itself or through its calls. The locks pass proves it,
+	// not effects, so it isn't in Effects either. NoBlock implies it.
+	NoLock
 )
 
 // Effects lists every effect.
 var Effects = []Effect{NoBlock, NoPanic, NoAlloc, NoWrite, Terminates}
 
-var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite, "Terminates": Terminates, "Scoped": Scoped}
+var effectNames = map[string]Effect{"NoBlock": NoBlock, "NoPanic": NoPanic, "NoAlloc": NoAlloc, "NoWrite": NoWrite, "Terminates": Terminates, "Scoped": Scoped, "NoLock": NoLock}
 
 func (e Effect) String() string {
 	var names []string
-	for _, n := range []string{"NoBlock", "NoPanic", "NoAlloc", "NoWrite", "Terminates", "Scoped"} {
+	for _, n := range []string{"NoBlock", "NoLock", "NoPanic", "NoAlloc", "NoWrite", "Terminates", "Scoped"} {
 		if e&effectNames[n] != 0 {
 			names = append(names, n)
 		}
@@ -285,7 +289,7 @@ func run(pass *analysis.Pass) (any, error) {
 func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contract, call *ast.CallExpr, name string) {
 	fnSig := pass.TypesInfo.Defs[decl.Name].Type().(*types.Signature)
 	switch name {
-	case "NoBlock", "NoPanic", "NoAlloc", "NoWrite":
+	case "NoBlock", "NoLock", "NoPanic", "NoAlloc", "NoWrite":
 		c.Effects |= effectNames[name]
 	case "Terminates":
 		c.Effects |= Terminates | NoBlock

@@ -747,3 +747,82 @@ func (e *engine) Direct() {
 	e.tab.m = nil   // want `writes e.tab.m without holding e.tab.mu`
 	touch(&e.tab.m) // want `writes e.tab.m without holding e.tab.mu`
 }
+
+// NoLock: a target that may block, such as on a disk, but takes no leveled
+// lock, so lock holders may call it.
+type Syncer interface{ Sync() }
+
+func _() {
+	var s Syncer
+	constrain.Method(s.Sync, constrain.NoLock)
+}
+
+type platter struct{}
+
+func (platter) Sync() { time.Sleep(time.Millisecond) }
+
+type cachedDisk struct{ ca *Cache }
+
+// Cache.mu has no level, so taking it keeps NoLock.
+func (d cachedDisk) Sync() {
+	d.ca.mu.Lock()
+	d.ca.m = nil
+	d.ca.mu.Unlock()
+}
+
+type countingDisk struct{ c *Counter }
+
+func (d countingDisk) Sync() { d.c.Inc() } // want Sync:`max=2`
+
+func Commit(c *Counter, s Syncer) { // want Commit:`max=2`
+	c.mu.Lock()
+	s.Sync()
+	c.mu.Unlock()
+}
+
+type plainSyncer interface{ Sync() }
+
+func UseDisks(c *Counter, ca *Cache) { // want UseDisks:`max=2`
+	Commit(c, platter{})
+	Commit(c, cachedDisk{ca})
+	Commit(c, countingDisk{c}) // want `NoLock: converts lk.countingDisk to lk.Syncer, but \(lk.countingDisk\).Sync may acquire a lock of level 2`
+	var p plainSyncer = platter{}
+	Commit(c, p) // want `NoLock: converts lk.plainSyncer to lk.Syncer, but \(lk.plainSyncer\).Sync does not promise NoLock`
+}
+
+func WithSync(c *Counter, f func()) { // want WithSync:`max=2`
+	constrain.Func(f, constrain.NoLock)
+	c.mu.Lock()
+	f()
+	c.mu.Unlock()
+}
+
+func UseWithSync(c *Counter) { // want UseWithSync:`max=2`
+	WithSync(c, func() { time.Sleep(time.Millisecond) })
+	WithSync(c, func() { c.Inc() }) // want `NoLock: passes a function for f that may acquire a lock of level 2`
+	WithSync(c, Fsync)
+}
+
+// Fsync promises NoLock and keeps it, so lock holders may call it.
+func Fsync() {
+	constrain.NoLock()
+	time.Sleep(time.Millisecond)
+}
+
+func FsyncUnder(c *Counter) { // want FsyncUnder:`max=2`
+	c.mu.Lock()
+	Fsync()
+	c.mu.Unlock()
+}
+
+func BadFsync(c *Counter, h Hook, ca *Cache) { // want BadFsync:`max=2 unknown=true`
+	constrain.NoLock()
+	ca.mu.Lock()
+	ca.m = nil
+	ca.mu.Unlock()
+	c.mu.Lock() // want `NoLock: locks c.mu \(level 2\)`
+	c.mu.Unlock()
+	c.Inc()  // want `NoLock: calls \(\*lk.Counter\).Inc, which may acquire a lock of level 2`
+	h.Fire() // want `NoLock: calls \(lk.Hook\).Fire, which may acquire any lock`
+	go c.Inc()
+}

@@ -71,11 +71,13 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `Ensures(func(results...) bool { ... })` | A postcondition over the results. Every return must meet it, and callers may rely on it. |
 | `NoPanic()` | No explicit panic, no implicit one (index, slice, nil dereference, division, shift, map write, failed type assertion), and only calls to functions that promise the same. |
 | `NoBlock()` | No channel operation that can wait, no lock, no I/O. |
+| `NoLock()` | No lock that has a `LockLevel`, itself or through its calls. It may block, as on I/O, so a lock holder may call it without breaking the lock order. `NoBlock` implies it. |
 | `NoAlloc()` | No heap allocation. |
 | `NoWrite()` | No writes to memory that existed before the call. Callers keep what they knew about fields across the call. |
 | `Terminates()` | Every call returns: every loop has a counter that each pass moves by at least 1, and there is no recursion. |
 | `Holds(func() *sync.Mutex { return &x.mu })`, `HoldsRead` | The caller holds this lock. |
 | `Acquires`, `AcquiresRead`, `Releases`, `ReleasesRead` | The function returns holding, or having released, this lock. Use these for lock wrappers. |
+| `Method(i.M, constrain.NoLock, ...)` | What every implementation of an interface method must promise. Each conversion to the interface is checked. |
 | `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
 | `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |

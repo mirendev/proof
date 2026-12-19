@@ -30,6 +30,13 @@ func Ensures[F any](F) {}
 // wait, no lock acquisition, no IO, and only calls to functions that are NoBlock.
 func NoBlock() {}
 
+// NoLock states that the function acquires no lock that has a LockLevel,
+// itself or through what it calls, so a caller may call it while holding any
+// leveled lock without breaking the lock order. Unlike NoBlock, it may block,
+// as on IO. NoBlock implies it. Method and Func can promise it, as in
+// constrain.Method(f.Sync, constrain.NoLock).
+func NoLock() {}
+
 // NoPanic states that the function never panics: no call to panic and only
 // calls to functions that are NoPanic. Implicit panics, such as an index out of
 // range, are discharged by the bounds pass.
