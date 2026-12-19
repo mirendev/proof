@@ -368,14 +368,14 @@ func (ca *Cache) Has(keys []string) bool {
 
 func (ca *Cache) HasUnlocked(keys []string) bool {
 	return Search(keys, func(k string) bool {
-		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+		return ca.m[k] > 0 // want `reads ca.m without holding`
 	})
 }
 
 func (ca *Cache) HasKept(keys []string) bool {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	f := func(k string) bool {
-		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+		return ca.m[k] > 0 // want `reads ca.m without holding`
 	}
 	kept = f
 	return Search(keys, f)
@@ -384,7 +384,7 @@ func (ca *Cache) HasKept(keys []string) bool {
 func (ca *Cache) HasLater(keys []string) bool {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	return Later(keys, func(k string) bool {
-		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+		return ca.m[k] > 0 // want `reads ca.m without holding`
 	})
 }
 
@@ -399,7 +399,7 @@ func (ca *Cache) Write(keys []string) {
 func (ca *Cache) WriteUnderRead(keys []string) {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	Search(keys, func(k string) bool {
-		ca.m = nil // want `writes \(\*ca\).m holding only a read lock on ca.mu`
+		ca.m = nil // want `writes ca.m holding only a read lock on ca.mu`
 		return false
 	})
 }
@@ -407,9 +407,9 @@ func (ca *Cache) WriteUnderRead(keys []string) {
 func (ca *Cache) Relock(keys []string) {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	Search(keys, func(k string) bool {
-		ca.mu.RLock() // want `locks \(\*ca\).mu, which it may already hold`
+		ca.mu.RLock() // want `locks ca.mu, which it may already hold`
 		ca.mu.RUnlock()
-		return false // want `may return without \(\*ca\).mu`
+		return false // want `may return without ca.mu`
 	})
 }
 
@@ -432,7 +432,7 @@ func (ca *Cache) SearchUnlocked(f func()) {
 func (ca *Cache) AfterRelease() {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	ca.SearchUnlocked(func() {
-		_ = ca.m["a"] // want `reads \(\*ca\).m without holding`
+		_ = ca.m["a"] // want `reads ca.m without holding`
 	})
 	ca.mu.RLock()
 }
@@ -471,7 +471,7 @@ func (ca *Cache) HasCheck(keys []string) bool {
 func (ca *Cache) HasCheckKept(keys []string) bool {
 	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
 	var f Check = func(k string) bool {
-		return ca.m[k] > 0 // want `reads \(\*ca\).m without holding`
+		return ca.m[k] > 0 // want `reads ca.m without holding`
 	}
 	kept = f
 	return SearchCheck(keys, f)
@@ -566,10 +566,10 @@ func (t *Table) Init(once *sync.Once) {
 func (t *Table) Later() {
 	constrain.HoldsRead(func() *sync.RWMutex { return &t.mu })
 	time.AfterFunc(time.Second, func() {
-		_ = t.m["k"] // want `reads \(\*t\).m without holding`
+		_ = t.m["k"] // want `reads t.m without holding`
 	})
 	_ = sync.OnceFunc(func() {
-		_ = t.xs[0] // want `reads \(\*t\).xs without holding`
+		_ = t.xs[0] // want `reads t.xs without holding`
 	})
 }
 
@@ -581,3 +581,20 @@ func (c *Counter) SortDeposit(k *Bank, xs []int) { // want SortDeposit:`acquires
 	})
 	c.mu.Unlock()
 }
+
+var global sync.Mutex
+
+func MaybeLock(shared bool) {
+	if shared {
+		global.Lock()
+		defer global.Unlock()
+	}
+}
+
+func MaybeLockWrongBranch(shared bool) {
+	if shared {
+		global.Lock()
+	} else {
+		defer global.Unlock()
+	}
+} // want `may return holding global`

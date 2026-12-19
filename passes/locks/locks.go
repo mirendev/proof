@@ -71,7 +71,7 @@ type lockInfo struct {
 type state struct {
 	must     map[lock]mode // held on every path, in at least this mode
 	may      map[lock]bool // held on some path
-	deferred map[lock]bool // released by a deferred Unlock on every path
+	deferred map[lock]bool // released by a deferred Unlock on every path that may hold it
 }
 
 func (s state) clone() state {
@@ -93,9 +93,15 @@ func meet(s, t state) state {
 	for l := range t.may {
 		r.may[l] = true
 	}
-	for l := range s.deferred {
-		if t.deferred[l] {
-			r.deferred[l] = true
+	// A deferred Unlock covers a lock when every path that may hold it
+	// deferred one, as in if c { mu.Lock(); defer mu.Unlock() }. A path that
+	// never took the lock needs none.
+	covers := func(x state, l lock) bool { return x.deferred[l] || !x.may[l] }
+	for _, x := range []state{s, t} {
+		for l := range x.deferred {
+			if r.may[l] && covers(s, l) && covers(t, l) {
+				r.deferred[l] = true
+			}
 		}
 	}
 	return r
@@ -274,10 +280,8 @@ func (c *checker) lockAt(base ssa.Value, path []int) lock {
 }
 
 func describe(base ssa.Value, path []int) string {
-	name := base.Name()
-	if p, ok := base.(*ssa.Parameter); ok {
-		name = p.Name()
-	} else if _, ok := base.(ssa.Instruction); ok {
+	name := sourceName(base)
+	if name == "" {
 		name = "(" + base.String() + ")"
 	}
 	ts := structs(base, path)
@@ -291,6 +295,31 @@ func describe(base ssa.Value, path []int) string {
 		name += fmt.Sprintf(".%d", i)
 	}
 	return name
+}
+
+// sourceName names v as the source does, when go/ssa recorded the variable it
+// came from: a parameter, a captured or global variable, the value of a local
+// variable, or a variable merged at a phi. It returns "" otherwise.
+func sourceName(v ssa.Value) string {
+	switch x := v.(type) {
+	case *ssa.Parameter, *ssa.FreeVar, *ssa.Global:
+		return x.Name()
+	case *ssa.Phi:
+		return x.Comment
+	case *ssa.Alloc:
+		return x.Comment
+	case *ssa.UnOp:
+		if x.Op != token.MUL {
+			return ""
+		}
+		switch y := x.X.(type) {
+		case *ssa.Alloc, *ssa.FreeVar, *ssa.Global:
+			return sourceName(y) // the variable's value
+		case *ssa.Parameter:
+			return "(*" + y.Name() + ")"
+		}
+	}
+	return ""
 }
 
 // lockOp reports which sync method a call is, if any.
