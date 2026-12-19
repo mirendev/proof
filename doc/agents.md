@@ -1,0 +1,82 @@
+# Adding proof to a Go project: a guide for agents
+
+This guide is for a coding agent asked to add `constrain` contracts to a Go project and check them with `proofvet`. Read the [README](../README.md) first for the contract calls and the predicate language; this guide covers how to do the work and which decisions belong to the people you work for.
+
+The goal is contracts that state what the code already relies on, checked by `proofvet`, with every finding either fixed or explained. A contract that only quiets a finding is worse than no contract, because it tells readers something false is proved.
+
+## Set up
+
+1. Install the tools and add the dependency: `go install miren.dev/proof/cmd/proofvet@latest`, `go install miren.dev/proof/cmd/proofreport@latest`, and `go get miren.dev/proof/constrain`. The module needs Go 1.27.5 or newer.
+2. Run `go vet -vettool=$(which proofvet) ./...` before writing any contract. It should report nothing, because packages that don't import `constrain` get no findings. If it reports something, or fails to analyze a package, stop and tell the user; that is a proofvet bug, not a problem in their code.
+3. Note how long the first run takes. go vet caches every package's facts, so later runs reanalyze only what changed.
+
+## Choose where to start
+
+Work on one package at a time, and start where the code already states its rules in comments or names. These turn into contracts directly and give the first proofs something real to check:
+
+- A comment such as "guarded by mu" or "protected by mu" becomes `constrain.GuardedBy(&t.field, &t.mu)` in a `func _()` block.
+- A helper named `...Locked`, or documented as "the caller must hold mu", gets `constrain.Holds(func() *sync.Mutex { return &t.mu })`, or `HoldsRead` when it only reads and its callers hold `RLock`.
+- A documented lock order ("take a.mu before b.mu") becomes `constrain.LockLevel`, with the lock taken first at the higher level.
+- A function that indexes or slices with a parameter, and whose callers are expected to pass a valid index, gets `constrain.Requires` for the bound and `constrain.NoPanic()`.
+- A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
+- Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.
+
+Don't write contracts for dependencies or for every function. proofvet infers effects, `Scoped` callbacks, nil-receiver preconditions and simple postconditions for functions without contracts, including those in other modules, and callers use them. Add a contract only where a caller needs a promise that inference doesn't give, or where the contract states an intent worth checking.
+
+## Work in small steps
+
+Add the contracts for one rule or one function at a time, then run `go vet -vettool=$(which proofvet) ./path/to/pkg`. Read every finding before adding more. A contract goes in the leading run of `constrain` calls, before any other statement; a later `constrain` call is an error, except `Assume`.
+
+Each finding is one of three kinds, and each kind has its own response:
+
+- **A real bug.** The code can do what the finding says: read a guarded field without the lock, index past the end, block under a lock. Tell the user what you found, with the file and line and the input that triggers it. Fix it only if the user asked you to fix bugs, and say what changed in behavior; a new bounds check or lock changes what the program does.
+- **A wrong contract.** Your contract claims more than the code does, or the wrong thing. Typical cases are `Holds` where callers hold only a read lock (use `HoldsRead`), a `Requires` that callers don't meet and weren't meant to, or `NoBlock` on a function that legitimately waits. Fix the contract to match the code.
+- **A true fact the prover can't see.** The code is correct but the proof needs a fact the checker doesn't have. First try to give it the fact: add `Requires` or `Ensures` to the helper involved, mark a getter `NoWrite` so field facts survive the call, or restructure slightly, such as checking `len` before a loop. Use `Assume` or `Trusted` only when that fails, and treat them as described below.
+
+## Assume and Trusted need a human
+
+`constrain.Assume(func() bool { ... })` states a fact without proof at one point, and `constrain.Trusted("reason")` takes a whole function's contract without proof. Both are holes in the proof that a reviewer has to check by hand, and `proofreport` lists them for that reason.
+
+Add one only after the other responses have failed, write the reason in the code, either as the `Trusted` string or a comment above the `Assume`, and list every one you added in your summary so the user can review it. Never add one to make a finding you don't understand go away. If you can't tell whether a finding is a bug or a missing fact, report it as an open question instead of suppressing it.
+
+## Check that a contract does something
+
+A contract that produces no findings might be proving something, or might not be checked at all. For each new kind of rule, break it once on purpose and confirm proofvet reports it, then restore it. For example, weaken a helper's `Holds` to `HoldsRead` and check that its writes are reported, or call an `At` with `len(xs)` and check that the precondition fails. Do this in a scratch edit; don't commit the break.
+
+## Reading findings
+
+The messages say what failed; these are the common ones and what usually fixes them:
+
+- `cannot prove F's precondition P`: the caller doesn't establish F's `Requires` at this call. Add the check, or pass the requirement up with the caller's own `Requires`.
+- `cannot prove postcondition P on this return`: this return doesn't meet the function's `Ensures`. Either the contract is too strong or a return path is wrong.
+- `NoPanic: cannot prove the index is in range`, `... the slice bounds are in range`, `... X is not nil`: an implicit panic the prover can't rule out. Look for the fact that would rule it out and state it as a `Requires` or a callee's `Ensures`.
+- `NoPanic: cannot prove p != nil, which F needs to keep NoPanic`: F was inferred `NoPanic` only for a non-nil argument. Check the pointer before the call, or require it.
+- `X: calls F, which does not promise X`: the callee doesn't keep the effect. Add it to F's contract if F keeps it, or reconsider the caller's contract.
+- `X: dynamic call through T; its effects are unknown`: a call through a func value. Give the parameter a `constrain.Func` contract, or call something static.
+- `X: calls I.M through an interface, which does not promise X` and `converts T to I, but T.M does not promise X`: give the interface method a `constrain.Method` contract in a `func _()` block, and make every implementation keep it.
+- `reads f without holding mu`, `writes f without holding mu`, `writes f holding only a read lock on mu`: a guarded field accessed without its lock. Either a bug or a missing `Holds` on the function.
+- `calls F without holding mu`: F's `Holds` isn't met at this call.
+- `locks a (level 2) while holding b (level 1); take locks from the highest level to the lowest`, and `calls F, which may acquire a lock of level N, while holding ...`: locks taken out of order. This is usually a real deadlock risk; report it, unless the levels you assigned are wrong.
+- `calls through an unknown target while holding mu (level N), which may acquire any lock`: an interface or func-value call under a leveled lock. Give the target a `Method` or `Func` contract with `NoBlock`, which means it takes no locks, or move the call outside the lock.
+- `may return holding mu` and `unlocks mu, which it doesn't hold`: lock balance. Lock wrappers need `Acquires` or `Releases`.
+
+## Known limits that cause findings on correct code
+
+These are limits of the checker, not of the code. When a finding comes from one of them, say so in your report instead of restructuring code at length:
+
+- Anything about a field is forgotten at a write that might reach it, including calls to functions that aren't `NoWrite`.
+- Calls through interfaces and func values keep only what a `Method` or `Func` contract promises. `Method` works only for interfaces declared in the same package, so `io.Writer` can't have one; define a local interface when you need one.
+- A range loop over a func iterator never keeps `NoPanic`, and `err == io.EOF` style comparisons lose `NoPanic`, because comparing interfaces can panic.
+- Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
+- A function with `Ensures` can't use `defer`.
+- `TryLock`, locks passed as `sync.Locker`, and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`.
+- `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
+
+## Finish
+
+Before you report the work as done:
+
+1. Run `go vet -vettool=$(which proofvet) ./...` over the whole module, and `go build ./... && go test ./...`, since contracts are code and must compile.
+2. Run `proofreport ./...` and read it. Every `Trusted` function and `Assume` in it should be one you can explain.
+3. In your summary, list the packages you covered, the real bugs you found, every `Assume` and `Trusted` you added with its reason, the findings you left open and why, and the limits above that you ran into.
+4. Suggest a CI step that runs proofvet at a pinned version, such as `go install miren.dev/proof/cmd/proofvet@vX.Y.Z` followed by the vet command. Rebuilding proofvet invalidates go vet's cache, so an unpinned install makes CI slow and its results drift.

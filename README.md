@@ -98,7 +98,7 @@ func _() {
 }
 ```
 
-The [`constrain` package documentation](constrain/constrain.go) describes each call in full.
+The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
 ## Code without contracts
 
