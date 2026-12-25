@@ -50,6 +50,8 @@ These shapes come up in most real code, and each one turns a finding on correct 
 
 Add one only after the other responses have failed, write the reason in the code, either as the `Trusted` string or a comment above the `Assume`, and list every one you added in your summary so the user can review it. Never add one to make a finding you don't understand go away. If you can't tell whether a finding is a bug or a missing fact, report it as an open question instead of suppressing it.
 
+Run the module's tests with `go test -tags proofcheck ./...` after adding one. That build checks every `Assume`, and the `Requires` of every `Trusted` function, at run time, and panics naming the contract and the caller. A test that panics there has found a fact that isn't true, which is a bug in the contract or the code.
+
 `NoPanic` doesn't cover stack overflow, which kills the process and can't be recovered. `proofreport` lists every `NoPanic` function that can call itself. For each one, find what bounds the recursion depth. If input from outside the process sets that depth, as with nested tags in a decoder, cap it in the code and report it as a bug, since a large input crashes the process.
 
 ## Check that a contract does something

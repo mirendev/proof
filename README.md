@@ -164,6 +164,14 @@ proofreport ./...
 
 `proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, the `NoPanic` functions that can call themselves, the refined types, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
 
+## Checking contracts at run time
+
+```sh
+go test -tags proofcheck ./...
+```
+
+With the `proofcheck` build tag, the clauses that hold on entry check themselves. `Requires` and `Assume` call their predicate and panic when it is false, naming the contract and the caller that broke it. `Holds`, `HoldsRead`, `Releases` and `ReleasesRead` panic when nobody holds the lock. Tests and fuzzing then exercise what proofs take on trust: every `Assume`, the `Requires` of `Trusted` functions, and calls from code that proofvet doesn't check. `Ensures` and `Where` can't be checked this way, and the lock checks can't tell the caller from another goroutine that holds the lock. Builds without the tag keep the empty bodies, so `proofreport` checks those.
+
 ## Limits
 
 The checkers prove properties of the program that go/types and go/ssa describe, which leaves real gaps:

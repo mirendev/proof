@@ -14,13 +14,16 @@
 // argument even when the callee ignores it: Requires(i < len(v.xs)) would
 // dereference v at run time and could panic. A closure that is never called
 // compiles to nothing at the call site.
+//
+// Built with the proofcheck tag, as in go test -tags proofcheck ./..., the
+// clauses that hold on entry check themselves and panic when they don't:
+// Requires and Assume call their predicate, and Holds, HoldsRead, Releases
+// and ReleasesRead check that someone holds the lock. Tests then exercise the
+// facts that proofs take without proof, such as each Assume and the Requires
+// of Trusted functions. Ensures and Where can't be checked this way.
 package constrain
 
 import "sync"
-
-// Requires states a precondition. Each caller must establish it; nothing
-// checks it at run time.
-func Requires(func() bool) {}
 
 // Ensures states a postcondition. F is a func whose parameters match the
 // function's results and which returns bool, such as func(n int, err error) bool.
@@ -51,25 +54,9 @@ func NoAlloc() {}
 // that are NoWrite. Callers keep what they know about fields across the call.
 func NoWrite() {}
 
-// Assume states a fact without proof inside a function body. proofvet lists
-// every Assume so reviewers can read them.
-func Assume(func() bool) {}
-
 // Trusted states that the function meets its contract without the analyzers
 // checking its body. The reason is printed with the other assumptions.
 func Trusted(reason string) {}
-
-// Holds states that the caller holds a lock exclusively: a sync.Mutex, or a
-// sync.RWMutex's write lock. The closure names the lock, as in
-//
-//	constrain.Holds(func() *sync.Mutex { return &c.mu })
-//
-// and never runs, so it can't dereference c. The function must return still
-// holding the lock.
-func Holds[L sync.Mutex | sync.RWMutex](func() *L) {}
-
-// HoldsRead states that the caller holds at least a sync.RWMutex's read lock.
-func HoldsRead(func() *sync.RWMutex) {}
 
 // GuardedBy states that a field is only read or written while the lock is
 // held, and only written while it is held exclusively. It goes in a func _()
@@ -137,14 +124,6 @@ func Acquires[L sync.Mutex | sync.RWMutex](func() *L) {}
 // AcquiresRead states that the function returns holding a sync.RWMutex's
 // read lock that the caller didn't hold.
 func AcquiresRead(func() *sync.RWMutex) {}
-
-// Releases states that the caller holds a lock exclusively and the function
-// returns without it, as an Unlock wrapper does.
-func Releases[L sync.Mutex | sync.RWMutex](func() *L) {}
-
-// ReleasesRead states that the caller holds at least a sync.RWMutex's read
-// lock and the function returns without it.
-func ReleasesRead(func() *sync.RWMutex) {}
 
 // Terminates states that every call returns: every loop has an integer that
 // each pass moves the same way by at least 1 without wrapping, there is no
