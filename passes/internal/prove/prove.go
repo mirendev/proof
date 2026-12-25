@@ -68,8 +68,16 @@ type Diag struct {
 // when fn is the function that own belongs to, the absence of implicit panics
 // when noPanic is set, and that its loops end when terminates is set. own is
 // nil for a closure.
+//
+// It also proves that every value fn makes of a refined type meets the
+// type's Where. NoPanic and Holds don't, since inference asks about panics
+// and results, and obligations reports the Where findings.
 func (p *Prover) Check(fn *ssa.Function, own *contract.Contract, noPanic, terminates bool) []Diag {
-	a := &analyzer{Prover: p, fn: fn, own: own, noPanic: noPanic, terminates: terminates, rejected: map[hypKey]bool{}}
+	return p.check(fn, own, noPanic, terminates, true)
+}
+
+func (p *Prover) check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, refine bool) []Diag {
+	a := &analyzer{Prover: p, fn: fn, own: own, noPanic: noPanic, terminates: terminates, refine: refine, rejected: map[hypKey]bool{}}
 	return a.analyze()
 }
 
@@ -81,7 +89,7 @@ func (p *Prover) NoPanic(fn *ssa.Function, own *contract.Contract) bool {
 	if own != nil {
 		own = &contract.Contract{Requires: own.Requires}
 	}
-	return len(p.Check(fn, own, true, false)) == 0
+	return len(p.check(fn, own, true, false, false)) == 0
 }
 
 // Holds reports, for each of ensures, whether it holds at every return of
@@ -106,6 +114,7 @@ type analyzer struct {
 	own        *contract.Contract // nil for closures
 	noPanic    bool
 	terminates bool
+	refine     bool // prove the Where of each refined value fn makes
 	rejected   map[hypKey]bool
 	// The bound from the entry edges can be too tight to be inductive, as
 	// i <= len(xs) - 201 is when len(xs) is 200 and i starts at -1. When a
@@ -213,6 +222,14 @@ func (a *analyzer) needed() bool {
 	}
 	for _, b := range a.fn.Blocks {
 		for _, instr := range b.Instrs {
+			if a.refine {
+				if c, _ := a.refinedConst(instr); c != nil {
+					return true
+				}
+				if _, rf := a.makesRefined(instr); rf != nil {
+					return true
+				}
+			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
 				if c := a.contractOf(call.Common()); c != nil && len(c.Requires) > 0 {
 					return true
@@ -349,7 +366,7 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 // don't rule out.
 func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
 	for _, f := range ctx.cases() {
-		s := solve(f, a.pass.TypesSizes, terms...)
+		s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 		if s.infeasible || a.nilContradiction(f, s) {
 			continue
 		}
@@ -835,6 +852,9 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 		if call, ok := instr.(ssa.CallInstruction); ok {
 			a.call(ctx, call, &local)
 		}
+		if a.refine {
+			a.refinement(ctx, instr, &local)
+		}
 	}
 	a.local[b] = local
 }
@@ -1186,7 +1206,7 @@ func (a *analyzer) appended(ctx facts, common *ssa.CallCommon) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	s := solve(ctx, a.pass.TypesSizes, n.t)
+	s := solve(ctx, a.pass.TypesSizes, a.cres.Refinement, n.t)
 	hi, ok1 := s.bound(n.t, zero)
 	lo, ok2 := s.bound(zero, n.t)
 	if !ok1 || !ok2 || s.infeasible || hi != -lo {
@@ -1335,7 +1355,7 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, side
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
 		for _, f := range a.ctx(pred, a.local[pred]).cases() {
-			s := solve(f, a.pass.TypesSizes, terms...)
+			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
 			}

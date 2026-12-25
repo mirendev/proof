@@ -151,3 +151,20 @@ func ReleasesRead(func() *sync.RWMutex) {}
 // recursion, every callee terminates, and there are no calls through
 // interfaces or func values, which could call back. It includes NoBlock, since a wait can last forever.
 func Terminates() {}
+
+// Where refines a named integer or string type, in a func _() block in the
+// type's package:
+//
+//	type Index int
+//
+//	func _() {
+//		constrain.Where(func(i Index) bool { return 0 <= i && i < 4096 })
+//	}
+//
+// The predicate bounds the value, or a string's length, by constants, joined
+// with &&. Every value of the type carries it, including fields, slice
+// elements and results, so code that takes an Index needs no Requires. In
+// return, every conversion to the type, constant of the type and arithmetic
+// result of the type must prove it. The zero value must meet it, because Go
+// makes zero values without a conversion.
+func Where[T any](func(T) bool) {}

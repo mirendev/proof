@@ -18,6 +18,7 @@ Work on one package at a time, and start where the code already states its rules
 - A helper named `...Locked`, or documented as "the caller must hold mu", gets `constrain.Holds(func() *sync.Mutex { return &t.mu })`, or `HoldsRead` when it only reads and its callers hold `RLock`.
 - A documented lock order ("take a.mu before b.mu") becomes `constrain.LockLevel`, with the lock taken first at the higher level.
 - A function that indexes or slices with a parameter, and whose callers are expected to pass a valid index, gets `constrain.Requires` for the bound and `constrain.NoPanic()`.
+- A named integer type whose values have a documented range, such as a slot number, a shard index or a port, gets `constrain.Where` in a `func _()` block, as in `constrain.Where(func(s Slot) bool { return 0 <= s && s < numSlots })`. Then every function that takes one may index with it, and each conversion and arithmetic result has to prove the range. The zero value must be in the range.
 - A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
 - Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.
 - Code a lock holder calls that may wait, such as an fsync or a write-ahead log's `Append`, but never takes a leveled lock gets `constrain.NoLock()`, or `NoLock` in its interface's `Method` contract.
@@ -59,6 +60,8 @@ A contract that produces no findings might be proving something, or might not be
 
 The messages say what failed; these are the common ones and what usually fixes them:
 
+- `cannot prove this T meets its refinement P`: a conversion, arithmetic result or slice of a refined type T that the prover can't keep in range. Check the value before converting, as in `if n < 0 || n >= numSlots { return 0, false }`, or make the arithmetic visibly stay in range.
+- `constant C doesn't meet T's refinement P` and `F is generic, and nothing checks that it keeps T's refinement P`: a literal out of range, or a refined value passed through generic code. Use a plain integer in the generic code and convert the result with a check.
 - `cannot prove F's precondition P`: the caller doesn't establish F's `Requires` at this call. Add the check, or pass the requirement up with the caller's own `Requires`.
 - `cannot prove postcondition P on this return`: this return doesn't meet the function's `Ensures`. Either the contract is too strong or a return path is wrong.
 - `NoPanic: cannot prove the index is in range`, `... the slice bounds are in range`, `... X is not nil`: an implicit panic the prover can't rule out. Look for the fact that would rule it out and state it as a `Requires` or a callee's `Ensures`.
@@ -81,6 +84,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - A range loop over a func iterator never keeps `NoPanic`, and `err == io.EOF` style comparisons lose `NoPanic`, because comparing interfaces can panic.
 - Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
 - A function with `Ensures` can't use `defer`.
+- A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` with a three-clause loop and convert inside it, where the bound proves the conversion. The prover doesn't yet bound the variable of `for i := range n`, so it can't prove indexes or conversions in that form.
 - `TryLock`, locks passed as `sync.Locker`, and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
 

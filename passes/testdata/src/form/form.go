@@ -175,3 +175,25 @@ func _() {
 	_ = x[Red-0]
 	_ = x[Blue-1]
 }
+
+type Month int
+
+type Level int // want Level:`where=0 <= l && l <= 10`
+
+type Pair struct{ a, b int }
+
+type Label string
+
+func _() {
+	constrain.Where(func(m Month) bool { return 1 <= m && m <= 12 }) // want `the zero value of Month doesn't meet 1 <= m && m <= 12`
+	constrain.Where(func(l Level) bool { return l < 0 || l > 10 })   // want `needs bounds by constants on the value`
+	constrain.Where(func(l Level) bool { return 0 <= l && l <= 10 }) // the one Where for Level
+	constrain.Where(func(l Level) bool { return l <= 20 })           // want `Level already has a constrain.Where`
+	constrain.Where(func(p Pair) bool { return p.a <= p.b })         // want `refines integer and string types, and Pair is struct`
+	constrain.Where(func(n int) bool { return n >= 0 })              // want `needs a named type declared in this package`
+	constrain.Where(func(s Label) bool { return s < "m" })           // want `outside the provable fragment`
+}
+
+func WhereInBody() { // want WhereInBody:`requires=0`
+	constrain.Where(func(l Level) bool { return l <= 3 }) // want `constrain.Where belongs in a func _\(\) block`
+}

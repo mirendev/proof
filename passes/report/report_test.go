@@ -91,6 +91,22 @@ func TestRecursive(t *testing.T) {
 	}
 }
 
+// A refinement holds only for values that checked code makes, so the report
+// lists each refined type, dependencies' included.
+func TestRefinements(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	_, out := run(t, testdata, "refineuse")
+	for _, w := range []string{
+		"Refined types, whose Where nothing checks for values that reflect, unsafe or decoders such as encoding/json make (3)\n",
+		"refine/refine.go:10:6: refine.Index: 0 <= i && i < 4096\n",
+		"refine.Name: len(n) <= 8\n",
+	} {
+		if !strings.Contains(out, w) {
+			t.Errorf("report lacks %q:\n%s", w, out)
+		}
+	}
+}
+
 func TestConstrainMustBeEmpty(t *testing.T) {
 	gopath := t.TempDir()
 	write := func(path, src string) {

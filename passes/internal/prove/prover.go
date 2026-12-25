@@ -131,8 +131,10 @@ type paths struct {
 }
 
 // solve closes the facts, plus the type bounds of every term they or extra
-// mention, under shortest paths.
-func solve(f facts, sizes types.Sizes, extra ...term) *solved {
+// mention, under shortest paths. A term whose type has a Where gets its
+// bounds too, unless the term is a value that the code makes, which has to
+// prove them first.
+func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinement, extra ...term) *solved {
 	s := &solved{idx: map[term]int{}}
 	var terms []term
 	node := func(t term) {
@@ -167,6 +169,18 @@ func solve(f facts, sizes types.Sizes, extra ...term) *solved {
 				if _, ok := s.idx[c]; ok {
 					edges = append(edges, diff{t, c, 0})
 				}
+			}
+		}
+		if t.kind == contract.Zero || made(t.r) {
+			continue
+		}
+		if rf := refine(t.r.typ()); rf != nil {
+			lo, hasLo, hi, hasHi := rf.Bounds(t.kind)
+			if hasHi {
+				edges = append(edges, diff{t, zero, hi})
+			}
+			if hasLo && lo > math.MinInt64 {
+				edges = append(edges, diff{zero, t, -lo})
 			}
 		}
 	}

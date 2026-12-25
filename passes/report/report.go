@@ -1,7 +1,7 @@
 // Package report lists what the proofs rest on: functions taken as Trusted,
 // facts stated with Assume, calls whose effects come from the trusted table of
-// standard library packages, NoPanic functions that can recurse, and the
-// assumptions every proof shares. This is
+// standard library packages, NoPanic functions that can recurse, refined
+// types, and the assumptions every proof shares. This is
 // the part of a program a reviewer has to read, as Rattle prints its axioms.
 //
 // The report doesn't check proofs; proofvet does. It does check one piece of
@@ -35,7 +35,7 @@ var Global = []string{
 	"go/types and go/ssa describe the program that the gc compiler builds (all passes)",
 	"no unsafe, reflect, cgo, assembly or go:linkname changes what the analyzed code does (all passes)",
 	"a slice's length times its element size fits in the address space (obligations)",
-	"the standard library packages and functions in the trusted tables have the effects, results and callbacks they list (effects, obligations, locks)",
+	"the standard library packages and functions in the trusted tables have the effects, results and callbacks they list, and the generics they list make no new values of their type arguments (effects, obligations, locks)",
 	"data races don't occur; a goroutine's writes are seen only at channel operations and calls (obligations, locks)",
 }
 
@@ -52,6 +52,7 @@ type Report struct {
 	Inferred     []Item // calls whose effects were inferred from the callee's body
 	StdEnsures   []Item // standard library results and callbacks taken from the trusted tables
 	Recursive    []Item // NoPanic functions that can call themselves, so may overflow the stack
+	Refinements  []Item // refined types, whose Where nothing checks for values that reflect, unsafe or decoders make
 	Problems     []Item // checks of the trusted base that failed
 }
 
@@ -105,6 +106,15 @@ func Collect(g *checker.Graph) *Report {
 				}
 				r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
 			}
+			// Types include every dependency's, read from facts.
+			for tn, tc := range res.Types {
+				name := tn.Pkg().Path() + "." + tn.Name()
+				if tc.Where == nil || seen[name] {
+					continue
+				}
+				seen[name] = true
+				r.Refinements = append(r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
+			}
 			for call, a := range res.Assumes {
 				r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
 			}
@@ -129,7 +139,7 @@ func Collect(g *checker.Graph) *Report {
 		}
 	}
 	r.Problems = checkConstrain(rootPackages(g))
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Problems} {
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
 			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
 		})
@@ -193,6 +203,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Calls relying on inferred effects", "none", r.Inferred)
 	section("Standard library contracts trusted", "none", r.StdEnsures)
 	section("NoPanic functions that can recurse, which NoPanic doesn't protect from stack overflow", "none", r.Recursive)
+	section("Refined types, whose Where nothing checks for values that reflect, unsafe or decoders such as encoding/json make", "none", r.Refinements)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {
 		fmt.Fprintf(w, "  %s\n", g)

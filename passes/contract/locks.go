@@ -41,10 +41,11 @@ var lockClauses = map[string]struct {
 }
 
 // TypeContract is the fact exported for a type that a func _() block gives
-// lock rules.
+// lock rules or a refinement.
 type TypeContract struct {
 	Guards []Guard
 	Levels []Level
+	Where  *Refinement
 }
 
 // Guard states that the field at Field is guarded by the lock at Mu, both
@@ -63,7 +64,11 @@ type Level struct {
 func (*TypeContract) AFact() {}
 
 func (t *TypeContract) String() string {
-	return fmt.Sprintf("types(guards=%d levels=%d)", len(t.Guards), len(t.Levels))
+	s := fmt.Sprintf("types(guards=%d levels=%d", len(t.Guards), len(t.Levels))
+	if t.Where != nil {
+		s += " where=" + t.Where.Pred.Src
+	}
+	return s + ")"
 }
 
 // IsLock reports whether t is sync.Mutex or sync.RWMutex.
@@ -186,9 +191,12 @@ func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
 			case "Method":
 				methodRule(pass, res, decl, call)
 				continue
+			case "Where":
+				whereRule(pass, res, call)
+				continue
 			}
 		}
-		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel and constrain.Method")
+		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel, constrain.Method and constrain.Where")
 	}
 }
 

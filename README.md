@@ -97,8 +97,27 @@ func _() {
 
 	var s Sink
 	constrain.Method(s.Record, constrain.NoBlock) // every Sink's Record must be NoBlock
+
+	constrain.Where(func(i Index) bool { return 0 <= i && i < 4096 }) // every Index is in range
 }
 ```
+
+`Where` refines a named integer or string type with bounds by constants on the value, or on a string's `len`, joined with `&&`. Every value of the type carries the bounds, including fields, slice elements and map values, so a function that takes an `Index` needs no `Requires` to index a `[4096]T`. In return, every conversion to the type, constant of the type and arithmetic result of the type must prove them:
+
+```go
+func Parse(n int) (Index, bool) {
+	if n < 0 || n >= 4096 {
+		return 0, false
+	}
+	return Index(n), true // proved
+}
+
+func Next(i Index) Index {
+	return i + 1 // flagged: cannot prove this Index meets its refinement 0 <= i && i < 4096
+}
+```
+
+The zero value must meet the bounds, since Go makes zero values without a conversion, so `1 <= m && m <= 12` is refused. Generic code isn't checked against a `Where`, so instantiating a generic function, or a generic type with methods, with a refined type is flagged, except for standard library generics that only move values, such as `slices.Sort` and `slices.Contains`.
 
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
@@ -143,7 +162,7 @@ Most findings mean one of three things. A precondition isn't established, as in 
 proofreport ./...
 ```
 
-`proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, the `NoPanic` functions that can call themselves, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
+`proofreport` prints what the proofs in the named packages trust: `Trusted` functions and their reasons, `Assume` facts, the standard library table entries and inferred effects that calls rely on, the `NoPanic` functions that can call themselves, the refined types, and the assumptions every proof makes. It also checks that every function in `constrain` has an empty body. It doesn't check proofs, which is `proofvet`'s job, so run both.
 
 ## Limits
 
@@ -156,6 +175,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - Facts relate at most two values (`x - y <= c`), so some true bounds can't be stated.
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
 - Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
+- A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
 - The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted.
 
 ## Development

@@ -299,7 +299,7 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":
 		readHolds(pass, res, fnSig, c, call, name)
-	case "GuardedBy", "LockLevel":
+	case "GuardedBy", "LockLevel", "Where":
 		pass.Reportf(call.Pos(), "constrain.%s belongs in a func _() block", name)
 	case "Trusted":
 		tv := pass.TypesInfo.Types[call.Args[0]]

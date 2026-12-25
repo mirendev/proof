@@ -275,3 +275,28 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	}
 	return preds, nil
 }
+
+// stdKeepsValues lists the generic standard library functions and types that
+// only compare, copy and move values of their type arguments, so instantiating
+// them with a refined type makes no value that skips its Where.
+var stdKeepsValues = map[string]bool{
+	"cmp.Compare": true, "cmp.Less": true,
+	"maps.All": true, "maps.Clone": true, "maps.Collect": true, "maps.Copy": true, "maps.Keys": true, "maps.Values": true,
+	"slices.All": true, "slices.Backward": true, "slices.BinarySearch": true, "slices.BinarySearchFunc": true,
+	"slices.Clone": true, "slices.Collect": true, "slices.Compact": true, "slices.Contains": true, "slices.ContainsFunc": true,
+	"slices.Delete": true, "slices.Equal": true, "slices.Index": true, "slices.IndexFunc": true, "slices.Insert": true,
+	"slices.IsSorted": true, "slices.Max": true, "slices.MaxFunc": true, "slices.Min": true, "slices.MinFunc": true,
+	"slices.Reverse": true, "slices.Sort": true, "slices.SortFunc": true, "slices.SortStableFunc": true,
+	"slices.Sorted": true, "slices.Values": true,
+	"iter.Seq": true, "iter.Seq2": true, "sync/atomic.Pointer": true,
+}
+
+// KeepsValues reports whether obj, a generic function or type, is in the
+// standard library table of generics that only move their type arguments'
+// values.
+func KeepsValues(obj types.Object) bool {
+	if obj.Pkg() == nil {
+		return false
+	}
+	return stdKeepsValues[obj.Pkg().Path()+"."+obj.Name()]
+}
