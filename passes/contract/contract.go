@@ -70,6 +70,9 @@ type Contract struct {
 	// Needs holds the capabilities that a Needs clause allows, if there is
 	// one.
 	Needs Caps
+	// Cancelable is 1 plus the index of the context parameter that a
+	// Cancelable clause names, counting the receiver as 0, or 0 without one.
+	Cancelable int
 }
 
 func (*Contract) AFact() {}
@@ -119,6 +122,9 @@ func (c *Contract) String() string {
 	}
 	if c.Needs.Declared() {
 		s += fmt.Sprintf(" needs=%v", c.Needs.Set())
+	}
+	if c.Cancelable > 0 {
+		s += fmt.Sprintf(" cancelable=%d", c.Cancelable-1)
 	}
 	return s + ")"
 }
@@ -307,6 +313,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		readFunc(pass, fnSig, c, call)
 	case "Needs":
 		c.Needs |= readNeeds(pass, call)
+	case "Cancelable":
+		readCancelable(pass, fnSig, c, call)
 	case "Scoped":
 		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":

@@ -23,7 +23,10 @@
 // of Trusted functions. Ensures and Where can't be checked this way.
 package constrain
 
-import "sync"
+import (
+	"context"
+	"sync"
+)
 
 // Ensures states a postcondition. F is a func whose parameters match the
 // function's results and which returns bool, such as func(n int, err error) bool.
@@ -170,6 +173,34 @@ const (
 // In a func _() block, Needs sets the default for every function of the
 // package and its variable initializers. A function's own Needs replaces it.
 func Needs(caps ...Capability) {}
+
+// Cancelable states that the function stops waiting once ctx ends: every
+// channel operation, select, sync.WaitGroup or sync.Cond wait and
+// time.Sleep in it, in what it calls, and in the goroutines it starts,
+// either can't wait or waits on ctx.Done(), or on the Done of a context
+// derived from ctx with context.WithCancel and the like:
+//
+//	func (w *Watcher) Run(ctx context.Context) error {
+//		constrain.Cancelable(ctx)
+//		for {
+//			select {
+//			case ev := <-w.events:
+//				select {
+//				case w.results <- ev:
+//				case <-ctx.Done():
+//					return ctx.Err()
+//				}
+//			case <-ctx.Done():
+//				return ctx.Err()
+//			}
+//		}
+//	}
+//
+// A select may instead wait on a timer, such as time.After, which ends by
+// itself, and a send into a channel this function made with room for every
+// send can't wait. Waiting for a mutex is allowed; lock levels handle deadlock among
+// locks. Calls through interfaces and func values are taken not to wait.
+func Cancelable(ctx context.Context) {}
 
 // Where refines a named integer or string type, in a func _() block in the
 // type's package:

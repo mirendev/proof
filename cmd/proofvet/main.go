@@ -5,6 +5,7 @@ package main
 import (
 	"golang.org/x/tools/go/analysis/multichecker"
 
+	"miren.dev/proof/passes/cancel"
 	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/effects"
 	"miren.dev/proof/passes/locks"
@@ -13,5 +14,5 @@ import (
 )
 
 func main() {
-	multichecker.Main(contract.Analyzer, effects.Analyzer, locks.Analyzer, needs.Analyzer, obligations.Analyzer)
+	multichecker.Main(cancel.Analyzer, contract.Analyzer, effects.Analyzer, locks.Analyzer, needs.Analyzer, obligations.Analyzer)
 }

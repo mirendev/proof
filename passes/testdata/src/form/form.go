@@ -209,3 +209,7 @@ func NeedsSpread(cs []constrain.Capability) { // want NeedsSpread:`needs=nothing
 func NeedsTwo() { // want NeedsTwo:`needs=Clock\|Fs`
 	constrain.Needs(constrain.Clock | constrain.Fs)
 }
+
+func CancelableNotContext(n int) { // want CancelableNotContext:`requires=0\)`
+	constrain.Cancelable(nil) // want `constrain.Cancelable needs a parameter of type context.Context`
+}
