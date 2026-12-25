@@ -46,6 +46,28 @@ func (a *analyzer) makesRefined(instr ssa.Instruction) (ssa.Value, *contract.Ref
 	return v, a.cres.Refinement(v.Type())
 }
 
+// pointerConv returns the refined type, and its Where, that a conversion
+// between pointer types such as (*Index)(&n) changes, or nil. Such a
+// conversion has no value to prove, yet lets code read through one side what
+// it wrote through the other without a check.
+func (a *analyzer) pointerConv(instr ssa.Instruction) (*types.Named, *contract.Refinement) {
+	ct, ok := instr.(*ssa.ChangeType)
+	if !ok {
+		return nil, nil
+	}
+	px, ok1 := ct.X.Type().Underlying().(*types.Pointer)
+	pv, ok2 := ct.Type().Underlying().(*types.Pointer)
+	if !ok1 || !ok2 || types.Identical(px.Elem(), pv.Elem()) {
+		return nil, nil
+	}
+	for _, t := range []types.Type{px.Elem(), pv.Elem()} {
+		if rf := a.cres.Refinement(t); rf != nil {
+			return types.Unalias(t).(*types.Named), rf
+		}
+	}
+	return nil, nil
+}
+
 // refinedConst returns a constant operand of instr whose refined type's
 // Where it doesn't meet. Comparisons and arithmetic don't count: comparing
 // makes no value, and arithmetic's result is checked itself.
@@ -88,6 +110,10 @@ func (a *analyzer) refinement(ctx func() facts, instr ssa.Instruction, local *fa
 			at = instrs[i]
 		}
 		a.report(at, "constant %s doesn't meet %s's refinement %s", c.Value, typeName(c.Type()), rf.Pred.Src)
+	}
+	if n, rf := a.pointerConv(instr); n != nil {
+		ct := instr.(*ssa.ChangeType)
+		a.report(instr, "converts %s to %s, which would skip %s's refinement %s", ct.X.Type(), ct.Type(), n.Obj().Name(), rf.Pred.Src)
 	}
 	v, rf := a.makesRefined(instr)
 	if rf == nil {

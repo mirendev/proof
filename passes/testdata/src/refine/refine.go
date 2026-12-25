@@ -167,3 +167,22 @@ func GenericInt(n int) int {
 var start = Index(7)
 
 var past Index = 5000 // want `constant 5000 doesn't meet Index's refinement`
+
+// A pointer conversion between *int and *Index has no value to prove, and
+// would let either side write what the other reads.
+func ViaPointer(n *int) int {
+	constrain.Requires(func() bool { return n != nil })
+	constrain.NoPanic()
+	p := (*Index)(n) // want `converts \*int to \*refine.Index, which would skip Index's refinement`
+	return slots[*p]
+}
+
+func IntoRefined(c *Cursor) {
+	q := (*int)(&c.pos) // want `converts \*refine.Index to \*int, which would skip Index's refinement`
+	*q = 99999
+}
+
+// Function literals in package-level initializers are checked too.
+var parse = func(n int) Index {
+	return Index(n) // want `cannot prove this Index meets its refinement`
+}

@@ -117,7 +117,7 @@ func Next(i Index) Index {
 }
 ```
 
-The zero value must meet the bounds, since Go makes zero values without a conversion, so `1 <= m && m <= 12` is refused. Generic code isn't checked against a `Where`, so instantiating a generic function, or a generic type with methods, with a refined type is flagged, except for standard library generics that only move values, such as `slices.Sort` and `slices.Contains`.
+The zero value must meet the bounds, since Go makes zero values without a conversion, so `1 <= m && m <= 12` is refused. Generic code isn't checked against a `Where`, so instantiating a generic function, or a generic type with methods, with a refined type is flagged, except for standard library generics that only move values, such as `slices.Sort` and `slices.Contains`. A conversion between pointer types such as `(*Index)(&n)` is flagged too, since it would let code write an unchecked value that the other side reads.
 
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 

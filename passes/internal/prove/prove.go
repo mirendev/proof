@@ -229,6 +229,9 @@ func (a *analyzer) needed() bool {
 				if _, rf := a.makesRefined(instr); rf != nil {
 					return true
 				}
+				if n, _ := a.pointerConv(instr); n != nil {
+					return true
+				}
 			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
 				if c := a.contractOf(call.Common()); c != nil && len(c.Requires) > 0 {
