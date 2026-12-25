@@ -81,6 +81,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
 | `Cancelable(ctx)` | The function stops waiting once `ctx` ends: every channel operation, `select`, `WaitGroup` or `Cond` wait and `time.Sleep` in it, its callees and the goroutines it starts waits on `ctx.Done()`, a derived context's, or a timer. Mutexes don't count. |
+| `MustRelease(tx.Commit, tx.Rollback)` | In a `func _()` block: code that gets a value of the type must release it with one of these methods on every path. Files, `database/sql` rows, statements, transactions and connections, and network connections and listeners follow the same rule. |
 | `Needs(constrain.Clock, ...)` | The function reaches only these capabilities: `Clock`, `Fs`, `Net`, `Env`, `Random` and `Proc`. `Needs()` means none. |
 | `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |
 | `Trusted("reason")` | The function's contract is taken without proof. |
@@ -156,6 +157,23 @@ func (w *Watcher) Run(ctx context.Context) error {
 
 A send into a buffer that always has room can't wait, as in `errc := make(chan error, 1); go func() { errc <- work() }()`, which is how to fix that leak. A context derived from `ctx` with `context.WithCancel`, `WithTimeout`, `WithDeadline` or `WithValue`, or by a helper that returns one, counts as `ctx`, and so does a request made with `http.NewRequestWithContext(ctx, ...)` passed to `Client.Do`. Every function without a contract gets inferred as never waiting, waiting only until its context parameter ends, or able to wait forever, so a call to a helper that sends on a channel is flagged with the send it reaches. A table covers standard library calls that honor their context in ways the pass can't follow, such as `DialContext` and `database/sql`'s `QueryContext`. Calls through interfaces and func values are taken not to wait, so a blocking `Read` on a `net.Conn` isn't caught.
 
+In packages that import `constrain`, a value to release that a function gets, from a call that hands one over or by making one, must on every path that returns be released, have its release deferred, be returned, or be handed on: stored, sent, captured by a goroutine or closure, or passed to a function that releases it on every path. A path where the call returned a non-nil error, or where the value is nil, has nothing to release:
+
+```go
+func (s *Store) Put(k, v []byte) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err // fine: no tx when err != nil
+	}
+	if err := tx.Set(k, v); err != nil {
+		return err // flagged: returns without releasing the *Tx from (*DB).Begin; call Commit or Rollback
+	}
+	return tx.Commit()
+}
+```
+
+Which functions hand over a value, such as a constructor around `os.Open`, and which take one, such as a helper that closes an `io.Closer`, is inferred in every package. Using a value after releasing it, and releasing it twice, aren't checked.
+
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
 ## Code without contracts
@@ -221,7 +239,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
 - Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
 - A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
-- The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted, and so are the wait table in [`passes/cancel/cancel.go`](passes/cancel/cancel.go) and the capability table in [`passes/needs/table.go`](passes/needs/table.go), which says what `time`, `os`, `net`, `syscall`, `math/rand`, `crypto/rand` and similar packages reach instead of reading their bodies. Assembly outside those packages counts as reaching nothing, and a capability-carrying value stored into another package's variable is charged only to the code that stored it.
+- The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted, and so are the release tables in [`passes/release/release.go`](passes/release/release.go), the wait table in [`passes/cancel/cancel.go`](passes/cancel/cancel.go) and the capability table in [`passes/needs/table.go`](passes/needs/table.go), which says what `time`, `os`, `net`, `syscall`, `math/rand`, `crypto/rand` and similar packages reach instead of reading their bodies. Assembly outside those packages counts as reaching nothing, and a capability-carrying value stored into another package's variable is charged only to the code that stored it.
 
 ## Development
 

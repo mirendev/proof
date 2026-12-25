@@ -40,6 +40,7 @@ var Global = []string{
 	"the standard library packages and functions in the trusted tables have the effects, results and callbacks they list, and the generics they list make no new values of their type arguments (effects, obligations, locks)",
 	"data races don't occur; a goroutine's writes are seen only at channel operations and calls (obligations, locks)",
 	"the sealed packages in the capability table reach only what it lists, functions written in assembly elsewhere reach nothing, and no code stores a value that carries a capability into another package's variable (needs)",
+	"the functions in the release tables hand over values as they list, and whatever stores, captures or is passed a value to release through a func value or interface releases it (release)",
 	"the functions in the wait table wait as it lists, and calls through interfaces and func values don't wait (cancel)",
 }
 

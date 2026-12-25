@@ -22,6 +22,7 @@ Work on one package at a time, and start where the code already states its rules
 - A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
 - Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.
 - A package whose tests run it under a deterministic simulation, with a fake clock, disk or network passed in as interfaces, gets `constrain.Needs()` in a `func _()` block. Then any direct `time.Now`, `os` file call, `net` call, environment read or unseeded randomness in it is flagged, and the few functions that build the real implementations get their own `constrain.Needs(constrain.Clock)` and the like.
+- A type that callers must close, commit or roll back, such as a transaction, an iterator over a file or a lease, gets `constrain.MustRelease(t.Close)` in a `func _()` block, with a variable `t` of the type (or of a pointer to it) declared there. Then every path that leaks one is flagged, including error paths that a fault-injecting simulation provokes. Files, `database/sql` handles and network connections are covered without a rule.
 - A goroutine's loop or a request handler that takes a `context.Context` and should stop when it ends gets `constrain.Cancelable(ctx)`. Each send, receive or `select` that can then wait forever is flagged; wrap it in a `select` with a `case <-ctx.Done():`.
 - Code a lock holder calls that may wait, such as an fsync or a write-ahead log's `Append`, but never takes a leveled lock gets `constrain.NoLock()`, or `NoLock` in its interface's `Method` contract.
 
@@ -92,6 +93,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - `TryLock`, locks passed as `sync.Locker`, and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
 - `Cancelable` takes calls through interfaces and func values not to wait, and follows a context only through local values, so a context kept in a struct field doesn't count as the parameter even when it is the same one. Pass it as a parameter instead.
+- A value to release that is stored anywhere, captured by a closure that isn't a deferred one, or passed through a func value or interface method counts as handed on, so nothing checks it after that.
 - `Needs` charges a conversion to an interface with every method of the concrete type, so converting `*os.File` to `io.Writer` needs `Fs` even if only `Write` is called. It also charges `fmt.Println` and `log.Printf` with `Fs`, since they write to the process's standard streams.
 
 ## Finish

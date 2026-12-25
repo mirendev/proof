@@ -1,0 +1,814 @@
+// Package release proves that code releases what it must: values of types
+// with a MustRelease rule, and files, database rows, statements,
+// transactions and connections, and network connections and listeners.
+//
+// A function that gets such a value, from a call that hands it over or by
+// making it, must on every path that returns call a method that releases
+// it, defer that call, return the value, or hand it on: store it anywhere,
+// send it, start a goroutine with it, capture it in a closure, or pass it
+// to a function that releases it on every path. On a path where the call
+// that made it returned a non-nil error, or where the value is nil, there
+// is nothing to release.
+//
+// The pass infers, for every function in every package, which results hand
+// the caller a value to release and which parameters it releases, and
+// exports them as facts. It reports only in packages that import
+// constrain, as lock balance does.
+package release
+
+import (
+	"fmt"
+	"go/token"
+	"go/types"
+	"reflect"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
+
+	"miren.dev/proof/passes/contract"
+)
+
+var Analyzer = &analysis.Analyzer{
+	Name:       "release",
+	Doc:        "prove that values with a MustRelease rule, files and connections are released",
+	Requires:   []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer},
+	FactTypes:  []analysis.Fact{(*Owns)(nil)},
+	ResultType: reflect.TypeOf((*Result)(nil)),
+	Run:        run,
+}
+
+// Result is empty; the pass reports through diagnostics and facts.
+type Result struct{}
+
+// Owns is the fact for a function that hands its caller a value to release
+// at the result indexes in Gives, or that releases on every path the
+// parameters in Takes, counting the receiver as 0.
+type Owns struct {
+	Gives []int
+	Takes []int
+}
+
+func (*Owns) AFact() {}
+
+func (o *Owns) String() string {
+	return fmt.Sprintf("owns(gives=%v takes=%v)", o.Gives, o.Takes)
+}
+
+// stdReleases names the methods that release standard library types.
+var stdReleases = map[string][]string{
+	"*os.File":           {"Close"},
+	"*database/sql.Rows": {"Close"},
+	"*database/sql.Tx":   {"Commit", "Rollback"},
+	"*database/sql.Stmt": {"Close"},
+	"*database/sql.Conn": {"Close"},
+	"net.Conn":           {"Close"},
+	"net.Listener":       {"Close"},
+	"net.PacketConn":     {"Close"},
+	"*net.TCPConn":       {"Close"},
+	"*net.UDPConn":       {"Close"},
+	"*net.UnixConn":      {"Close"},
+	"*net.TCPListener":   {"Close"},
+	"*net.UnixListener":  {"Close"},
+	"*net.IPConn":        {"Close"},
+}
+
+// sealed lists packages whose functions hand over values only as stdGives
+// says, rather than as their bodies are inferred to.
+var sealed = map[string]bool{"os": true, "database/sql": true, "net": true}
+
+// stdGives lists the standard library functions whose result 0 the caller
+// must release. The table is part of the trusted base.
+var stdGives = map[string]bool{
+	"os.Open":                             true,
+	"os.Create":                           true,
+	"os.OpenFile":                         true,
+	"os.CreateTemp":                       true,
+	"os.OpenInRoot":                       true,
+	"(*os.Root).Open":                     true,
+	"(*os.Root).Create":                   true,
+	"(*os.Root).OpenFile":                 true,
+	"(*database/sql.DB).Query":            true,
+	"(*database/sql.DB).QueryContext":     true,
+	"(*database/sql.DB).Begin":            true,
+	"(*database/sql.DB).BeginTx":          true,
+	"(*database/sql.DB).Prepare":          true,
+	"(*database/sql.DB).PrepareContext":   true,
+	"(*database/sql.DB).Conn":             true,
+	"(*database/sql.Tx).Query":            true,
+	"(*database/sql.Tx).QueryContext":     true,
+	"(*database/sql.Tx).Prepare":          true,
+	"(*database/sql.Tx).PrepareContext":   true,
+	"(*database/sql.Conn).QueryContext":   true,
+	"(*database/sql.Conn).BeginTx":        true,
+	"(*database/sql.Conn).PrepareContext": true,
+	"(*database/sql.Stmt).Query":          true,
+	"(*database/sql.Stmt).QueryContext":   true,
+	"net.Dial":                            true,
+	"net.DialTimeout":                     true,
+	"net.DialTCP":                         true,
+	"net.DialUDP":                         true,
+	"net.DialUnix":                        true,
+	"net.DialIP":                          true,
+	"net.Listen":                          true,
+	"net.ListenTCP":                       true,
+	"net.ListenUDP":                       true,
+	"net.ListenUnix":                      true,
+	"net.ListenPacket":                    true,
+	"(*net.Dialer).Dial":                  true,
+	"(*net.Dialer).DialContext":           true,
+	"(*net.ListenConfig).Listen":          true,
+	"(*net.ListenConfig).ListenPacket":    true,
+	"(*net.TCPListener).Accept":           true,
+	"(*net.TCPListener).AcceptTCP":        true,
+	"(*net.UnixListener).Accept":          true,
+	"(*net.UnixListener).AcceptUnix":      true,
+	"(net.Listener).Accept":               true,
+}
+
+type checker struct {
+	pass      *analysis.Pass
+	cres      *contract.Result
+	gives     map[*types.Func][]int // this package's functions
+	takes     map[*types.Func][]int
+	report    bool
+	reporting bool // whether this run of analyze reports
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	if sealed[pass.Pkg.Path()] {
+		return &Result{}, nil
+	}
+	c := &checker{
+		pass:  pass,
+		cres:  pass.ResultOf[contract.Analyzer].(*contract.Result),
+		gives: map[*types.Func][]int{},
+		takes: map[*types.Func][]int{},
+	}
+	for _, imp := range pass.Pkg.Imports() {
+		c.report = c.report || imp.Path() == "miren.dev/proof/constrain"
+	}
+	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
+	var fns []*ssa.Function
+	for _, fn := range ssaRes.SrcFuncs {
+		if obj, ok := fn.Object().(*types.Func); ok && obj.Name() == "_" || len(fn.Blocks) == 0 || c.inBlank(fn) {
+			continue
+		}
+		fns = append(fns, fn)
+	}
+	// What functions hand over and take grows as callees' facts do, so
+	// solve it before reporting.
+	for range 10 {
+		changed := false
+		for _, fn := range fns {
+			obj, ok := fn.Object().(*types.Func)
+			if !ok || fn.Parent() != nil {
+				continue
+			}
+			gives, takes := c.analyze(fn)
+			if !slices.Equal(gives, c.gives[obj]) || !slices.Equal(takes, c.takes[obj]) {
+				c.gives[obj], c.takes[obj], changed = gives, takes, true
+			}
+		}
+		if !changed {
+			break
+		}
+	}
+	if c.report {
+		c.reporting = true
+		for _, fn := range fns {
+			if obj, ok := fn.Object().(*types.Func); ok {
+				if k := c.cres.Contracts[obj]; k != nil && k.Trusted != "" {
+					continue
+				}
+			}
+			c.analyze(fn)
+		}
+	}
+	for obj := range c.gives {
+		if g, t := c.gives[obj], c.takes[obj]; len(g) > 0 || len(t) > 0 {
+			pass.ExportObjectFact(obj, &Owns{Gives: g, Takes: t})
+		}
+	}
+	return &Result{}, nil
+}
+
+func (c *checker) inBlank(fn *ssa.Function) bool {
+	for f := fn; f != nil; f = f.Parent() {
+		if obj, ok := f.Object().(*types.Func); ok && obj.Name() == "_" {
+			return true
+		}
+	}
+	return false
+}
+
+// resource describes a type whose values must be released.
+type resource struct {
+	name    string
+	methods []string
+}
+
+// resourceOf returns the release rule for values of type t, if any.
+func (c *checker) resourceOf(t types.Type) *resource {
+	name := types.TypeString(t, nil)
+	if ms, ok := stdReleases[name]; ok {
+		return &resource{name, ms}
+	}
+	u, ptr := types.Unalias(t), false
+	if p, ok := u.(*types.Pointer); ok {
+		u, ptr = types.Unalias(p.Elem()), true
+	}
+	named, ok := u.(*types.Named)
+	if !ok {
+		return nil
+	}
+	tc := c.cres.Types[named.Origin().Obj()]
+	if tc == nil || tc.Release == nil || tc.Release.Ptr != ptr {
+		return nil
+	}
+	return &resource{name, tc.Release.Methods}
+}
+
+// gave returns the results of a call's callee that hand the caller a value
+// to release.
+func (c *checker) gave(common *ssa.CallCommon) []int {
+	var fn *types.Func
+	if common.IsInvoke() {
+		fn = common.Method
+	} else if callee := common.StaticCallee(); callee != nil {
+		fn, _ = callee.Object().(*types.Func)
+	}
+	if fn == nil {
+		return nil
+	}
+	fn = fn.Origin()
+	if stdGives[fn.FullName()] {
+		return []int{0}
+	}
+	if fn.Pkg() == nil || sealed[fn.Pkg().Path()] {
+		return nil
+	}
+	if fn.Pkg() == c.pass.Pkg {
+		return c.gives[fn]
+	}
+	var o Owns
+	if c.pass.ImportObjectFact(fn, &o) {
+		return o.Gives
+	}
+	return nil
+}
+
+// took returns the parameters, counting the receiver as 0, that a static
+// call's callee releases on every path.
+func (c *checker) took(common *ssa.CallCommon) []int {
+	callee := common.StaticCallee()
+	if callee == nil {
+		return nil
+	}
+	fn, ok := callee.Object().(*types.Func)
+	if !ok || fn.Pkg() == nil || sealed[fn.Pkg().Path()] {
+		return nil
+	}
+	fn = fn.Origin()
+	if fn.Pkg() == c.pass.Pkg {
+		return c.takes[fn]
+	}
+	var o Owns
+	if c.pass.ImportObjectFact(fn, &o) {
+		return o.Takes
+	}
+	return nil
+}
+
+// An obligation is one value that fn must release.
+type obligation struct {
+	site    ssa.Instruction // where fn gets it; nil for a parameter
+	val     ssa.Value
+	err     ssa.Value // the error the same call returned, if any
+	res     *resource
+	desc    string
+	param   int // the parameter it is, or -1
+	aliases map[ssa.Value]bool
+	cells   map[ssa.Value]bool // local variables that hold it
+	errs    map[ssa.Value]bool // values that are err on a path that holds it
+}
+
+// analyze checks fn and returns the results it hands over and the
+// parameters it releases on every path.
+func (c *checker) analyze(fn *ssa.Function) (gives, takes []int) {
+	var obs []*obligation
+	fset := c.pass.Fset
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch i := instr.(type) {
+			case *ssa.Call:
+				given := c.gave(i.Common())
+				if len(given) == 0 {
+					continue
+				}
+				callee := "a call"
+				if i.Call.IsInvoke() {
+					callee = i.Call.Method.FullName()
+				} else if s := i.Call.StaticCallee(); s != nil {
+					callee = s.String()
+					if obj, ok := s.Object().(*types.Func); ok {
+						callee = obj.Origin().FullName()
+					}
+				}
+				line := fset.Position(i.Pos()).Line
+				results := i.Call.Signature().Results()
+				for _, k := range given {
+					val, errv := ssa.Value(i), ssa.Value(nil)
+					if results.Len() > 1 {
+						val, errv = extract(i, k), extract(i, results.Len()-1)
+						if errv != nil && !isError(errv.Type()) {
+							errv = nil
+						}
+					}
+					if val == nil || k >= results.Len() {
+						continue
+					}
+					if r := c.resourceOf(results.At(k).Type()); r != nil {
+						obs = append(obs, &obligation{site: i, val: val, err: errv, res: r, param: -1,
+							desc: fmt.Sprintf("the %s from %s on line %d", r.name, callee, line)})
+					}
+				}
+			case *ssa.Alloc:
+				if r := c.resourceOf(i.Type()); r != nil {
+					obs = append(obs, &obligation{site: i, val: i, res: r, param: -1,
+						desc: fmt.Sprintf("the %s made on line %d", r.name, fset.Position(i.Pos()).Line)})
+				}
+			}
+		}
+	}
+	if fn.Parent() == nil {
+		for k, p := range fn.Params {
+			r := c.resourceOf(p.Type())
+			if r == nil && closer(p.Type()) {
+				// A parameter such as an io.Closer takes whatever a caller
+				// passes, if the body closes or hands it on.
+				r = &resource{types.TypeString(p.Type(), nil), []string{"Close"}}
+			}
+			if r != nil {
+				obs = append(obs, &obligation{val: p, res: r, param: k, desc: p.Name()})
+			}
+		}
+	}
+	given := map[int]bool{}
+	for _, o := range obs {
+		c.aliasesOf(o)
+		gv, leaked := c.flow(fn, o, o.param < 0 && c.reporting)
+		if o.param >= 0 {
+			if !leaked {
+				takes = append(takes, o.param)
+			}
+			continue
+		}
+		for k := range gv {
+			given[k] = true
+		}
+	}
+	for k := range given {
+		gives = append(gives, k)
+	}
+	slices.Sort(gives)
+	return gives, takes
+}
+
+// closer reports whether t is an interface with a Close method.
+func closer(t types.Type) bool {
+	iface, ok := t.Underlying().(*types.Interface)
+	if !ok {
+		return false
+	}
+	for m := range iface.Methods() {
+		if m.Name() == "Close" {
+			return true
+		}
+	}
+	for i := range iface.NumEmbeddeds() {
+		if closer(iface.EmbeddedType(i)) {
+			return true
+		}
+	}
+	return false
+}
+
+func extract(call *ssa.Call, k int) ssa.Value {
+	for _, r := range *call.Referrers() {
+		if x, ok := r.(*ssa.Extract); ok && x.Index == k {
+			return x
+		}
+	}
+	return nil
+}
+
+func isError(t types.Type) bool {
+	return types.Identical(t, types.Universe.Lookup("error").Type())
+}
+
+// aliasesOf finds the values in fn that are o's value: conversions of it,
+// phis that may be it, and loads of local variables that the store of it
+// reaches. It finds the values that are its call's error the same way.
+func (c *checker) aliasesOf(o *obligation) {
+	o.aliases, o.cells, o.errs = map[ssa.Value]bool{}, map[ssa.Value]bool{}, map[ssa.Value]bool{}
+	c.closeOver(o.val, o.aliases, o.cells, true)
+	if o.err != nil {
+		c.closeOver(o.err, o.errs, map[ssa.Value]bool{}, false)
+	}
+}
+
+// cell returns the variable a store writes: a local one or, for errors, one
+// a closure captures. Storing a value to release in a captured variable
+// hands it to the enclosing function, so conversions don't follow it.
+func cell(st *ssa.Store, conversions bool) ssa.Value {
+	switch a := st.Addr.(type) {
+	case *ssa.Alloc:
+		if a.Parent() == st.Parent() {
+			return a
+		}
+	case *ssa.FreeVar:
+		if !conversions {
+			return a
+		}
+	}
+	return nil
+}
+
+// closeOver adds to set v and the values that are v, and to cells the
+// local variables that hold it.
+func (c *checker) closeOver(v ssa.Value, set, cells map[ssa.Value]bool, conversions bool) {
+	work := []ssa.Value{}
+	add := func(v ssa.Value) {
+		if !set[v] {
+			set[v] = true
+			work = append(work, v)
+		}
+	}
+	add(v)
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		if v.Referrers() == nil {
+			continue
+		}
+		for _, r := range *v.Referrers() {
+			switch r := r.(type) {
+			case *ssa.Phi:
+				add(r)
+			case *ssa.ChangeType, *ssa.MakeInterface, *ssa.ChangeInterface:
+				if conversions {
+					add(r.(ssa.Value))
+				}
+			case *ssa.TypeAssert:
+				if conversions && !r.CommaOk {
+					add(r)
+				}
+			case *ssa.Store:
+				a := cell(r, conversions)
+				if a == nil || r.Val != v {
+					continue
+				}
+				if al, ok := a.(*ssa.Alloc); ok && c.isResourceAlloc(al) {
+					continue
+				}
+				cells[a] = true
+				for _, rr := range *a.Referrers() {
+					if u, ok := rr.(*ssa.UnOp); ok && u.Op == token.MUL && u.Parent() == r.Parent() && reaching(u, a) == r {
+						add(u)
+					}
+				}
+			}
+		}
+	}
+}
+
+// reaching returns the store to the variable a that a load of it reads:
+// the last one before it in its block or, through blocks with one
+// predecessor, before that, or else the only store there is.
+func reaching(load *ssa.UnOp, a ssa.Value) *ssa.Store {
+	b := load.Block()
+	i := slices.Index(b.Instrs, ssa.Instruction(load))
+	for range 64 {
+		for j := i - 1; j >= 0; j-- {
+			if st, ok := b.Instrs[j].(*ssa.Store); ok && st.Addr == a {
+				return st
+			}
+		}
+		if len(b.Preds) != 1 {
+			break
+		}
+		b = b.Preds[0]
+		i = len(b.Instrs)
+	}
+	var only *ssa.Store
+	for _, r := range *a.Referrers() {
+		if st, ok := r.(*ssa.Store); ok && st.Addr == a {
+			if only != nil || st.Parent() != load.Parent() {
+				return nil
+			}
+			only = st
+		}
+	}
+	return only
+}
+
+func (c *checker) isResourceAlloc(a *ssa.Alloc) bool { return c.resourceOf(a.Type()) != nil }
+
+// state is what one path knows about an obligation.
+type state struct {
+	held     bool // on some path that reaches here
+	deferred bool // a deferred release covers every path that holds it
+}
+
+func meet(a, b state) state {
+	held := a.held || b.held
+	return state{held, held && (a.deferred || !a.held) && (b.deferred || !b.held)}
+}
+
+type event uint8
+
+const (
+	noEvent event = iota
+	released
+	deferredRelease
+)
+
+// flow runs o through fn's blocks, reporting leaks when report is set, and
+// returns the results that hand o over and whether some return leaks it.
+func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bool, bool) {
+	in := map[*ssa.BasicBlock]state{}
+	if o.param >= 0 {
+		in[fn.Blocks[0]] = state{held: true}
+	}
+	gives := map[int]bool{}
+	leaked := false
+	reported := map[token.Pos]bool{}
+	work := []*ssa.BasicBlock{fn.Blocks[0]}
+	queued := map[*ssa.BasicBlock]bool{fn.Blocks[0]: true}
+	visited := map[*ssa.BasicBlock]bool{}
+	for len(work) > 0 {
+		b := work[0]
+		work = work[1:]
+		queued[b] = false
+		visited[b] = true
+		s := in[b]
+		for _, instr := range b.Instrs {
+			if instr == o.site {
+				if s.held && !s.deferred && report && !reported[instr.Pos()] {
+					reported[instr.Pos()] = true
+					c.pass.Reportf(c.pos(instr, fn), "Release: gets another %s here before releasing the last one; call %s", o.res.name, methodsText(o.res))
+				}
+				s = state{held: true}
+				continue
+			}
+			if ret, ok := instr.(*ssa.Return); ok {
+				for k, v := range ret.Results {
+					if o.aliases[v] && s.held {
+						gives[k] = true
+						s.held = false
+					}
+				}
+				if s.held && !s.deferred {
+					leaked = true
+					if report && !reported[ret.Pos()] {
+						reported[ret.Pos()] = true
+						c.pass.Reportf(c.pos(ret, fn), "Release: returns without releasing %s; call %s, or defer it", o.desc, methodsText(o.res))
+					}
+				}
+				continue
+			}
+			switch c.event(instr, o) {
+			case released:
+				s = state{}
+			case deferredRelease:
+				if s.held {
+					s.deferred = true
+				}
+			}
+		}
+		for k, succ := range b.Succs {
+			t := c.edge(b, k, o, s)
+			old, seen := in[succ]
+			if seen {
+				t = meet(old, t)
+			}
+			if seen && t == old && visited[succ] {
+				continue
+			}
+			in[succ] = t
+			if !queued[succ] {
+				queued[succ] = true
+				work = append(work, succ)
+			}
+		}
+	}
+	return gives, leaked
+}
+
+// edge returns the state along the k'th edge out of b: a branch on the
+// call's error being non-nil, or on the value being nil, has nothing to
+// release.
+func (c *checker) edge(b *ssa.BasicBlock, k int, o *obligation, s state) state {
+	ifs, ok := b.Instrs[len(b.Instrs)-1].(*ssa.If)
+	if !ok {
+		return s
+	}
+	cmp, ok := ifs.Cond.(*ssa.BinOp)
+	if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ {
+		return s
+	}
+	x, y := cmp.X, cmp.Y
+	if isNil(x) {
+		x, y = y, x
+	}
+	if !isNil(y) {
+		return s
+	}
+	// nonNil is the edge on which x != nil.
+	nonNil := 0
+	if cmp.Op == token.EQL {
+		nonNil = 1
+	}
+	switch {
+	case o.errs[x] && k == nonNil:
+		return state{}
+	case o.aliases[x] && k != nonNil:
+		return state{}
+	}
+	return s
+}
+
+func isNil(v ssa.Value) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value == nil
+}
+
+// event reports what an instruction does with o.
+func (c *checker) event(instr ssa.Instruction, o *obligation) event {
+	switch i := instr.(type) {
+	case *ssa.Call:
+		if c.releases(i.Common(), o) {
+			return released
+		}
+		if i.Call.StaticCallee() == nil {
+			// A call through a func value or interface may keep it.
+			for _, a := range i.Call.Args {
+				if o.aliases[a] {
+					return released
+				}
+			}
+		}
+		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
+			for _, a := range i.Call.Args[1:] {
+				if o.aliases[a] {
+					return released
+				}
+			}
+		}
+	case *ssa.Defer:
+		if c.releases(i.Common(), o) {
+			return deferredRelease
+		}
+		if mc, ok := i.Call.Value.(*ssa.MakeClosure); ok && c.closureReleases(mc, o) {
+			return deferredRelease
+		}
+	case *ssa.Go:
+		if c.captures(i.Common(), o) {
+			return released // the goroutine has it now
+		}
+	case *ssa.Store:
+		if o.aliases[i.Val] && !o.cells[i.Addr] {
+			return released // stored where someone else may release it
+		}
+	case *ssa.Send:
+		if o.aliases[i.X] {
+			return released
+		}
+	case *ssa.MapUpdate:
+		if o.aliases[i.Value] || o.aliases[i.Key] {
+			return released
+		}
+	case *ssa.MakeClosure:
+		// A closure that captures it may release it. One that is only
+		// deferred is judged by its body, at the defer.
+		if c.deferredOnly(i) {
+			return noEvent
+		}
+		for _, b := range i.Bindings {
+			if o.aliases[b] || o.cells[b] {
+				return released
+			}
+		}
+	}
+	return noEvent
+}
+
+func (c *checker) deferredOnly(mc *ssa.MakeClosure) bool {
+	refs := *mc.Referrers()
+	if len(refs) != 1 {
+		return false
+	}
+	d, ok := refs[0].(*ssa.Defer)
+	return ok && d.Call.Value == mc
+}
+
+// releases reports whether a call releases o: a release method called on
+// it, or a function that takes it.
+func (c *checker) releases(common *ssa.CallCommon, o *obligation) bool {
+	if common.IsInvoke() {
+		return o.aliases[common.Value] && slices.Contains(o.res.methods, common.Method.Name())
+	}
+	callee := common.StaticCallee()
+	if callee == nil {
+		return false
+	}
+	if fn, ok := callee.Object().(*types.Func); ok && fn.Signature().Recv() != nil && len(common.Args) > 0 && o.aliases[common.Args[0]] && slices.Contains(o.res.methods, fn.Name()) {
+		return true
+	}
+	for _, k := range c.took(common) {
+		if k < len(common.Args) && o.aliases[common.Args[k]] {
+			return true
+		}
+	}
+	return false
+}
+
+// captures reports whether a go statement hands o to the goroutine.
+func (c *checker) captures(common *ssa.CallCommon, o *obligation) bool {
+	for _, a := range common.Args {
+		if o.aliases[a] {
+			return true
+		}
+	}
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		for _, b := range mc.Bindings {
+			if o.aliases[b] || o.cells[b] {
+				return true
+			}
+		}
+	}
+	return o.aliases[common.Value]
+}
+
+// closureReleases reports whether a deferred closure releases o, which it
+// captures, as in defer func() { f.Close() }().
+func (c *checker) closureReleases(mc *ssa.MakeClosure, o *obligation) bool {
+	fn := mc.Fn.(*ssa.Function)
+	inner := map[ssa.Value]bool{}
+	for k, b := range mc.Bindings {
+		if o.aliases[b] {
+			inner[fn.FreeVars[k]] = true
+		}
+		if o.cells[b] {
+			for _, r := range *fn.FreeVars[k].Referrers() {
+				if u, ok := r.(*ssa.UnOp); ok && u.Op == token.MUL {
+					inner[u] = true
+				}
+			}
+		}
+	}
+	if len(inner) == 0 {
+		return false
+	}
+	sub := &obligation{val: o.val, res: o.res, aliases: map[ssa.Value]bool{}, cells: map[ssa.Value]bool{}}
+	for v := range inner {
+		sub.aliases[v] = true
+		for _, r := range *v.Referrers() {
+			switch r := r.(type) {
+			case *ssa.ChangeType, *ssa.MakeInterface, *ssa.ChangeInterface:
+				sub.aliases[r.(ssa.Value)] = true
+			}
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(*ssa.Call); ok && c.releases(call.Common(), sub) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+func methodsText(r *resource) string {
+	return strings.Join(r.methods, " or ")
+}
+
+// pos finds a position for an instruction, falling back to fn's.
+func (c *checker) pos(instr ssa.Instruction, fn *ssa.Function) token.Pos {
+	if p := instr.Pos(); p.IsValid() {
+		return p
+	}
+	if call, ok := instr.(ssa.CallInstruction); ok {
+		if p := contract.CallPos(call); p.IsValid() {
+			return p
+		}
+	}
+	if fn.Syntax() != nil {
+		return fn.Syntax().End() - 1
+	}
+	return fn.Pos()
+}

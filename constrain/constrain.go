@@ -202,6 +202,24 @@ func Needs(caps ...Capability) {}
 // locks. Calls through interfaces and func values are taken not to wait.
 func Cancelable(ctx context.Context) {}
 
+// MustRelease states that code which gets a value of a type must release
+// it, in a func _() block in the type's package:
+//
+//	func _() {
+//		var tx *Tx
+//		constrain.MustRelease(tx.Commit, tx.Rollback)
+//	}
+//
+// A function that gets one, from a call that hands it over or by making
+// it, must on every path that returns call one of the methods, defer the
+// call, return the value, or hand it on: store it, send it, start a
+// goroutine with it, or pass it to a function that releases it on every
+// path. On a path where the call that made it returned a non-nil error,
+// or where the value is nil, there is nothing to release. Files, database
+// rows, statements, transactions and connections, and network connections
+// and listeners, follow the same rule.
+func MustRelease(releases ...any) {}
+
 // Where refines a named integer or string type, in a func _() block in the
 // type's package:
 //

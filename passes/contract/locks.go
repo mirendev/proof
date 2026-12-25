@@ -46,6 +46,15 @@ type TypeContract struct {
 	Guards []Guard
 	Levels []Level
 	Where  *Refinement
+	// Release names the methods that release a value of the type, or of
+	// a pointer to it when Ptr is set, which code that gets one must call.
+	Release *Release
+}
+
+// Release is a MustRelease rule.
+type Release struct {
+	Ptr     bool
+	Methods []string
 }
 
 // Guard states that the field at Field is guarded by the lock at Mu, both
@@ -67,6 +76,13 @@ func (t *TypeContract) String() string {
 	s := fmt.Sprintf("types(guards=%d levels=%d", len(t.Guards), len(t.Levels))
 	if t.Where != nil {
 		s += " where=" + t.Where.Pred.Src
+	}
+	if t.Release != nil {
+		ptr := ""
+		if t.Release.Ptr {
+			ptr = "*"
+		}
+		s += " release=" + ptr + strings.Join(t.Release.Methods, ",")
 	}
 	return s + ")"
 }
@@ -194,6 +210,9 @@ func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
 			case "Where":
 				whereRule(pass, res, call)
 				continue
+			case "MustRelease":
+				releaseRule(pass, res, decl, call)
+				continue
 			case "Needs":
 				if res.PackageNeeds.Declared() {
 					pass.Reportf(call.Pos(), "the package already has a default constrain.Needs")
@@ -202,7 +221,7 @@ func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
 				continue
 			}
 		}
-		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel, constrain.Method, constrain.Needs and constrain.Where")
+		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel, constrain.Method, constrain.MustRelease, constrain.Needs and constrain.Where")
 	}
 }
 

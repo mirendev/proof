@@ -1,6 +1,7 @@
 package form
 
 import (
+	"strings"
 	"sync"
 
 	"miren.dev/proof/constrain"
@@ -212,4 +213,18 @@ func NeedsTwo() { // want NeedsTwo:`needs=Clock\|Fs`
 
 func CancelableNotContext(n int) { // want CancelableNotContext:`requires=0\)`
 	constrain.Cancelable(nil) // want `constrain.Cancelable needs a parameter of type context.Context`
+}
+
+type Handle struct{}
+
+func (*Handle) Close() error { return nil }
+func (*Handle) Free()        {}
+
+func _() {
+	var h *Handle
+	var g *Handle
+	constrain.MustRelease(h.Close, g.Free) // want `constrain.MustRelease needs methods of one variable declared in this block`
+	var s strings.Builder
+	constrain.MustRelease(s.Reset) // want `constrain.MustRelease needs a type declared in this package`
+	constrain.MustRelease()        // want `constrain.MustRelease needs at least one method`
 }

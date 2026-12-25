@@ -1,0 +1,186 @@
+package release
+
+import (
+	"io"
+	"net"
+	"os"
+
+	"miren.dev/proof/constrain"
+	"releasedep"
+)
+
+type DB struct{}
+
+type Tx struct{ db *DB }
+
+func _() {
+	var tx *Tx
+	constrain.MustRelease(tx.Commit, tx.Rollback)
+}
+
+func (db *DB) Begin() (*Tx, error) { // want Begin:"owns\\(gives=\\[0\\] takes=\\[\\]\\)"
+	return &Tx{db: db}, nil
+}
+
+func (tx *Tx) Set(k, v []byte) error { return nil }
+func (tx *Tx) Commit() error         { return nil }
+func (tx *Tx) Rollback() error       { return nil }
+
+func Put(db *DB, k, v []byte) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err // fine: no tx when err != nil
+	}
+	if err := tx.Set(k, v); err != nil {
+		return err // want `Release: returns without releasing the \*release.Tx from \(\*release.DB\).Begin on line 30; call Commit or Rollback, or defer it`
+	}
+	return tx.Commit()
+}
+
+func PutDeferred(db *DB, k, v []byte) error {
+	tx, err := db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := tx.Set(k, v); err != nil {
+		return err
+	}
+	return tx.Commit()
+}
+
+func Read(name string) ([]byte, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	return io.ReadAll(f)
+}
+
+func Leak(name string) []byte {
+	f, _ := os.Open(name)
+	b, _ := io.ReadAll(f)
+	return b // want `Release: returns without releasing the \*os.File from os.Open on line 62; call Close, or defer it`
+}
+
+type Reader struct{ f *os.File }
+
+// Handing the file to a struct passes the duty on.
+func NewReader(name string) (*Reader, error) {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil, err
+	}
+	return &Reader{f: f}, nil
+}
+
+func Helpers(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	releasedep.CloseIt(f)
+	g, err := releasedep.OpenLog(name)
+	if err != nil {
+		return err
+	}
+	_ = releasedep.Name(g)
+	return nil // want `Release: returns without releasing the \*os.File from releasedep.OpenLog on line 84`
+}
+
+func Closures(name string) error {
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { _ = f.Close() }()
+	g, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	go func() {
+		defer g.Close()
+	}()
+	h, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	defer func() { println(h.Name()) }()
+	return nil // want `Release: returns without releasing the \*os.File from os.Open on line 105`
+}
+
+func Loop(names []string) {
+	var last *os.File
+	for _, n := range names {
+		f, err := os.Open(n) // want `Release: gets another \*os.File here before releasing the last one; call Close`
+		if err != nil {
+			continue
+		}
+		last = f
+		_ = last.Name()
+	}
+} // want `Release: returns without releasing the \*os.File from os.Open on line 116`
+
+func maybe() *os.File { // want maybe:"owns\\(gives=\\[0\\] takes=\\[\\]\\)"
+	f, err := os.Open("x")
+	if err != nil {
+		return nil
+	}
+	return f
+}
+
+func NilCheck() {
+	f := maybe()
+	if f == nil {
+		return
+	}
+	var c io.Closer = f
+	c.Close()
+}
+
+func Conditional(name string) error {
+	f, err := os.Open(name)
+	if err == nil {
+		defer f.Close()
+	}
+	return err
+}
+
+func Serve(ln net.Listener, handle func(net.Conn)) error {
+	for {
+		conn, err := ln.Accept()
+		if err != nil {
+			return err
+		}
+		go handle(conn)
+	}
+}
+
+// The goroutine's err is the enclosing function's variable.
+func AcceptLoop(ln net.Listener, conns chan net.Conn) error { // want AcceptLoop:"owns\\(gives=\\[\\] takes=\\[0\\]\\)"
+	var acceptErr error
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for {
+			var c net.Conn
+			c, acceptErr = ln.Accept()
+			if acceptErr != nil {
+				return
+			}
+			conns <- c
+		}
+	}()
+	<-done
+	return acceptErr
+}
+
+// A callee reached through a func value may keep what it is passed.
+func Wrap(name string, wrap func(*os.File) io.Reader) io.Reader {
+	f, err := os.Open(name)
+	if err != nil {
+		return nil
+	}
+	return wrap(f)
+}
