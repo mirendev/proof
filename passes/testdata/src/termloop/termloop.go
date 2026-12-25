@@ -204,3 +204,12 @@ func Unchecked(n int) int {
 		s++
 	}
 }
+
+func RangeInt(n int) int {
+	constrain.Terminates()
+	s := 0
+	for range n {
+		s++
+	}
+	return s
+}

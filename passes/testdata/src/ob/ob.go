@@ -424,3 +424,74 @@ func SumExact() int {
 	}
 	return s
 }
+
+// go/ssa rotates a loop over an integer: its condition is on the back edge
+// into the body, which has two predecessors.
+func RangeInt(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := range 64 {
+		if i < len(xs) {
+			s += xs[i]
+		}
+	}
+	return s
+}
+
+func RangeLen(xs []int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := range len(xs) {
+		s += xs[i]
+	}
+	return s
+}
+
+func RangeArray() int {
+	constrain.NoPanic()
+	var a [64]int
+	s := 0
+	for i := range 64 {
+		s += a[i]
+	}
+	for i := range 65 {
+		s += a[i] // want `NoPanic: cannot prove the index is in range`
+	}
+	return s
+}
+
+func RangeOther(xs []int, n int) int {
+	constrain.NoPanic()
+	s := 0
+	for i := range n {
+		s += xs[i] // want `NoPanic: cannot prove the index is in range`
+	}
+	return s
+}
+
+// The inner loop's bound widens first, and only then does the outer loop's
+// break; each hypothesis gets its own widening.
+func NestedLiterals() int {
+	constrain.NoPanic()
+	s := 0
+	for _, a := range []int{1, 2} {
+		for _, b := range []int{4, 10} {
+			s += a * b
+		}
+	}
+	return s
+}
+
+// continue makes a second back edge, and a hypothesis that both break is
+// widened once.
+func TwoBackEdges() int {
+	constrain.NoPanic()
+	s := 0
+	for _, x := range []int{1, 2, 3} {
+		if x > 1 {
+			continue
+		}
+		s += x
+	}
+	return s
+}

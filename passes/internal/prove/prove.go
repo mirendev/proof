@@ -121,10 +121,15 @@ type analyzer struct {
 	// back edge breaks it, the hypothesis is left out for one run, in which
 	// probing measures what the back edges keep without it, and then
 	// widened to that, which is weaker, so the entry edges still keep it.
-	probing    map[hypKey]bool
-	widened    map[hypKey]int64
-	probes     []hyp // this run's hypotheses left out, with their entry bound
-	probed     bool  // a run has already probed; there is only one
+	probing map[hypKey]bool
+	widened map[hypKey]int64
+	probes  []hyp // this run's hypotheses left out, with their entry bound
+	// Each hypothesis is probed at most once, in at most maxProbeRuns runs:
+	// an inner loop's widening can make an outer loop's bound break only in
+	// a later run, because until then the edge it is checked on was
+	// infeasible.
+	probed     map[hypKey]bool
+	probeRuns  int
 	mem        *memory
 	frozenVars map[*ssa.Alloc]ssa.Value
 
@@ -141,6 +146,10 @@ type analyzer struct {
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
 }
+
+// maxProbeRuns bounds the runs that probe hypotheses, so a function is
+// analyzed a bounded number of extra times.
+const maxProbeRuns = 3
 
 // A hyp is an inductive loop bound on a phi: phi - y <= c, or y - phi <= c for
 // a lower bound. It holds on entry to the loop by construction and is assumed
@@ -295,6 +304,19 @@ func (a *analyzer) ctx(b *ssa.BasicBlock, cur facts) facts {
 		}
 	}
 	f.concat(cur)
+	return f
+}
+
+// edge returns the facts that hold on the edge from pred to b: those at the
+// end of pred, and the condition of the branch that takes the edge. A loop
+// that go/ssa rotates, as it does for range over an integer, tests its
+// condition on the back edge into a header with two predecessors, where ctx
+// doesn't apply it.
+func (a *analyzer) edge(pred, b *ssa.BasicBlock) facts {
+	f := a.ctx(pred, a.local[pred])
+	if br, ok := pred.Instrs[len(pred.Instrs)-1].(*ssa.If); ok && pred.Succs[0] != pred.Succs[1] {
+		a.cond(&f, br.Cond, pred.Succs[0] == b)
+	}
 	return f
 }
 
@@ -1357,7 +1379,7 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, side
 		}
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
-		for _, f := range a.ctx(pred, a.local[pred]).cases() {
+		for _, f := range a.edge(pred, b).cases() {
 			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
@@ -1467,7 +1489,7 @@ func (a *analyzer) validate() bool {
 	}
 	ok := true
 	if len(a.probes) > 0 {
-		a.probed = true
+		a.probeRuns++
 	}
 	for _, h := range a.probes {
 		// What the back edges keep, without the hypothesis, becomes its
@@ -1498,6 +1520,12 @@ func (a *analyzer) validate() bool {
 		}
 		ok = false
 	}
+	if len(a.probes) > 0 {
+		// This run left hypotheses out to measure them, which can break
+		// others that need them, as i >= 0 needs i < 64 to show that i + 1
+		// doesn't wrap. The next run checks every hypothesis.
+		return false
+	}
 	for _, phi := range phis {
 		hs := byPhi[phi]
 		b := phi.Block()
@@ -1516,11 +1544,15 @@ func (a *analyzer) validate() bool {
 				switch {
 				case done && held[j] && cs[j] <= h.c:
 				case done && held[j]:
-					if !a.probed {
+					if a.probing[h.key] {
+						continue // another back edge broke it too
+					}
+					if !a.probed[h.key] && a.probeRuns < maxProbeRuns {
 						if a.probing == nil {
-							a.probing = map[hypKey]bool{}
+							a.probing, a.probed = map[hypKey]bool{}, map[hypKey]bool{}
 						}
 						a.probing[h.key] = true
+						a.probed[h.key] = true
 						ok = false
 						continue
 					}
@@ -1593,7 +1625,7 @@ func (a *analyzer) everyBack(h *ssa.BasicBlock, phi *ssa.Phi, backs []int, ok fu
 			return false
 		}
 		terms := []term{{contract.Value, ref{v: phi}}, next.t}
-		if !a.everyCase(a.ctx(pred, a.local[pred]), terms, func(_ facts, s *solved) bool { return ok(s, next) }) {
+		if !a.everyCase(a.edge(pred, h), terms, func(_ facts, s *solved) bool { return ok(s, next) }) {
 			return false
 		}
 	}

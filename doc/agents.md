@@ -86,7 +86,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - A range loop over a func iterator never keeps `NoPanic`, and `err == io.EOF` style comparisons lose `NoPanic`, because comparing interfaces can panic.
 - Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
 - A function with `Ensures` can't use `defer`.
-- A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` with a three-clause loop and convert inside it, where the bound proves the conversion. The prover doesn't yet bound the variable of `for i := range n`, so it can't prove indexes or conversions in that form.
+- A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` and convert inside the loop, as in `for i := range numSlots { use(Slot(i)) }`, where the bound proves the conversion.
 - `TryLock`, locks passed as `sync.Locker`, and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
 
