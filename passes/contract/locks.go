@@ -194,9 +194,15 @@ func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
 			case "Where":
 				whereRule(pass, res, call)
 				continue
+			case "Needs":
+				if res.PackageNeeds.Declared() {
+					pass.Reportf(call.Pos(), "the package already has a default constrain.Needs")
+				}
+				res.PackageNeeds |= readNeeds(pass, call)
+				continue
 			}
 		}
-		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel, constrain.Method and constrain.Where")
+		pass.Reportf(stmt.Pos(), "a func _() block may only declare variables and call constrain.GuardedBy, constrain.LockLevel, constrain.Method, constrain.Needs and constrain.Where")
 	}
 }
 

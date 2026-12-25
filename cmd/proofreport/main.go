@@ -16,6 +16,7 @@ import (
 
 	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/effects"
+	"miren.dev/proof/passes/needs"
 	"miren.dev/proof/passes/report"
 )
 
@@ -32,7 +33,7 @@ func main() {
 	if packages.PrintErrors(pkgs) > 0 {
 		os.Exit(1)
 	}
-	g, err := checker.Analyze([]*analysis.Analyzer{contract.Analyzer, effects.Analyzer}, pkgs, nil)
+	g, err := checker.Analyze([]*analysis.Analyzer{contract.Analyzer, effects.Analyzer, needs.Analyzer}, pkgs, nil)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proofreport:", err)
 		os.Exit(1)

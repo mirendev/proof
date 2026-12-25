@@ -12,6 +12,7 @@ import (
 
 	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/effects"
+	"miren.dev/proof/passes/needs"
 	"miren.dev/proof/passes/report"
 )
 
@@ -27,7 +28,7 @@ func run(t *testing.T, gopath string, patterns ...string) (*report.Report, strin
 	if err != nil || packages.PrintErrors(pkgs) > 0 {
 		t.Fatalf("load: %v", err)
 	}
-	g, err := checker.Analyze([]*analysis.Analyzer{contract.Analyzer, effects.Analyzer}, pkgs, nil)
+	g, err := checker.Analyze([]*analysis.Analyzer{contract.Analyzer, effects.Analyzer, needs.Analyzer}, pkgs, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -104,6 +105,22 @@ func TestRefinements(t *testing.T) {
 		if !strings.Contains(out, w) {
 			t.Errorf("report lacks %q:\n%s", w, out)
 		}
+	}
+}
+
+// The report lists where a package reaches a capability through another,
+// and only there: needspkg.Elapsed reaches the clock through its own start,
+// which holds a time rather than the clock.
+func TestCapabilities(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	_, out := run(t, testdata, "needspkg")
+	want := `Capabilities reached through other packages, which Needs bounds (3)
+  needspkg/needspkg.go:14:21: needspkg.init calls time.Now, which needs Clock
+  needspkg/needspkg.go:19:19: needspkg.Elapsed calls time.Since, which needs Clock
+  needspkg/needspkg.go:26:17: needspkg.Real calls time.Now, which needs Clock
+`
+	if !strings.Contains(out, want) {
+		t.Errorf("report lacks\n%s\nin:\n%s", want, out)
 	}
 }
 

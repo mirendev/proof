@@ -8,9 +8,10 @@ import (
 	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/effects"
 	"miren.dev/proof/passes/locks"
+	"miren.dev/proof/passes/needs"
 	"miren.dev/proof/passes/obligations"
 )
 
 func main() {
-	multichecker.Main(contract.Analyzer, effects.Analyzer, locks.Analyzer, obligations.Analyzer)
+	multichecker.Main(contract.Analyzer, effects.Analyzer, locks.Analyzer, needs.Analyzer, obligations.Analyzer)
 }

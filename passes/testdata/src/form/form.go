@@ -197,3 +197,15 @@ func _() {
 func WhereInBody() { // want WhereInBody:`requires=0`
 	constrain.Where(func(l Level) bool { return l <= 3 }) // want `constrain.Where belongs in a func _\(\) block`
 }
+
+func NeedsVariable(c constrain.Capability) { // want NeedsVariable:`needs=nothing`
+	constrain.Needs(c) // want `constrain.Needs takes constant capabilities`
+}
+
+func NeedsSpread(cs []constrain.Capability) { // want NeedsSpread:`needs=nothing`
+	constrain.Needs(cs...) // want `constrain.Needs takes constant capabilities`
+}
+
+func NeedsTwo() { // want NeedsTwo:`needs=Clock\|Fs`
+	constrain.Needs(constrain.Clock | constrain.Fs)
+}

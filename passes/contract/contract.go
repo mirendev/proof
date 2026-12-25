@@ -67,6 +67,9 @@ type Contract struct {
 	// Funcs holds the effects that func-valued parameters promise, by
 	// parameter index, counting the receiver as parameter 0.
 	Funcs ParamEffects
+	// Needs holds the capabilities that a Needs clause allows, if there is
+	// one.
+	Needs Caps
 }
 
 func (*Contract) AFact() {}
@@ -114,6 +117,9 @@ func (c *Contract) String() string {
 			s += fmt.Sprintf(" func%d=%v", i, e)
 		}
 	}
+	if c.Needs.Declared() {
+		s += fmt.Sprintf(" needs=%v", c.Needs.Set())
+	}
 	return s + ")"
 }
 
@@ -133,8 +139,12 @@ type Result struct {
 	// package uses, from the trusted tables in std.go: Ensures and Scoped
 	// parameters only.
 	Std map[*types.Func]*Contract
+	// PackageNeeds holds the capabilities that a Needs in a func _() block
+	// allows every function of this package, if there is one.
+	PackageNeeds Caps
 
 	methods []*types.Func // interface methods given contracts in this package
+	pkg     string        // this package's path
 }
 
 var Analyzer = &analysis.Analyzer{
@@ -188,7 +198,7 @@ func constrainCall(info *types.Info, n ast.Node) (*ast.CallExpr, string) {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	res := &Result{Contracts: map[*types.Func]*Contract{}, Predicates: map[*ast.FuncLit]bool{}, Assumes: map[*ast.CallExpr]*Assumption{}, Types: map[*types.TypeName]*TypeContract{}}
+	res := &Result{Contracts: map[*types.Func]*Contract{}, Predicates: map[*ast.FuncLit]bool{}, Assumes: map[*ast.CallExpr]*Assumption{}, Types: map[*types.TypeName]*TypeContract{}, pkg: pass.Pkg.Path()}
 	// Only this analyzer can read its facts, so hand later passes the
 	// contracts of every dependency along with this package's own.
 	for _, f := range pass.AllObjectFacts() {
@@ -295,6 +305,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		c.Effects |= Terminates | NoBlock
 	case "Func":
 		readFunc(pass, fnSig, c, call)
+	case "Needs":
+		c.Needs |= readNeeds(pass, call)
 	case "Scoped":
 		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":

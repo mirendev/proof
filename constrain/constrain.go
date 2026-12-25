@@ -131,6 +131,46 @@ func AcquiresRead(func() *sync.RWMutex) {}
 // interfaces or func values, which could call back. It includes NoBlock, since a wait can last forever.
 func Terminates() {}
 
+// A Capability is a kind of authority over the world outside the program,
+// which a function reaches for itself rather than being handed: the real
+// clock, file system, network, environment, randomness or processes.
+type Capability uint8
+
+const (
+	// Clock reads or waits on the real clock, as time.Now, time.Sleep and
+	// timers do.
+	Clock Capability = 1 << iota
+	// Fs uses files, including os.Stdin, os.Stdout and os.Stderr.
+	Fs
+	// Net uses the network, including DNS.
+	Net
+	// Env reads or changes the environment or os.Args.
+	Env
+	// Random reads randomness that no seed controls, as math/rand's
+	// top-level functions and crypto/rand do.
+	Random
+	// Proc starts, signals, inspects or exits processes.
+	Proc
+)
+
+// Needs lists the capabilities that the function may reach, itself or
+// through what it calls; Needs() with none means it reaches none:
+//
+//	func (s *Store) Expire(now time.Time) {
+//		constrain.Needs()
+//		...
+//	}
+//
+// It bounds ambient authority: static calls, package variables such as
+// os.Stdout, functions used as values, and values the function converts to
+// interfaces, which carry their methods' needs. A call through an interface
+// or func value counts for nothing, since its caller chose the value, and
+// that is how a simulation hands code a fake clock or file system.
+//
+// In a func _() block, Needs sets the default for every function of the
+// package and its variable initializers. A function's own Needs replaces it.
+func Needs(caps ...Capability) {}
+
 // Where refines a named integer or string type, in a func _() block in the
 // type's package:
 //

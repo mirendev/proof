@@ -21,6 +21,7 @@ Work on one package at a time, and start where the code already states its rules
 - A named integer type whose values have a documented range, such as a slot number, a shard index or a port, gets `constrain.Where` in a `func _()` block, as in `constrain.Where(func(s Slot) bool { return 0 <= s && s < numSlots })`. Then every function that takes one may index with it, and each conversion and arithmetic result has to prove the range. The zero value must be in the range.
 - A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
 - Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.
+- A package whose tests run it under a deterministic simulation, with a fake clock, disk or network passed in as interfaces, gets `constrain.Needs()` in a `func _()` block. Then any direct `time.Now`, `os` file call, `net` call, environment read or unseeded randomness in it is flagged, and the few functions that build the real implementations get their own `constrain.Needs(constrain.Clock)` and the like.
 - Code a lock holder calls that may wait, such as an fsync or a write-ahead log's `Append`, but never takes a leveled lock gets `constrain.NoLock()`, or `NoLock` in its interface's `Method` contract.
 
 Don't write contracts for dependencies or for every function. proofvet infers effects, `Scoped` callbacks, nil-receiver preconditions and simple postconditions for functions without contracts, including those in other modules, and callers use them. Add a contract only where a caller needs a promise that inference doesn't give, or where the contract states an intent worth checking.
@@ -89,6 +90,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` and convert inside the loop, as in `for i := range numSlots { use(Slot(i)) }`, where the bound proves the conversion.
 - `TryLock`, locks passed as `sync.Locker`, and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
+- `Needs` charges a conversion to an interface with every method of the concrete type, so converting `*os.File` to `io.Writer` needs `Fs` even if only `Write` is called. It also charges `fmt.Println` and `log.Printf` with `Fs`, since they write to the process's standard streams.
 
 ## Finish
 

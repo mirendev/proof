@@ -80,6 +80,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `Method(i.M, constrain.NoLock, ...)` | What every implementation of an interface method must promise. Each conversion to the interface is checked. |
 | `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
+| `Needs(constrain.Clock, ...)` | The function reaches only these capabilities: `Clock`, `Fs`, `Net`, `Env`, `Random` and `Proc`. `Needs()` means none. |
 | `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |
 | `Trusted("reason")` | The function's contract is taken without proof. |
 
@@ -99,6 +100,8 @@ func _() {
 	constrain.Method(s.Record, constrain.NoBlock) // every Sink's Record must be NoBlock
 
 	constrain.Where(func(i Index) bool { return 0 <= i && i < 4096 }) // every Index is in range
+
+	constrain.Needs() // no function in this package reaches the clock, files, network, environment, randomness or processes
 }
 ```
 
@@ -118,6 +121,21 @@ func Next(i Index) Index {
 ```
 
 The zero value must meet the bounds, since Go makes zero values without a conversion, so `1 <= m && m <= 12` is refused. Generic code isn't checked against a `Where`, so instantiating a generic function, or a generic type with methods, with a refined type is flagged, except for standard library generics that only move values, such as `slices.Sort` and `slices.Contains`. A conversion between pointer types such as `(*Index)(&n)` is flagged too, since it would let code write an unchecked value that the other side reads.
+
+`Needs` is for code that a deterministic simulation drives, such as a storage engine whose tests replace the clock, disk and network. It bounds the authority a function reaches for itself: its static calls, the package variables it uses (such as `os.Stdout`), the functions it uses as values, and the values it converts to interfaces, which carry their methods' needs. A call through an interface or func value counts for nothing, because the caller chose the value. Code that takes a clock as an interface keeps `Needs()`, and the code that builds the real clock is charged for it:
+
+```go
+type Clock interface{ Now() time.Time }
+
+func (s *Store) Expire(c Clock) {
+	constrain.Needs()
+	cutoff := c.Now()      // fine: the caller chose c
+	_ = time.Since(cutoff) // flagged: Needs: calls time.Since, which needs Clock
+	fmt.Println(cutoff)    // flagged: Needs: calls fmt.Println, which needs Fs (through os.Stdout)
+}
+```
+
+What a function reaches is inferred for every package, including the standard library and other modules, and `proofreport` lists each place a package reaches a capability through another. Package variables that hold only data, such as a `time.Time` read at startup, carry nothing. Map iteration order, `select` and goroutine scheduling are other sources of nondeterminism that `Needs` doesn't cover.
 
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
@@ -184,7 +202,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
 - Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
 - A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
-- The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted.
+- The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted, and so is the capability table in [`passes/needs/table.go`](passes/needs/table.go), which says what `time`, `os`, `net`, `syscall`, `math/rand`, `crypto/rand` and similar packages reach instead of reading their bodies. Assembly outside those packages counts as reaching nothing, and a capability-carrying value stored into another package's variable is charged only to the code that stored it.
 
 ## Development
 
