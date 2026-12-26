@@ -1,0 +1,651 @@
+// Package owner checks ownership transfer and borrowed views.
+//
+// A call to a function that Takes a parameter ends the caller's use of the
+// argument: no later instruction on any path may use it, or anything sliced,
+// converted or field-addressed from it. A function that passes its own
+// parameter to such a call must declare Takes for it too.
+//
+// A call to a Borrowed method returns views into its receiver that are
+// valid until the next call or store that may change the receiver. No use
+// of one may follow such a change on any path, and none may be stored,
+// sent, captured or returned, which would keep it past the change. A
+// function that returns one must declare Borrowed itself.
+//
+// sync.Pool's Put takes its argument, and bufio and bytes methods such as
+// Scanner.Bytes and Buffer.Bytes are borrowed. Like the release pass, this
+// one reports only in packages that import constrain.
+//
+// Values are followed through SSA registers, so a variable that a closure
+// captures, or a view kept in a field and read back, isn't followed.
+package owner
+
+import (
+	"cmp"
+	"fmt"
+	"go/token"
+	"go/types"
+	"slices"
+	"strings"
+
+	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
+
+	"miren.dev/proof/passes/contract"
+	"miren.dev/proof/passes/effects"
+)
+
+var Analyzer = &analysis.Analyzer{
+	Name:     "owner",
+	Doc:      "check that taken values aren't used again and borrowed views don't outlive their lender",
+	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, effects.Infer},
+	Run:      run,
+}
+
+// stdTakes lists standard library functions that take a parameter, by the
+// parameter's index, counting the receiver as 0.
+var stdTakes = map[string][]int{
+	"(*sync.Pool).Put": {1},
+}
+
+// stdBorrowed lists standard library methods whose results borrow.
+var stdBorrowed = map[string]bool{
+	"(*bufio.Scanner).Bytes":    true,
+	"(*bufio.Reader).Peek":      true,
+	"(*bufio.Reader).ReadSlice": true,
+	"(*bufio.Reader).ReadLine":  true,
+	"(*bytes.Buffer).Bytes":     true,
+	"(*bytes.Buffer).Next":      true,
+}
+
+// stdKeepsViews lists standard library methods that change their receiver
+// but leave its views valid: bufio's Peek lasts until the next read, and
+// Discard doesn't overwrite the buffer.
+var stdKeepsViews = map[string]bool{
+	"(*bufio.Reader).Discard": true,
+}
+
+type checker struct {
+	pass *analysis.Pass
+	cres *contract.Result
+	inf  *effects.Inferences
+	out  []finding
+}
+
+type finding struct {
+	pos token.Pos
+	msg string
+}
+
+func run(pass *analysis.Pass) (any, error) {
+	report := false
+	for _, imp := range pass.Pkg.Imports() {
+		report = report || imp.Path() == "miren.dev/proof/constrain"
+	}
+	if !report {
+		return nil, nil
+	}
+	c := &checker{
+		pass: pass,
+		cres: pass.ResultOf[contract.Analyzer].(*contract.Result),
+		inf:  pass.ResultOf[effects.Infer].(*effects.Inferences),
+	}
+	for _, fn := range pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA).SrcFuncs {
+		c.function(fn)
+	}
+	slices.SortFunc(c.out, func(a, b finding) int { return cmp.Compare(a.pos, b.pos) })
+	for i, f := range c.out {
+		if i > 0 && f == c.out[i-1] {
+			continue
+		}
+		pass.Reportf(f.pos, "%s", f.msg)
+	}
+	return nil, nil
+}
+
+func (c *checker) reportf(pos token.Pos, format string, args ...any) {
+	c.out = append(c.out, finding{pos, fmt.Sprintf(format, args...)})
+}
+
+// callee returns the function a call reaches, statically or through an
+// interface's method.
+func callee(common *ssa.CallCommon) *types.Func {
+	if common.IsInvoke() {
+		return common.Method.Origin()
+	}
+	if fn := common.StaticCallee(); fn != nil {
+		if obj, ok := fn.Object().(*types.Func); ok {
+			return obj.Origin()
+		}
+	}
+	return nil
+}
+
+// arg returns the argument of a call at a contract's slot index.
+func arg(common *ssa.CallCommon, i int) ssa.Value {
+	if common.IsInvoke() {
+		if i == 0 {
+			return common.Value
+		}
+		i--
+	}
+	if i < len(common.Args) {
+		return common.Args[i]
+	}
+	return nil
+}
+
+func (c *checker) takes(fn *types.Func) []int {
+	if ct := c.cres.Contracts[fn]; ct != nil && len(ct.Takes) > 0 {
+		return ct.Takes
+	}
+	return stdTakes[fn.FullName()]
+}
+
+func (c *checker) borrowed(fn *types.Func) bool {
+	if ct := c.cres.Contracts[fn]; ct != nil && ct.Borrowed {
+		return true
+	}
+	return stdBorrowed[fn.FullName()]
+}
+
+func (c *checker) function(fn *ssa.Function) {
+	var own *contract.Contract
+	if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
+		own = c.cres.Contracts[obj]
+		if own != nil && own.Trusted != "" {
+			return
+		}
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(*ssa.Call)
+			if !ok {
+				continue
+			}
+			f := callee(call.Common())
+			if f == nil {
+				continue
+			}
+			for _, i := range c.takes(f) {
+				v := arg(call.Common(), i)
+				if v == nil {
+					continue
+				}
+				if _, ok := root(v).(*ssa.Const); !ok {
+					c.taken(fn, own, call, f, root(v))
+				}
+			}
+			if c.borrowed(f) {
+				c.borrow(fn, own, call, f)
+			}
+		}
+	}
+}
+
+// root returns what a value passed on is a view of: the slice it was cut
+// from, or the value it was converted from.
+func root(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+		case *ssa.ChangeInterface:
+			v = x.X
+		case *ssa.MakeInterface:
+			if !contract.Reference(x.X.Type()) {
+				return v // a new box, which owns a copy
+			}
+			v = x.X
+		case *ssa.Convert:
+			if !contract.Reference(x.X.Type()) {
+				return v
+			}
+			v = x.X
+		case *ssa.Slice:
+			v = x.X
+		default:
+			return v
+		}
+	}
+}
+
+// aliases returns the values that share roots' memory: the roots and what
+// is sliced, converted, field-addressed, indexed, asserted or merged from
+// them.
+func aliases(roots ...ssa.Value) map[ssa.Value]bool {
+	return closure(roots, true)
+}
+
+// closure returns roots and what is derived from them, through phis only
+// when phis is set.
+func closure(roots []ssa.Value, phis bool) map[ssa.Value]bool {
+	set := map[ssa.Value]bool{}
+	work := slices.Clone(roots)
+	for _, r := range roots {
+		set[r] = true
+	}
+	for len(work) > 0 {
+		v := work[len(work)-1]
+		work = work[:len(work)-1]
+		refs := v.Referrers()
+		if refs == nil {
+			continue
+		}
+		for _, r := range *refs {
+			w, ok := derived(r, v)
+			if _, phi := r.(*ssa.Phi); phi && !phis {
+				ok = false
+			}
+			if ok && !set[w] {
+				set[w] = true
+				work = append(work, w)
+			}
+		}
+	}
+	return set
+}
+
+// derived returns the value r makes that shares v's memory, if it makes one.
+func derived(r ssa.Instruction, v ssa.Value) (ssa.Value, bool) {
+	switch x := r.(type) {
+	case *ssa.ChangeType, *ssa.ChangeInterface, *ssa.MakeInterface, *ssa.Phi, *ssa.SliceToArrayPointer:
+		return x.(ssa.Value), true
+	case *ssa.Convert:
+		return x, contract.Reference(x.Type())
+	case *ssa.Slice:
+		return x, x.X == v
+	case *ssa.FieldAddr:
+		return x, x.X == v
+	case *ssa.IndexAddr:
+		return x, x.X == v
+	case *ssa.TypeAssert:
+		return x, x.X == v && contract.Reference(x.AssertedType)
+	}
+	return nil, false
+}
+
+// uses reports whether instr reads or writes through a value in set. Making
+// another alias isn't a use, and neither is reading a slice's len or cap.
+func uses(instr ssa.Instruction, set map[ssa.Value]bool) bool {
+	switch x := instr.(type) {
+	case *ssa.DebugRef:
+		return false
+	case *ssa.Call:
+		if b, ok := x.Call.Value.(*ssa.Builtin); ok && (b.Name() == "len" || b.Name() == "cap") {
+			return false
+		}
+	}
+	if v, ok := instr.(ssa.Value); ok {
+		for _, o := range instr.Operands(nil) {
+			if *o != nil && set[*o] {
+				if _, ok := derived(instr, *o); ok && set[v] {
+					return false
+				}
+				return true
+			}
+		}
+		return false
+	}
+	for _, o := range instr.Operands(nil) {
+		if *o != nil && set[*o] {
+			return true
+		}
+	}
+	return false
+}
+
+// walk visits the instructions that can run after start before def runs
+// again. Along each path it passes step the values that hold what roots
+// refer to there, and a flag that step sets and that stays set further
+// along the path. A phi holds it on a path only if its value along the edge
+// taken does, so a variable that loop reassigns from a fresh value lets the
+// old one go. Each block is visited at most once per state.
+func walk(start, def ssa.Instruction, roots []ssa.Value, step func(instr ssa.Instruction, set map[ssa.Value]bool, flag bool) bool) {
+	type state struct {
+		flag bool
+		live string // the phis that hold it, by name, sorted
+	}
+	sets := map[string]map[ssa.Value]bool{}
+	setOf := func(live string) map[ssa.Value]bool {
+		if set, ok := sets[live]; ok {
+			return set
+		}
+		vs := slices.Clone(roots)
+		if live != "" {
+			names := strings.Split(live, ",")
+			for _, b := range start.Parent().Blocks {
+				for _, instr := range b.Instrs {
+					if phi, ok := instr.(*ssa.Phi); ok && slices.Contains(names, phi.Name()) {
+						vs = append(vs, phi)
+					}
+				}
+			}
+		}
+		set := closure(vs, false)
+		sets[live] = set
+		return set
+	}
+	const maxVisits = 4096
+	visits := 0
+	seen := map[*ssa.BasicBlock]map[state]bool{}
+	var scan func(b *ssa.BasicBlock, from int, st state)
+	scan = func(b *ssa.BasicBlock, from int, st state) {
+		set := setOf(st.live)
+		for _, instr := range b.Instrs[from:] {
+			if instr == def {
+				return // a new instance from here on
+			}
+			if _, ok := instr.(*ssa.Phi); ok {
+				continue // handled on the edge into b
+			}
+			st.flag = step(instr, set, st.flag)
+		}
+		for _, s := range b.Succs {
+			i := slices.Index(s.Preds, b)
+			live := []string{}
+			if st.live != "" {
+				live = strings.Split(st.live, ",")
+			}
+			for _, instr := range s.Instrs {
+				phi, ok := instr.(*ssa.Phi)
+				if !ok {
+					break
+				}
+				live = slices.DeleteFunc(live, func(n string) bool { return n == phi.Name() })
+				if set[phi.Edges[i]] {
+					live = append(live, phi.Name())
+				}
+			}
+			slices.Sort(live)
+			next := state{st.flag, strings.Join(live, ",")}
+			if seen[s] == nil {
+				seen[s] = map[state]bool{}
+			}
+			if seen[s][next] || visits >= maxVisits {
+				continue
+			}
+			seen[s][next] = true
+			visits++
+			scan(s, 0, next)
+		}
+	}
+	b := start.Block()
+	scan(b, slices.Index(b.Instrs, start)+1, state{})
+}
+
+// defOf returns the instruction that defines v, or nil for a parameter, a
+// free variable, a global or a constant, which nothing redefines.
+func defOf(v ssa.Value) ssa.Instruction {
+	if i, ok := v.(ssa.Instruction); ok {
+		return i
+	}
+	return nil
+}
+
+func line(pass *analysis.Pass, pos token.Pos) int {
+	return pass.Fset.Position(pos).Line
+}
+
+func at(instr ssa.Instruction, fallback token.Pos) token.Pos {
+	if p := instr.Pos(); p.IsValid() {
+		return p
+	}
+	return fallback
+}
+
+// taken checks a call that takes r: nothing may use it or its aliases
+// after the call, and a parameter taken must be declared taken.
+func (c *checker) taken(fn *ssa.Function, own *contract.Contract, call *ssa.Call, f *types.Func, r ssa.Value) {
+	if p, ok := r.(*ssa.Parameter); ok && fn.Parent() == nil {
+		i := slices.Index(fn.Params, p)
+		if own == nil || !slices.Contains(own.Takes, i) {
+			c.reportf(call.Pos(), "passes %s to %s, which takes it; declare constrain.Takes(%s)", p.Name(), f.Name(), p.Name())
+		}
+	}
+	first := token.NoPos
+	walk(call, defOf(r), []ssa.Value{r}, func(instr ssa.Instruction, set map[ssa.Value]bool, _ bool) bool {
+		if uses(instr, set) {
+			if p := at(instr, call.Pos()); !first.IsValid() || p < first {
+				first = p
+			}
+		}
+		return false
+	})
+	if first.IsValid() {
+		c.reportf(first, "uses a value after passing it to %s at line %d, which takes it", f.Name(), line(c.pass, call.Pos()))
+	}
+}
+
+// borrow checks the views a call of a Borrowed method returns.
+func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Call, f *types.Func) {
+	var views []ssa.Value
+	if call.Call.Signature().Results().Len() == 1 {
+		views = append(views, call)
+	} else if refs := call.Referrers(); refs != nil {
+		for _, r := range *refs {
+			if e, ok := r.(*ssa.Extract); ok && contract.Borrows(e.Type()) {
+				views = append(views, e)
+			}
+		}
+	}
+	if len(views) == 0 {
+		return
+	}
+	lender := key(arg(&call.Call, 0))
+	set := aliases(views...)
+	ownBorrowed := false
+	if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
+		ownBorrowed = c.borrowed(obj)
+	}
+	// A view of a variable this function made, or of a value a call
+	// returned, as bufio.NewScanner does, stays valid unless this function
+	// changes it later, as long as it doesn't hand the value on.
+	local := false
+	switch lender.v.(type) {
+	case *ssa.Alloc, *ssa.Call:
+		local = lender.path == "" && !escapes(lender.v)
+	}
+	for v := range set {
+		refs := v.Referrers()
+		if refs == nil {
+			continue
+		}
+		for _, r := range *refs {
+			if what := keeps(r, v, ownBorrowed); what != "" && (!local || c.changedAfter(r, call, lender)) {
+				c.reportf(at(r, call.Pos()), "%s a view from %s, which is valid only until %s changes; copy what it keeps, as with bytes.Clone", what, f.Name(), recvName(call))
+			}
+		}
+	}
+	first := token.NoPos
+	walk(call, call, views, func(instr ssa.Instruction, set map[ssa.Value]bool, changed bool) bool {
+		// A Borrowed method's return hands the view on; the method
+		// itself says how long it lasts.
+		if _, ret := instr.(*ssa.Return); ret && ownBorrowed {
+			return changed || c.changes(instr, lender)
+		}
+		if changed && uses(instr, set) {
+			if p := at(instr, call.Pos()); !first.IsValid() || p < first {
+				first = p
+			}
+		}
+		return changed || c.changes(instr, lender)
+	})
+	if first.IsValid() {
+		c.reportf(first, "uses a view from %s at line %d after a call that may change %s", f.Name(), line(c.pass, call.Pos()), recvName(call))
+	}
+}
+
+func recvName(call *ssa.Call) string {
+	if v := arg(&call.Call, 0); v != nil {
+		if p, ok := root(v).(*ssa.Parameter); ok {
+			return p.Name()
+		}
+	}
+	return "its receiver"
+}
+
+// changedAfter reports whether a change to lender can run after r, before
+// call runs again.
+func (c *checker) changedAfter(r, call ssa.Instruction, lender lkey) bool {
+	changed := false
+	walk(r, call, nil, func(instr ssa.Instruction, _ map[ssa.Value]bool, _ bool) bool {
+		changed = changed || c.changes(instr, lender)
+		return false
+	})
+	return changed
+}
+
+// escapes reports whether a variable's address leaves the function, where
+// other code could change it later: stored, sent, captured, returned or
+// handed to a goroutine.
+func escapes(lender ssa.Value) bool {
+	for v := range aliases(lender) {
+		refs := v.Referrers()
+		if refs == nil {
+			continue
+		}
+		for _, r := range *refs {
+			if keeps(r, v, false) != "" {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// keeps returns how r keeps v past its lender's next change, or "".
+func keeps(r ssa.Instruction, v ssa.Value, ownBorrowed bool) string {
+	switch x := r.(type) {
+	case *ssa.Store:
+		if x.Val == v && !argsArray(x.Addr) {
+			return "stores"
+		}
+	case *ssa.MapUpdate:
+		if x.Value == v || x.Key == v {
+			return "stores"
+		}
+	case *ssa.Send:
+		if x.X == v {
+			return "sends"
+		}
+	case *ssa.MakeClosure:
+		if slices.Contains(x.Bindings, v) {
+			return "captures"
+		}
+	case *ssa.Go:
+		return "starts a goroutine with"
+	case *ssa.Defer:
+		return "defers a call with"
+	case *ssa.Return:
+		if !ownBorrowed {
+			return "returns, without declaring constrain.Borrowed,"
+		}
+	}
+	return ""
+}
+
+// argsArray reports whether addr is an element of the array Go builds for
+// a variadic call's arguments, which the call only reads, unless it is
+// append, which keeps them.
+func argsArray(addr ssa.Value) bool {
+	ia, ok := addr.(*ssa.IndexAddr)
+	if !ok {
+		return false
+	}
+	alloc, ok := ia.X.(*ssa.Alloc)
+	if !ok {
+		return false
+	}
+	for _, r := range *alloc.Referrers() {
+		switch r := r.(type) {
+		case *ssa.IndexAddr:
+		case *ssa.Slice:
+			for _, u := range *r.Referrers() {
+				call, ok := u.(*ssa.Call)
+				if !ok {
+					return false
+				}
+				if b, ok := call.Call.Value.(*ssa.Builtin); ok && b.Name() == "append" {
+					return false
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// A lkey names a lender: a value, or a field path read from one.
+type lkey struct {
+	v    ssa.Value
+	path string
+}
+
+// key names v as a lender, seeing through conversions and loads of fields,
+// so that two loads of s.sc name the same scanner.
+func key(v ssa.Value) lkey {
+	path := ""
+	for {
+		switch x := v.(type) {
+		case *ssa.ChangeType:
+			v = x.X
+			continue
+		case *ssa.MakeInterface:
+			v = x.X
+			continue
+		case *ssa.UnOp:
+			if fa, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL {
+				path = fmt.Sprintf(".%d*%s", fa.Field, path)
+				v = fa.X
+				continue
+			}
+		case *ssa.FieldAddr:
+			path = fmt.Sprintf(".%d%s", x.Field, path)
+			v = x.X
+			continue
+		}
+		return lkey{v, path}
+	}
+}
+
+// changes reports whether instr may change the lender: a call that is
+// handed it, or a store into it, unless the callee promises NoWrite.
+func (c *checker) changes(instr ssa.Instruction, lender lkey) bool {
+	if lender.v == nil {
+		return false
+	}
+	switch x := instr.(type) {
+	case *ssa.Store:
+		// A store inside the lender's memory, such as into one of its
+		// fields; storing over the field that holds it leaves the old
+		// lender as it was.
+		k := key(x.Addr)
+		return k.v == lender.v && strings.HasPrefix(k.path, lender.path)
+	case *ssa.Defer:
+		return false // it runs at the return, after every use
+	case ssa.CallInstruction:
+		// A call handed the lender, or what holds it.
+		common := x.Common()
+		reaches := func(v ssa.Value) bool {
+			k := key(v)
+			return k.v == lender.v && strings.HasPrefix(lender.path, k.path)
+		}
+		touches := common.IsInvoke() && reaches(common.Value)
+		for _, a := range common.Args {
+			touches = touches || reaches(a)
+		}
+		if !touches {
+			return false
+		}
+		if b, ok := common.Value.(*ssa.Builtin); ok {
+			return b.Name() != "len" && b.Name() != "cap"
+		}
+		if f := callee(common); f != nil && (f.Pkg() == nil || f.Pkg().Path() != "miren.dev/proof/constrain") {
+			return !c.inf.NoWrite(f) && !stdKeepsViews[f.FullName()]
+		}
+		return callee(common) == nil
+	}
+	return false
+}

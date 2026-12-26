@@ -83,6 +83,8 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
 | `Cancelable(ctx)` | The function stops waiting once `ctx` ends: every channel operation, `select`, `WaitGroup` or `Cond` wait and `time.Sleep` in it, its callees and the goroutines it starts waits on `ctx.Done()`, a derived context's, or a timer. Mutexes don't count. |
 | `MustRelease(tx.Commit, tx.Rollback)` | In a `func _()` block: code that gets a value of the type must release it with one of these methods on every path. Files, `database/sql` rows, statements, transactions and connections, and network connections and listeners follow the same rule. |
+| `Takes(b)` | The function takes ownership of parameter `b`, as a pool's `Put` does. A caller must not use the argument, or anything it sliced or converted from it, after the call on any path, and a function that passes its own parameter on must declare `Takes` too. `sync.Pool`'s `Put` follows the same rule. |
+| `Borrowed()` | The method's slice, pointer and map results are views into its receiver, valid until the next call or store that may change it. A caller must not use one after that, or keep one past it by storing, sending, capturing or returning it. `bufio.Scanner.Bytes`, `bytes.Buffer.Bytes` and `Next`, and `bufio.Reader`'s `Peek`, `ReadSlice` and `ReadLine` follow the same rule. |
 | `Needs(constrain.Clock, ...)` | The function reaches only these capabilities: `Clock`, `Fs`, `Net`, `Env`, `Random` and `Proc`. `Needs()` means none. |
 | `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |
 | `Trusted("reason")` | The function's contract is taken without proof. |
@@ -175,6 +177,20 @@ func (s *Store) Put(k, v []byte) error {
 
 Which functions hand over a value, such as a constructor around `os.Open`, and which take one, such as a helper that closes an `io.Closer`, is inferred in every package. Using a value after releasing it, and releasing it twice, aren't checked.
 
+In packages that import `constrain`, a value passed to a function that `Takes` it, and a view a `Borrowed` method returns, are followed along every path:
+
+```go
+func Lines(r io.Reader) (out [][]byte) {
+	sc := bufio.NewScanner(r)
+	for sc.Scan() {
+		out = append(out, sc.Bytes()) // flagged: stores a view from Bytes, which is valid only until its receiver changes
+	}
+	return out
+}
+```
+
+A view of a buffer the function made itself stays valid until the function changes it again, so `return buf.Bytes()` at the end of an encoder is fine. A loop that reads a fresh view into the same variable lets the old one go. A call counts as changing the lender unless it promises or is inferred `NoWrite`, and a call handed the struct that holds the lender counts too.
+
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
 ## Code without contracts
@@ -240,6 +256,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
 - Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
 - A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
+- `Takes` and `Borrowed` follow values through SSA registers: a variable a closure captures, or a view stored in a field and read back, isn't followed. A view of a value a call returned, as from `bufio.NewScanner`, counts as the caller's own, so a getter that returns a shared buffer is missed.
 - The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted, and so are the release tables in [`passes/release/release.go`](passes/release/release.go), the wait table in [`passes/cancel/cancel.go`](passes/cancel/cancel.go) and the capability table in [`passes/needs/table.go`](passes/needs/table.go), which says what `time`, `os`, `net`, `syscall`, `math/rand`, `crypto/rand` and similar packages reach instead of reading their bodies. Assembly outside those packages counts as reaching nothing, and a capability-carrying value stored into another package's variable is charged only to the code that stored it.
 
 ## Development

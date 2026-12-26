@@ -77,6 +77,12 @@ type Contract struct {
 	// Cancelable is 1 plus the index of the context parameter that a
 	// Cancelable clause names, counting the receiver as 0, or 0 without one.
 	Cancelable int
+	// Takes lists the parameters that a Takes clause names, counting the
+	// receiver as 0, in order.
+	Takes []int
+	// Borrowed marks a method whose reference results borrow from its
+	// receiver.
+	Borrowed bool
 }
 
 func (*Contract) AFact() {}
@@ -129,6 +135,12 @@ func (c *Contract) String() string {
 	}
 	if c.Cancelable > 0 {
 		s += fmt.Sprintf(" cancelable=%d", c.Cancelable-1)
+	}
+	if len(c.Takes) > 0 {
+		s += fmt.Sprintf(" takes=%v", c.Takes)
+	}
+	if c.Borrowed {
+		s += " borrowed"
 	}
 	return s + ")"
 }
@@ -328,6 +340,10 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		c.Needs |= readNeeds(pass, call)
 	case "Cancelable":
 		readCancelable(pass, fnSig, c, call)
+	case "Takes":
+		readTakes(pass, fnSig, c, call)
+	case "Borrowed":
+		readBorrowed(pass, fnSig, c, call)
 	case "Scoped":
 		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":

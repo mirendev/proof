@@ -284,3 +284,23 @@ func _() {
 	constrain.MustRelease(s.Reset) // want `constrain.MustRelease needs a type declared in this package`
 	constrain.MustRelease()        // want `constrain.MustRelease needs at least one method`
 }
+
+func Owns(b []byte, n int, m map[int]int, s string) []byte { // want Owns:`takes=\[0 2\]`
+	constrain.Takes(b)
+	constrain.Takes(m)
+	constrain.Takes(b)      // want `constrain.Takes names b twice`
+	constrain.Takes(n)      // want `needs a parameter of pointer, slice, map, channel or interface type, and n is int`
+	constrain.Takes(global) // want `constrain.Takes needs a parameter or the receiver`
+	constrain.Borrowed()    // want `constrain.Borrowed needs a method`
+	return b
+}
+
+func (t *T) View() []int { // want View:`borrowed`
+	constrain.Borrowed()
+	return t.xs
+}
+
+func (t *T) Count() (int, string) { // want Count:`contract\( trusted=""`
+	constrain.Borrowed() // want `needs a result of slice, pointer or map type`
+	return 0, ""
+}

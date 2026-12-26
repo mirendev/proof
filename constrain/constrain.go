@@ -208,6 +208,29 @@ func Needs(caps ...Capability) {}
 // locks. Calls through interfaces and func values are taken not to wait.
 func Cancelable(ctx context.Context) {}
 
+// Takes states that the function takes ownership of param, a parameter or
+// the receiver of reference type, such as a buffer handed back to a pool:
+//
+//	func (p *BufPool) Put(b []byte) {
+//		constrain.Takes(b)
+//		...
+//	}
+//
+// After a call, the caller must not use the argument again, or anything it
+// sliced, converted or took the address of a field from, on any path. A
+// function that passes one of its own parameters to such a call must declare
+// Takes for it too. sync.Pool's Put takes its argument.
+func Takes[T any](param T) {}
+
+// Borrowed states that the method's slice, pointer and map results borrow
+// from its receiver, as bufio.Scanner's Bytes does: they are valid only until
+// the next call or store that may change the receiver. A caller must not use
+// one after that, nor keep it past it by storing, sending, capturing or
+// returning it; it copies what it keeps, as with bytes.Clone. A function that
+// returns one must declare Borrowed too. Calls that promise NoWrite, such as
+// another Bytes, don't end it.
+func Borrowed() {}
+
 // MustRelease states that code which gets a value of a type must release
 // it, in a func _() block in the type's package:
 //
