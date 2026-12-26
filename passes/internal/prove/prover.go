@@ -331,8 +331,6 @@ func add(a, b int64) (int64, bool) {
 }
 
 func sub(a, b int64) (int64, bool) {
-	if b == math.MinInt64 {
-		return 0, false
-	}
-	return add(a, -b)
+	d := a - b
+	return d, (b >= 0) == (d <= a)
 }

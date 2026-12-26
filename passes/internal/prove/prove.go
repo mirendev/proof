@@ -66,18 +66,19 @@ type Diag struct {
 
 // Check proves fn's obligations: the Requires of what it calls, own's Ensures
 // when fn is the function that own belongs to, the absence of implicit panics
-// when noPanic is set, and that its loops end when terminates is set. own is
-// nil for a closure.
+// when noPanic is set, that its loops end when terminates is set, and that
+// its integer operations don't wrap when noOverflow is set. own is nil for a
+// closure.
 //
 // It also proves that every value fn makes of a refined type meets the
 // type's Where. NoPanic and Holds don't, since inference asks about panics
 // and results, and obligations reports the Where findings.
-func (p *Prover) Check(fn *ssa.Function, own *contract.Contract, noPanic, terminates bool) []Diag {
-	return p.check(fn, own, noPanic, terminates, true)
+func (p *Prover) Check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, noOverflow bool) []Diag {
+	return p.check(fn, own, noPanic, terminates, noOverflow, true)
 }
 
-func (p *Prover) check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, refine bool) []Diag {
-	a := &analyzer{Prover: p, fn: fn, own: own, noPanic: noPanic, terminates: terminates, refine: refine, rejected: map[hypKey]bool{}}
+func (p *Prover) check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, noOverflow, refine bool) []Diag {
+	a := &analyzer{Prover: p, fn: fn, own: own, noPanic: noPanic, terminates: terminates, noOverflow: noOverflow, refine: refine, rejected: map[hypKey]bool{}}
 	return a.analyze()
 }
 
@@ -89,7 +90,7 @@ func (p *Prover) NoPanic(fn *ssa.Function, own *contract.Contract) bool {
 	if own != nil {
 		own = &contract.Contract{Requires: own.Requires}
 	}
-	return len(p.check(fn, own, true, false, false)) == 0
+	return len(p.check(fn, own, true, false, false, false)) == 0
 }
 
 // Holds reports, for each of ensures, whether it holds at every return of
@@ -114,6 +115,7 @@ type analyzer struct {
 	own        *contract.Contract // nil for closures
 	noPanic    bool
 	terminates bool
+	noOverflow bool
 	refine     bool // prove the Where of each refined value fn makes
 	rejected   map[hypKey]bool
 	// The bound from the entry edges can be too tight to be inductive, as
@@ -226,7 +228,7 @@ func (a *analyzer) analyze() []Diag {
 
 // needed reports whether the function has anything to prove.
 func (a *analyzer) needed() bool {
-	if a.noPanic || a.terminates || (a.own != nil && len(a.own.Ensures) > 0) {
+	if a.noPanic || a.terminates || a.noOverflow || (a.own != nil && len(a.own.Ensures) > 0) {
 		return true
 	}
 	for _, b := range a.fn.Blocks {
@@ -381,8 +383,16 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 		var lt, gt facts
 		lt.le(x, y, -1)
 		gt.le(y, x, -1)
-		if len(lt.diffs) > 0 && len(gt.diffs) > 0 {
+		// No value is below math.MinInt64, so x != MinInt64 leaves only x
+		// above it, though x < MinInt64 has no constant to state it.
+		minInt := func(l lin) bool { return l.t == zero && l.k == math.MinInt64 }
+		switch {
+		case len(lt.diffs) > 0 && len(gt.diffs) > 0:
 			f.ors = append(f.ors, []facts{lt, gt})
+		case minInt(y) && x.k == 0:
+			f.concat(gt)
+		case minInt(x) && y.k == 0:
+			f.concat(lt)
 		}
 	}
 }
@@ -879,6 +889,9 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 		}
 		if a.refine {
 			a.refinement(ctx, instr, &local)
+		}
+		if a.noOverflow {
+			a.overflow(ctx, instr)
 		}
 	}
 	a.local[b] = local

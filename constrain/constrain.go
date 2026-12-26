@@ -134,6 +134,12 @@ func AcquiresRead(func() *sync.RWMutex) {}
 // interfaces or func values, which could call back. It includes NoBlock, since a wait can last forever.
 func Terminates() {}
 
+// NoOverflow states that no integer +, -, *, <<, unary minus or signed
+// division in the function or its closures wraps, and that no conversion
+// between integer types loses a value. It covers only the function's own
+// code, not what it calls, so a hash that wraps on purpose can sit beside it.
+func NoOverflow() {}
+
 // A Capability is a kind of authority over the world outside the program,
 // which a function reaches for itself rather than being handed: the real
 // clock, file system, network, environment, randomness or processes.

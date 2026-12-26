@@ -285,6 +285,10 @@ func effectArgs(pass *analysis.Pass, name string, args []ast.Expr) Effect {
 			pass.Reportf(arg.Pos(), "%s can't promise Terminates, because a call through it could recurse", name)
 			continue
 		}
+		if e == NoOverflow {
+			pass.Reportf(arg.Pos(), "%s can't promise NoOverflow, which describes only a function's own arithmetic", name)
+			continue
+		}
 		all |= e
 	}
 	return all

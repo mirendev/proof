@@ -60,3 +60,10 @@ func Loopy(n int) int {
 	g := func() int { return Loopy(n - 1) } // want `calls Loopy, which can call Loopy again`
 	return g()
 }
+
+// NoOverflow is about the function's own arithmetic, so it asks nothing of
+// what it calls.
+func Wraps(n int) int {
+	constrain.NoOverflow()
+	return Plain(n)
+}

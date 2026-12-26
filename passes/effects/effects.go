@@ -345,10 +345,10 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, fn := range ssaRes.SrcFuncs {
 		obj, _ := fn.Object().(*types.Func)
 		c := cres.Contracts[obj]
-		if c == nil || c.Effects&^contract.NoLock == 0 || c.Trusted != "" {
+		if c == nil || c.Effects&^elsewhere == 0 || c.Trusted != "" {
 			continue
 		}
-		check(res, cres, fn, c.Effects&^contract.NoLock, rep, nil)
+		check(res, cres, fn, c.Effects&^elsewhere, rep, nil)
 	}
 	res.Recursive = recursion(pass, res, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -1059,7 +1059,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		arg = ct.X
 	}
 	want &^= contract.Scoped // a promise of the callee, not of what is passed
-	want &^= contract.NoLock // proved by the locks pass
+	want &^= elsewhere
 	if want == 0 {
 		return
 	}
@@ -1109,10 +1109,14 @@ func contracted(cres *contract.Result, t types.Type) *types.Func {
 }
 
 // contractOf returns the effects that fn's contract promises and this pass
-// proves. NoLock is left to the locks pass.
+// proves.
 func contractOf(cres *contract.Result, fn *types.Func) contract.Effect {
-	return declaredEffects(cres, fn) &^ contract.NoLock
+	return declaredEffects(cres, fn) &^ elsewhere
 }
+
+// elsewhere holds the effects that other passes prove: NoLock the locks
+// pass, and NoOverflow obligations, which asks nothing of callees.
+const elsewhere = contract.NoLock | contract.NoOverflow
 
 // declaredEffects returns every effect that fn's contract promises.
 func declaredEffects(cres *contract.Result, fn *types.Func) contract.Effect {

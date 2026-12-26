@@ -75,6 +75,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `NoAlloc()` | No heap allocation. |
 | `NoWrite()` | No writes to memory that existed before the call. Callers keep what they knew about fields across the call. |
 | `Terminates()` | Every call returns: every loop has a counter that each pass moves by at least 1, and there is no recursion. |
+| `NoOverflow()` | No integer `+`, `-`, `*`, `<<`, unary minus or signed division in the function or its closures wraps, and no integer conversion loses a value. Unlike the effects above, it covers only the function's own code, not its callees, and `Method` and `Func` can't promise it. |
 | `Holds(func() *sync.Mutex { return &x.mu })`, `HoldsRead` | The caller holds this lock. |
 | `Acquires`, `AcquiresRead`, `Releases`, `ReleasesRead` | The function returns holding, or having released, this lock. Use these for lock wrappers. |
 | `Method(i.M, constrain.NoLock, ...)` | What every implementation of an interface method must promise. Each conversion to the interface is checked. |

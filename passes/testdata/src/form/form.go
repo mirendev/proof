@@ -124,6 +124,7 @@ type Ender interface {
 func _() {
 	var e Ender
 	constrain.Method(e.End, constrain.NoBlock, constrain.Terminates) // want `constrain.Method can't promise Terminates, because a call through it could recurse`
+	constrain.Method(e.End, constrain.NoOverflow)                    // want `constrain.Method can't promise NoOverflow, which describes only a function's own arithmetic`
 }
 
 func Funcs(f func(), n int) { // want Funcs:`func0=NoBlock`

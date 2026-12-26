@@ -1,7 +1,8 @@
 // Package obligations proves that callers establish their callees' Requires,
 // that every return meets the function's Ensures, and that a NoPanic function
 // has no implicit panic: an index or slice out of range, a division by zero, a
-// negative shift, a nil dereference or a write to a nil map.
+// negative shift, a nil dereference or a write to a nil map. A NoOverflow
+// function's integer operations and conversions must not wrap.
 //
 // The prover in passes/internal/prove does the work. A goal that it can't
 // prove is an error, so a function either proves its obligations or states
@@ -25,7 +26,7 @@ import (
 
 var Analyzer = &analysis.Analyzer{
 	Name:     "obligations",
-	Doc:      "prove Requires at each call, Ensures at each return, and that NoPanic functions have no implicit panics",
+	Doc:      "prove Requires at each call, Ensures at each return, that NoPanic functions have no implicit panics, and that NoOverflow functions don't wrap",
 	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, effects.Infer},
 	Run:      run,
 }
@@ -40,7 +41,7 @@ func run(pass *analysis.Pass) (any, error) {
 	// variables, which can call functions with Requires and make refined
 	// values too.
 	if init := ssaRes.Pkg.Func("init"); init != nil {
-		for _, d := range p.Check(init, nil, false, false) {
+		for _, d := range p.Check(init, nil, false, false, false) {
 			pass.Reportf(d.Pos, "%s", d.Msg)
 		}
 	}
@@ -63,7 +64,8 @@ func run(pass *analysis.Pass) (any, error) {
 		}
 		noPanic := c != nil && c.Effects&contract.NoPanic != 0
 		terminates := c != nil && c.Effects&contract.Terminates != 0
-		for _, d := range p.Check(fn, own, noPanic, terminates) {
+		noOverflow := c != nil && c.Effects&contract.NoOverflow != 0
+		for _, d := range p.Check(fn, own, noPanic, terminates, noOverflow) {
 			pass.Reportf(d.Pos, "%s", d.Msg)
 		}
 	}
