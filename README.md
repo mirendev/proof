@@ -251,6 +251,8 @@ The analyzers are in [`passes/`](passes): `contract` reads contracts, `effects` 
 
 [`corpus/`](corpus) runs `proofvet` over the standard library and popular modules and compares the findings with a committed baseline. `go run .` checks that code without contracts gets no findings. `go run . -probe NoPanic` gives every function `NoPanic`, which runs the prover on real code; its findings measure what can't be proved without contracts, not bugs.
 
+Neither run can catch a false proof, which shows up as a missing finding, so `go run . -mutate 20` looks for them. It takes 20 functions per module that prove `NoPanic`, makes an edit to each that should break the proof, and checks that the edit gets a finding. The edits index one past the checked bound (`s[i]` to `s[(i)+1]`), disable a bounds or nil check that returns early, run the body of one unconditionally, or let a loop whose counter indexes run once more. An edit that still proves, called a surviving mutant, is either equivalent to the original, because the code has slack, or a false proof. [`corpus/baseline/mutate-NoPanic.txt`](corpus/baseline/mutate-NoPanic.txt) lists the survivors, each checked by hand, so a new one means a prover change needs a look. Run it after changing the prover.
+
 ## License
 
 proof is licensed under the [Apache License 2.0](LICENSE).

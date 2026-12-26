@@ -11,6 +11,15 @@
 //	go run . -probe NoPanic   # probe mode, compared with baseline/probe-NoPanic.txt
 //	go run . -update          # rewrite the baseline
 //	go run . -only x/sync     # modules whose path contains x/sync
+//	go run . -mutate 20       # break 20 proofs per module, compared with baseline/mutate-NoPanic.txt
+//
+// The corpus can't catch a false proof, which shows up as a missing finding.
+// With -mutate it looks for them: it runs the probe, takes functions that
+// prove, makes edits that must break a proof, such as indexing one past the
+// checked bound or disabling a guard, and checks that each edit, a mutant,
+// gets a finding in its function. A mutant that survives is either
+// equivalent to the original, as when the code has slack, or a false proof,
+// and a person decides which. The baseline lists the survivors.
 //
 // It exits 1 when a package fails to analyze, such as on a panic, or when the
 // findings differ from the baseline.
@@ -35,6 +44,7 @@ var (
 	probe  = flag.String("probe", "", "effects to give every function, such as NoPanic")
 	only   = flag.String("only", "", "run only modules whose path contains this")
 	update = flag.Bool("update", false, "rewrite the baseline instead of comparing with it")
+	mutate = flag.Int("mutate", 0, "break this many proofs per module and check that each is caught")
 )
 
 func main() {
@@ -46,6 +56,10 @@ func main() {
 	mods, err := modules()
 	if err != nil {
 		fail(err)
+	}
+	if *mutate > 0 {
+		runMutants(tool, mods)
+		return
 	}
 	var lines []string
 	failed := false
@@ -66,12 +80,24 @@ func main() {
 		}
 		lines = append(lines, r.lines(mod)...)
 	}
-	slices.Sort(lines)
 	base := filepath.Join("baseline", "normal.txt")
 	if *probe != "" {
 		base = filepath.Join("baseline", "probe-"+strings.ReplaceAll(*probe, ",", "-")+".txt")
 	}
+	if compare(base, lines) {
+		failed = true
+	}
+	if failed {
+		os.Exit(1)
+	}
+}
+
+// compare checks lines against the baseline at base, or rewrites it with
+// -update, and reports whether they differ.
+func compare(base string, lines []string) bool {
+	slices.Sort(lines)
 	got := strings.Join(lines, "\n") + "\n"
+	failed := false
 	if *update {
 		if *only != "" {
 			fail(fmt.Errorf("-update needs every module; drop -only"))
@@ -86,9 +112,7 @@ func main() {
 		fmt.Printf("findings differ from %s:\n%s", base, d)
 		failed = true
 	}
-	if failed {
-		os.Exit(1)
-	}
+	return failed
 }
 
 func fail(err error) {
@@ -172,7 +196,9 @@ func packages(mod string) (pkgs []string, skipped int, err error) {
 }
 
 type result struct {
-	kinds    map[string]int // analyzer: message shape, to count
+	kinds    map[string]int      // analyzer: message shape, to count
+	posns    []string            // where each finding is, as file:line:column
+	byPkg    map[string][]string // posns by the package go vet reports them in
 	failures []string
 }
 
@@ -195,8 +221,8 @@ func (r result) lines(mod string) []string {
 // vet runs proofvet over pkgs with go vet -json, which prints a JSON object of
 // findings per package on stdout, holding an error for an analyzer that
 // failed. Anything on stderr, such as a panic, is a failure too.
-func vet(tool string, pkgs []string) result {
-	r := result{kinds: map[string]int{}}
+func vet(tool string, pkgs []string, extra ...string) result {
+	r := result{kinds: map[string]int{}, byPkg: map[string][]string{}}
 	if len(pkgs) == 0 {
 		return r
 	}
@@ -204,6 +230,7 @@ func vet(tool string, pkgs []string) result {
 	if *probe != "" {
 		args = append(args, "-contract.probe="+*probe)
 	}
+	args = append(args, extra...)
 	cmd := exec.Command("go", append(args, pkgs...)...)
 	var stdout, stderr bytes.Buffer
 	cmd.Stdout, cmd.Stderr = &stdout, &stderr
@@ -217,7 +244,7 @@ func vet(tool string, pkgs []string) result {
 		}
 		for pkg, analyzers := range found {
 			for analyzer, raw := range analyzers {
-				var diags []struct{ Message string }
+				var diags []struct{ Message, Posn string }
 				if json.Unmarshal(raw, &diags) != nil {
 					var e struct{ Error string }
 					json.Unmarshal(raw, &e)
@@ -226,6 +253,8 @@ func vet(tool string, pkgs []string) result {
 				}
 				for _, d := range diags {
 					r.kinds[analyzer+"\t"+shape(d.Message)]++
+					r.posns = append(r.posns, d.Posn)
+					r.byPkg[pkg] = append(r.byPkg[pkg], d.Posn)
 				}
 			}
 		}
