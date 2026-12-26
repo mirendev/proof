@@ -100,6 +100,18 @@ func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 	return ref{m: l}
 }
 
+// call returns the result of a pure method fn on base in state ver: a read
+// of memory like a field's, which two calls in the same state share.
+func (m *memory) call(base ref, fn *types.Func, ver memVer) ref {
+	k := locKey{base, "()" + fn.FullName(), ver}
+	l := m.locs[k]
+	if l == nil {
+		l = &memLoc{base: base, path: k.path, ver: ver, typ: fn.Signature().Results().At(0).Type()}
+		m.locs[k] = l
+	}
+	return ref{m: l}
+}
+
 // newMemory computes the memory state before each instruction of fn by
 // forward dataflow: a block whose predecessors end in different states starts
 // a state of its own.

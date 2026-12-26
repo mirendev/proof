@@ -134,6 +134,9 @@ type analyzer struct {
 	probeRuns  int
 	mem        *memory
 	frozenVars map[*ssa.Alloc]ssa.Value
+	// callDepth counts the method contracts being read for calls in
+	// predicates; calls inside them aren't read.
+	callDepth int
 
 	// State of one run over the function.
 	// global holds facts about values, filed under the block that defines
@@ -444,6 +447,10 @@ func (a *analyzer) canon(v ssa.Value) ref {
 			}
 		case *ssa.Field:
 			return a.mem.loc(a.canon(x.X), []int{x.Field}, immutable, x.Type())
+		case *ssa.Call:
+			if pc := a.pureCall(x); pc != nil {
+				return pc.result
+			}
 		}
 		return ref{v: v}
 	}
@@ -567,14 +574,13 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 	return lin{term{kind, r}, 0}, true
 }
 
-// path returns the field at a predicate's path from v, read in state ver.
+// path returns the field at a predicate's path from cur, read in state ver.
 // Each pointer along the way starts a new read, as a selector does.
-func (a *analyzer) path(v ssa.Value, path []int, ver memVer) (ref, bool) {
-	cur := a.canon(v)
+func (a *analyzer) path(cur ref, path []int, ver memVer) (ref, bool) {
 	if len(path) == 0 {
 		return cur, true
 	}
-	t := v.Type()
+	t := cur.typ()
 	var base ref
 	var seg []int
 	addressed := false
@@ -603,22 +609,48 @@ func (a *analyzer) path(v ssa.Value, path []int, ver memVer) (ref, bool) {
 	return a.mem.loc(base, seg, state(), t), true
 }
 
-func (a *analyzer) atom(at contract.Atom, slot func(contract.Slot) ssa.Value, ver memVer) (lin, bool) {
-	if at.Kind == contract.Zero {
-		return lin{zero, 0}, true
+// A slotRef reads a predicate's slot as what a fact talks about.
+type slotRef func(contract.Slot) (ref, bool)
+
+// refs reads slots as the values that slot gives them.
+func (a *analyzer) refs(slot func(contract.Slot) ssa.Value) slotRef {
+	return func(s contract.Slot) (ref, bool) {
+		v := slot(s)
+		if v == nil {
+			return ref{}, false
+		}
+		return a.canon(v), true
 	}
-	v := slot(at.Slot)
-	if v == nil {
-		return lin{}, false
+}
+
+// atom reads at in state ver. A Call atom also comes back as the call it
+// reads, whose method's own contract the caller has to take into account.
+func (a *analyzer) atom(at contract.Atom, slot slotRef, ver memVer) (lin, *predCall, bool) {
+	if at.Kind == contract.Zero {
+		return lin{zero, 0}, nil, true
+	}
+	v, ok := slot(at.Slot)
+	if !ok {
+		return lin{}, nil, false
 	}
 	r, ok := a.path(v, at.Path, ver)
 	if !ok {
-		return lin{}, false
+		return lin{}, nil, false
 	}
-	if at.Kind == contract.Value {
-		return a.linRef(r)
+	switch at.Kind {
+	case contract.Value:
+		l, ok := a.linRef(r)
+		return l, nil, ok
+	case contract.Call:
+		pc, ok := a.callAtom(r, at.Method, ver)
+		if !ok {
+			return lin{}, nil, false
+		}
+		l, ok := a.linRef(pc.result)
+		return l, pc, ok
 	}
-	return a.lenRef(r, at.Kind)
+	l, ok := a.lenRef(r, at.Kind)
+	return l, nil, ok
 }
 
 // conj returns a conjunction's facts read in memory state ver, and whether
@@ -628,25 +660,32 @@ func (a *analyzer) atom(at contract.Atom, slot func(contract.Slot) ssa.Value, ve
 // The bounds also come back as goals. Facts drop a trivial bound between a
 // term and itself, which only weakens them. A goal like len(xs) - len(xs) <= -1
 // is false, so goals keep every bound.
-func (a *analyzer) conj(c contract.Conj, slot func(contract.Slot) ssa.Value, ver memVer) (facts, []goal, bool) {
+//
+// It also returns the method calls the conjunction reads.
+func (a *analyzer) conj(c contract.Conj, slot slotRef, ver memVer) (facts, []goal, []*predCall, bool) {
 	var f facts
 	var goals []goal
+	var calls []*predCall
 	all := true
 	for _, d := range c.Diffs {
-		x, ok1 := a.atom(d.X, slot, ver)
-		y, ok2 := a.atom(d.Y, slot, ver)
+		x, cx, ok1 := a.atom(d.X, slot, ver)
+		y, cy, ok2 := a.atom(d.Y, slot, ver)
 		if ok1 && ok2 {
 			f.le(x, y, d.C)
 			goals = append(goals, goal{x, y, d.C})
+			for _, pc := range []*predCall{cx, cy} {
+				if pc != nil {
+					calls = append(calls, pc)
+				}
+			}
 		} else {
 			all = false
 		}
 	}
 	for _, n := range c.Nils {
-		v := slot(n.Slot)
-		r, ok := ref{}, v != nil
+		r, ok := slot(n.Slot)
 		if ok {
-			r, ok = a.path(v, n.Path, ver)
+			r, ok = a.path(r, n.Path, ver)
 		}
 		switch {
 		case !ok:
@@ -657,7 +696,7 @@ func (a *analyzer) conj(c contract.Conj, slot func(contract.Slot) ssa.Value, ver
 			f.nonNil = append(f.nonNil, r)
 		}
 	}
-	return f, goals, all
+	return f, goals, calls, all
 }
 
 // apply adds a predicate's facts, read in memory state ver. Dropping a part
@@ -665,17 +704,23 @@ func (a *analyzer) conj(c contract.Conj, slot func(contract.Slot) ssa.Value, ver
 // strengthen it, so a disjunction with a part that can't be read is dropped
 // whole.
 func (a *analyzer) apply(f *facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) {
+	a.applyRef(f, p, a.refs(slot), ver)
+}
+
+func (a *analyzer) applyRef(f *facts, p contract.Pred, slot slotRef, ver memVer) {
 	if len(p.Cases) == 1 {
-		g, _, _ := a.conj(p.Cases[0], slot, ver)
+		g, _, calls, _ := a.conj(p.Cases[0], slot, ver)
+		a.callFacts(&g, calls)
 		f.concat(g)
 		return
 	}
 	var alts []facts
 	for _, c := range p.Cases {
-		g, _, all := a.conj(c, slot, ver)
+		g, _, calls, all := a.conj(c, slot, ver)
 		if !all {
 			return
 		}
+		a.callFacts(&g, calls)
 		alts = append(alts, g)
 	}
 	f.ors = append(f.ors, alts)
@@ -683,26 +728,45 @@ func (a *analyzer) apply(f *facts, p contract.Pred, slot func(contract.Slot) ssa
 
 // proves reports whether a predicate holds in ctx, reading memory in state
 // ver: in every case of ctx, one of the predicate's cases holds.
+//
+// A case that calls a method holds only where the call is valid: the
+// method's Requires hold, and its receiver isn't nil when the call
+// dereferences it. Then its Ensures hold too, which can help the case.
 func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) ssa.Value, ver memVer) bool {
 	type goalCase struct {
 		nils  facts
 		goals []goal
+		calls []*predCall
 	}
 	var cases []goalCase
 	var terms []term
 	for _, c := range p.Cases {
-		g, goals, all := a.conj(c, slot, ver)
+		g, goals, calls, all := a.conj(c, a.refs(slot), ver)
 		if !all {
 			continue // a case that can't be read can't be proved
 		}
-		cases = append(cases, goalCase{g, goals})
+		cases = append(cases, goalCase{g, goals, calls})
 		for _, gl := range goals {
 			terms = append(terms, gl.x.t, gl.y.t)
 		}
+		terms = append(terms, a.callTerms(calls)...)
 	}
 	return a.everyCase(ctx, terms, func(f facts, s *solved) bool {
 		for _, c := range cases {
-			if a.holdsAll(f, s, c.goals, c.nils) {
+			if len(c.calls) == 0 {
+				if a.holdsAll(f, s, c.goals, c.nils) {
+					return true
+				}
+				continue
+			}
+			if !a.callsValid(f, s, c.calls) {
+				continue
+			}
+			var g facts
+			g.concat(f)
+			a.callFacts(&g, c.calls)
+			gs := solve(g, a.pass.TypesSizes, a.cres.Refinement, terms...)
+			if gs.infeasible || a.nilContradiction(g, gs) || a.holdsAll(g, gs, c.goals, c.nils) {
 				return true
 			}
 		}

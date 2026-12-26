@@ -266,7 +266,7 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 		p, err := compile(info, sizes, expr, func(v *types.Var) (Slot, bool) {
 			s, ok := slots[v]
 			return s, ok
-		})
+		}, nil)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %v", fn.FullName(), err)
 		}

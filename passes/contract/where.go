@@ -64,7 +64,7 @@ func whereRule(pass *analysis.Pass, res *Result, call *ast.CallExpr) {
 		pass.Reportf(lit.Pos(), "constrain.Where refines integer and string types, and %s is %s", named.Obj().Name(), named.Underlying())
 		return
 	}
-	p, ok := compilePred(pass, lit, func(v *types.Var) (Slot, bool) { return Slot{}, v == param })
+	p, ok := compilePred(pass, nil, lit, func(v *types.Var) (Slot, bool) { return Slot{}, v == param })
 	if !ok {
 		return
 	}

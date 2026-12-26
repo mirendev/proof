@@ -55,7 +55,7 @@ go vet -vettool=$(which proofvet) ./...
 app/app.go:45:15: reads r.items without holding r.mu
 app/app.go:51:7: NoBlock: calls (*example/lib.Counter).Inc, which does not promise NoBlock
 app/each.go:10:34: NoBlock: channel send may block and synchronizes
-app/ring.go:19:19: cannot prove Peek's precondition r != nil && 0 <= i && i < len(r.buf)
+app/ring.go:19:19: cannot prove Peek's precondition 0 <= i && i < r.Len()
 app/sink.go:25:7: NoBlock: converts example/app.Chan to example/lib.Sink, but (example/app.Chan).Record does not promise NoBlock
 app/sum.go:20:19: cannot prove At's precondition 0 <= i && i < len(xs)
 app/term.go:13:32: Terminates: calls example/lib.Count, which does not promise Terminates
@@ -89,7 +89,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 
 Predicates are closures, not plain `bool` arguments, because Go evaluates arguments: `Requires(i < len(v.xs))` would dereference `v` at run time. A closure that is never called compiles to nothing at the call site.
 
-A predicate compares integers, `len` and `cap` of parameters, results and their fields (`r.buf`), and constants, with `<`, `<=`, `==`, `!=` and the like, combined with `&&`, `||` and `!`. It can also test `x == nil`, `x != nil` and `bool` values, as in `!ok || i < len(xs)`. The checker reads predicates as mathematics, so `i+1 < len(xs)` can't wrap. Anything outside this fragment, such as multiplication or a method call, is reported rather than ignored.
+A predicate compares integers, `len` and `cap` of parameters, results and their fields (`r.buf`), and constants, with `<`, `<=`, `==`, `!=` and the like, combined with `&&`, `||` and `!`. It can also test `x == nil`, `x != nil` and `bool` values, as in `!ok || i < len(xs)`. The checker reads predicates as mathematics, so `i+1 < len(xs)` can't wrap. A predicate may also call a method that takes no arguments and returns an integer, as in `i < r.Len()`, when the method promises `NoWrite`, `NoPanic` and `Terminates`. The checker reads the call like a field: two calls on the same receiver with no write between them give the same value, and the method's own `Requires` and `Ensures` hold wherever a predicate reads it. Proving a predicate that calls a method also proves the method's `Requires`. That lets an exported contract say `i < r.Len()` instead of naming an unexported field, so callers in other packages can prove it. Anything outside this fragment, such as multiplication or a method call with arguments, is reported rather than ignored.
 
 Rules about types go in `func _()` blocks, which Go allows any number of and never runs:
 

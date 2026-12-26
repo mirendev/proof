@@ -154,7 +154,10 @@ type Result struct {
 	PackageNeeds Caps
 
 	methods []*types.Func // interface methods given contracts in this package
-	pkg     string        // this package's path
+	// calls lists the methods that predicates call, checked once every
+	// contract in the package is read.
+	calls []predCall
+	pkg   string // this package's path
 }
 
 var Analyzer = &analysis.Analyzer{
@@ -280,6 +283,12 @@ func run(pass *analysis.Pass) (any, error) {
 	for _, m := range res.methods {
 		pass.ExportObjectFact(m, res.Contracts[m])
 	}
+	for _, pc := range res.calls {
+		c := res.Contracts[pc.fn]
+		if need := NoWrite | NoPanic | Terminates; c == nil || c.Effects&need != need {
+			pass.Reportf(pc.call.Pos(), "%s can be called in a predicate only if it promises NoWrite, NoPanic and Terminates", pc.fn.Name())
+		}
+	}
 	for tn, tc := range res.Types {
 		if tn.Pkg() == pass.Pkg {
 			pass.ExportObjectFact(tn, tc)
@@ -334,7 +343,7 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		c.Trusted = constant.StringVal(tv.Value)
 	case "Requires":
 		if lit := predicate(pass, res, call); lit != nil {
-			if p, ok := compilePred(pass, lit, params(fnSig)); ok {
+			if p, ok := compilePred(pass, res, lit, params(fnSig)); ok {
 				c.Requires = append(c.Requires, p)
 			}
 		}
@@ -358,7 +367,7 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 			}
 			return resolveParam(v)
 		}
-		if p, ok := compilePred(pass, lit, resolve); ok {
+		if p, ok := compilePred(pass, res, lit, resolve); ok {
 			c.Ensures = append(c.Ensures, p)
 		}
 	default:
@@ -402,7 +411,7 @@ func predicate(pass *analysis.Pass, res *Result, call *ast.CallExpr) *ast.FuncLi
 		return bad == token.NoPos
 	})
 	if bad != token.NoPos {
-		pass.Reportf(bad, "constraint predicate may only use operators, len, cap and conversions")
+		pass.Reportf(bad, "constraint predicate may only use operators, len, cap, conversions and pure methods")
 		return nil
 	}
 	return lit
@@ -430,9 +439,16 @@ func params(sig *types.Signature) func(*types.Var) (Slot, bool) {
 
 // compilePred compiles a checked predicate's expression, reporting what falls
 // outside the provable fragment.
-func compilePred(pass *analysis.Pass, lit *ast.FuncLit, resolve func(*types.Var) (Slot, bool)) (Pred, bool) {
+// Predicates may call methods unless res is nil.
+func compilePred(pass *analysis.Pass, res *Result, lit *ast.FuncLit, resolve func(*types.Var) (Slot, bool)) (Pred, bool) {
 	e := lit.Body.List[0].(*ast.ReturnStmt).Results[0]
-	p, err := compile(pass.TypesInfo, pass.TypesSizes, e, resolve)
+	var method func(*ast.CallExpr, *types.Func)
+	if res != nil {
+		method = func(call *ast.CallExpr, fn *types.Func) {
+			res.calls = append(res.calls, predCall{call, fn.Origin()})
+		}
+	}
+	p, err := compile(pass.TypesInfo, pass.TypesSizes, e, resolve, method)
 	if err != nil {
 		pass.Reportf(e.Pos(), "%v", err)
 		return Pred{}, false
@@ -460,7 +476,7 @@ func assume(pass *analysis.Pass, res *Result, call *ast.CallExpr) {
 		a.Vars = append(a.Vars, v.Name())
 		return Slot{Index: len(a.Vars) - 1}, true
 	}
-	if p, ok := compilePred(pass, lit, resolve); ok {
+	if p, ok := compilePred(pass, res, lit, resolve); ok {
 		a.Pred = p
 		res.Assumes[call] = a
 	}
@@ -474,9 +490,20 @@ func singleReturn(lit *ast.FuncLit) (*ast.ReturnStmt, bool) {
 	return ret, ok && len(ret.Results) == 1
 }
 
+// A predCall is a method call in a predicate.
+type predCall struct {
+	call *ast.CallExpr
+	fn   *types.Func
+}
+
 func pureCall(info *types.Info, call *ast.CallExpr) bool {
 	if tv := info.Types[call.Fun]; tv.IsType() {
 		return true // conversion
+	}
+	if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+		if s := info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+			return true // compile checks that the method is pure
+		}
 	}
 	b, ok := typeutil.Callee(info, call).(*types.Builtin)
 	return ok && (b.Name() == "len" || b.Name() == "cap")

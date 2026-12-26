@@ -1,0 +1,161 @@
+package pure
+
+import "miren.dev/proof/constrain"
+
+type Ring struct {
+	buf []int
+}
+
+func (r *Ring) Len() int {
+	constrain.Requires(func() bool { return r != nil })
+	constrain.Ensures(func(n int) bool { return n == len(r.buf) })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return len(r.buf)
+}
+
+// Peek's callers prove against Len, and Len's Ensures proves the index.
+// Len's Requires comes with it, so r isn't nil.
+func (r *Ring) Peek(i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < r.Len() })
+	constrain.NoPanic()
+	return r.buf[i]
+}
+
+func (r *Ring) Push(x int) {
+	constrain.Requires(func() bool { return r != nil })
+	r.buf = append(r.buf, x)
+}
+
+func Sum(r *Ring) int {
+	constrain.NoPanic()
+	if r == nil {
+		return 0
+	}
+	s := 0
+	for i := 0; i < r.Len(); i++ {
+		s += r.Peek(i)
+	}
+	return s
+}
+
+// A caller that knows the field proves through Len's Ensures.
+func ByField(r *Ring, i int) int {
+	if r == nil || i < 0 || i >= len(r.buf) {
+		return 0
+	}
+	return r.Peek(i)
+}
+
+func OffByOne(r *Ring, i int) int {
+	if r == nil || i < 0 || i > r.Len() {
+		return 0
+	}
+	return r.Peek(i) // want `cannot prove Peek's precondition`
+}
+
+// Push writes memory, so the Len before it says nothing after it.
+func AfterWrite(r *Ring) int {
+	if r == nil || r.Len() == 0 {
+		return 0
+	}
+	r.Push(1)
+	return r.Peek(0) // want `cannot prove Peek's precondition`
+}
+
+func Unchecked(r *Ring) int {
+	return r.Peek(0) // want `cannot prove Peek's precondition`
+}
+
+type Box struct{ n int }
+
+func (b Box) N() int {
+	constrain.Ensures(func(v int) bool { return v == b.n })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return b.n
+}
+
+// A value method on a pointer dereferences it, so b isn't nil here.
+func (b *Box) Slot(xs []int) int {
+	constrain.Requires(func() bool { return 0 <= b.N() && b.N() < len(xs) })
+	constrain.NoPanic()
+	return xs[b.n]
+}
+
+func UseBox(b *Box, xs []int) int {
+	if b == nil || b.N() < 0 || b.N() >= len(xs) {
+		return 0
+	}
+	return b.Slot(xs)
+}
+
+func NewBox(xs []int) int {
+	b := &Box{n: 1}
+	if len(xs) > 1 {
+		return b.Slot(xs)
+	}
+	return 0
+}
+
+func NilBox(xs []int) int {
+	var b *Box
+	if len(xs) > 1 {
+		return b.Slot(xs) // want `cannot prove Slot's precondition`
+	}
+	return 0
+}
+
+// A method that doesn't promise purity reads as nothing.
+func (r *Ring) Cap() int {
+	return cap(r.buf)
+}
+
+// Size has no Ensures, so only the same call in the same memory state can
+// prove Get's precondition.
+func (r *Ring) Size() int {
+	constrain.Requires(func() bool { return r != nil })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return len(r.buf)
+}
+
+func (r *Ring) Get(i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < r.Size() })
+	return i
+}
+
+func UseSize(r *Ring, i int) int {
+	if r == nil || i < 0 || i >= r.Size() {
+		return 0
+	}
+	return r.Get(i)
+}
+
+func OtherRing(r, q *Ring, i int) int {
+	if r == nil || q == nil || i < 0 || i >= q.Size() {
+		return 0
+	}
+	return r.Get(i) // want `cannot prove Get's precondition`
+}
+
+// r.Len() >= 0 follows from Len's Ensures, but calling Len needs r != nil.
+func (r *Ring) Any() int {
+	constrain.Requires(func() bool { return r.Len() >= 0 })
+	return 0
+}
+
+func NilAny() int {
+	var r *Ring
+	return r.Any() // want `cannot prove Any's precondition`
+}
+
+func SomeAny(r *Ring) int {
+	if r == nil {
+		return 0
+	}
+	return r.Any()
+}

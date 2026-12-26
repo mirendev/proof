@@ -1,7 +1,7 @@
 app/app.go:45:15: reads r.items without holding r.mu
 app/app.go:51:7: NoBlock: calls (*example/lib.Counter).Inc, which does not promise NoBlock
 app/each.go:10:34: NoBlock: channel send may block and synchronizes
-app/ring.go:19:19: cannot prove Peek's precondition r != nil && 0 <= i && i < len(r.buf)
+app/ring.go:19:19: cannot prove Peek's precondition 0 <= i && i < r.Len()
 app/sink.go:25:7: NoBlock: converts example/app.Chan to example/lib.Sink, but (example/app.Chan).Record does not promise NoBlock
 app/sum.go:20:19: cannot prove At's precondition 0 <= i && i < len(xs)
 app/term.go:13:32: Terminates: calls example/lib.Count, which does not promise Terminates

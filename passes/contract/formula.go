@@ -30,15 +30,20 @@ const (
 	Value                 // the slot's integer value
 	Len                   // len of the slot
 	Cap                   // cap of the slot
+	Call                  // the result of the slot's method Method
 )
 
 // Atom is a term of a predicate. Path lists the struct fields that it reads
 // from the slot, as indices that go through pointers implicitly, as Go's
-// selectors do: v.xs is the slot v with Path [0].
+// selectors do: v.xs is the slot v with Path [0]. A Call atom is what the
+// method named Method returns for that receiver, such as r.Len(); the method
+// takes no arguments and promises NoWrite, NoPanic and Terminates, so two
+// calls in the same memory state return the same value.
 type Atom struct {
-	Kind AtomKind
-	Slot Slot
-	Path []int
+	Kind   AtomKind
+	Slot   Slot
+	Path   []int
+	Method string
 }
 
 // Diff states X - Y <= C.
@@ -81,10 +86,13 @@ type compiler struct {
 	info    *types.Info
 	sizes   types.Sizes
 	resolve func(*types.Var) (Slot, bool)
+	// method accepts a call of a method in a predicate, or is nil where
+	// predicates can't call methods.
+	method func(call *ast.CallExpr, fn *types.Func)
 }
 
-func compile(info *types.Info, sizes types.Sizes, e ast.Expr, resolve func(*types.Var) (Slot, bool)) (Pred, error) {
-	c := &compiler{info: info, sizes: sizes, resolve: resolve}
+func compile(info *types.Info, sizes types.Sizes, e ast.Expr, resolve func(*types.Var) (Slot, bool), method func(*ast.CallExpr, *types.Func)) (Pred, error) {
+	c := &compiler{info: info, sizes: sizes, resolve: resolve, method: method}
 	cases, err := c.dnf(e, false)
 	if err != nil {
 		return Pred{}, err
@@ -276,6 +284,11 @@ func (c *compiler) term(e ast.Expr) (Atom, int64, error) {
 		s, path, err := c.ref(e)
 		return Atom{Kind: Value, Slot: s, Path: path}, 0, err
 	case *ast.CallExpr:
+		if sel, ok := ast.Unparen(e.Fun).(*ast.SelectorExpr); ok && c.method != nil {
+			if s := c.info.Selections[sel]; s != nil && s.Kind() == types.MethodVal {
+				return c.call(e, sel, s)
+			}
+		}
 		if c.info.Types[e.Fun].IsType() && len(e.Args) == 1 {
 			// A conversion keeps the mathematical value only if the target
 			// type holds every value of the source type.
@@ -324,6 +337,31 @@ func (c *compiler) term(e ast.Expr) (Atom, int64, error) {
 		return a, sum, nil
 	}
 	return Atom{}, 0, outside(e)
+}
+
+// call reads r.M(), a method call without arguments on a slot or a field of
+// one. A promoted method, or a pointer method on a value, would need the
+// address of a field, so the receiver must be what the method takes.
+func (c *compiler) call(e *ast.CallExpr, sel *ast.SelectorExpr, s *types.Selection) (Atom, int64, error) {
+	fn := s.Obj().(*types.Func)
+	sig := fn.Signature()
+	if len(e.Args) > 0 || sig.Params().Len() > 0 || sig.Variadic() {
+		return Atom{}, 0, fmt.Errorf("%s: a method in a predicate takes no arguments", types.ExprString(e))
+	}
+	if len(s.Index()) > 1 {
+		return Atom{}, 0, fmt.Errorf("%s: call %s on the embedded field that declares it", types.ExprString(e), fn.Name())
+	}
+	_, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer)
+	_, ptrArg := c.info.TypeOf(sel.X).Underlying().(*types.Pointer)
+	if ptrRecv && !ptrArg {
+		return Atom{}, 0, fmt.Errorf("%s: %s has a pointer receiver, so call it on a pointer", types.ExprString(e), fn.Name())
+	}
+	slot, path, err := c.ref(sel.X)
+	if err != nil {
+		return Atom{}, 0, err
+	}
+	c.method(e, fn)
+	return Atom{Kind: Call, Slot: slot, Path: path, Method: fn.Name()}, 0, nil
 }
 
 func calleeIdent(e ast.Expr) *ast.Ident {

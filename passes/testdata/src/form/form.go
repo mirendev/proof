@@ -52,7 +52,43 @@ type E struct{ n int }
 
 func (T) M() int { return 0 }
 
-func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`requires=8`
+func (t *T) Pure() int { // want Pure:`contract\(NoBlock\|NoPanic\|NoWrite\|Terminates `
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return len(t.xs)
+}
+
+func (t *T) Arg(i int) int { // want Arg:`contract\(NoBlock\|NoPanic\|NoWrite\|Terminates `
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return i
+}
+
+func (e E) Size() int { // want Size:`contract\(NoBlock\|NoPanic\|NoWrite\|Terminates `
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return e.n
+}
+
+func Calls(t *T, v T) { // want Calls:`requires=1`
+	constrain.Requires(func() bool { return t.Pure() > 0 && t.E.Size() >= 0 })
+	constrain.Requires(func() bool { return t.Arg(1) > 0 }) // want `takes no arguments`
+	constrain.Requires(func() bool { return t.Size() > 0 }) // want `call Size on the embedded field that declares it`
+	constrain.Requires(func() bool { return v.Pure() > 0 }) // want `Pure has a pointer receiver, so call it on a pointer`
+}
+
+func _() {
+	constrain.Where(func(c Count) bool { return c < Count(limit()) }) // want `may only use operators`
+}
+
+type Count int
+
+func limit() int { return 3 }
+
+func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`requires=9`
 	constrain.Requires(func() bool { return t != nil && 0 <= a && a+1 < len(t.xs) })
 	constrain.Requires(func() bool { return a+1 <= b-2 && len(s) == 3 })
 	constrain.Requires(func() bool { return int(u) < b })
@@ -64,7 +100,7 @@ func (t *T) Fragment(a, b int, u uint8, w uint64, s string) { // want Fragment:`
 	constrain.Requires(func() bool { return uint64(u) <= w })
 	constrain.Requires(func() bool { return t.next != nil && t.next.n < len((*t).next.xs) })
 	constrain.Requires(func() bool { return t.E.n == t.n })
-	constrain.Requires(func() bool { return t.M() > 0 })         // want `may only use operators`
+	constrain.Requires(func() bool { return t.M() > 0 })         // want `M can be called in a predicate only if it promises NoWrite, NoPanic and Terminates`
 	constrain.Requires(func() bool { return len(t.xs[1:]) > 0 }) // want `t.xs\[1:\] is outside`
 	constrain.Requires(func() bool { return 1 > 2 })             // want `always false`
 }

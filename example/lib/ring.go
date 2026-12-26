@@ -7,16 +7,18 @@ type Ring struct {
 	head int
 }
 
+// Len is pure, so contracts can use it in place of the unexported buf.
 func (r *Ring) Len() int {
 	constrain.Requires(func() bool { return r != nil })
 	constrain.Ensures(func(n int) bool { return n == len(r.buf) })
 	constrain.NoPanic()
 	constrain.NoWrite()
+	constrain.Terminates()
 	return len(r.buf)
 }
 
 func (r *Ring) Peek(i int) int {
-	constrain.Requires(func() bool { return r != nil && 0 <= i && i < len(r.buf) })
+	constrain.Requires(func() bool { return 0 <= i && i < r.Len() })
 	constrain.NoPanic()
 	constrain.NoWrite()
 	return r.buf[i]
@@ -24,6 +26,6 @@ func (r *Ring) Peek(i int) int {
 
 func (r *Ring) Push(x int) {
 	constrain.Requires(func() bool { return r != nil })
-	constrain.Ensures(func() bool { return len(r.buf) > 0 })
+	constrain.Ensures(func() bool { return r.Len() > 0 })
 	r.buf = append(r.buf, x)
 }
