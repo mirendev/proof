@@ -36,14 +36,29 @@ const (
 // Atom is a term of a predicate. Path lists the struct fields that it reads
 // from the slot, as indices that go through pointers implicitly, as Go's
 // selectors do: v.xs is the slot v with Path [0]. A Call atom is what the
-// method named Method returns for that receiver, such as r.Len(); the method
-// takes no arguments and promises NoWrite, NoPanic and Terminates, so two
-// calls in the same memory state return the same value.
+// method named Method returns for that receiver and Args, such as r.Len() or
+// m.Get(k); the method promises NoWrite, NoPanic and Terminates, so two calls
+// with the same arguments in the same memory state return the same value.
 type Atom struct {
 	Kind   AtomKind
 	Slot   Slot
 	Path   []int
 	Method string
+	Args   []Arg
+}
+
+// MaxArgs bounds the arguments of a method call in a predicate.
+const MaxArgs = 4
+
+// An Arg is an argument of a Call atom: a constant, or a slot or a field of
+// one. Int holds an integer or bool constant (1 for true), and Str another
+// constant as go/constant writes it, such as "nil" or a quoted string.
+type Arg struct {
+	Const bool
+	Int   int64
+	Str   string
+	Slot  Slot
+	Path  []int
 }
 
 // Diff states X - Y <= C.
@@ -345,8 +360,8 @@ func (c *compiler) term(e ast.Expr) (Atom, int64, error) {
 func (c *compiler) call(e *ast.CallExpr, sel *ast.SelectorExpr, s *types.Selection) (Atom, int64, error) {
 	fn := s.Obj().(*types.Func)
 	sig := fn.Signature()
-	if len(e.Args) > 0 || sig.Params().Len() > 0 || sig.Variadic() {
-		return Atom{}, 0, fmt.Errorf("%s: a method in a predicate takes no arguments", types.ExprString(e))
+	if sig.Variadic() || sig.Params().Len() > MaxArgs {
+		return Atom{}, 0, fmt.Errorf("%s: a method in a predicate takes at most %d arguments and isn't variadic", types.ExprString(e), MaxArgs)
 	}
 	if len(s.Index()) > 1 {
 		return Atom{}, 0, fmt.Errorf("%s: call %s on the embedded field that declares it", types.ExprString(e), fn.Name())
@@ -360,8 +375,54 @@ func (c *compiler) call(e *ast.CallExpr, sel *ast.SelectorExpr, s *types.Selecti
 	if err != nil {
 		return Atom{}, 0, err
 	}
+	var args []Arg
+	for i, x := range e.Args {
+		a, err := c.arg(x, sig.Params().At(i).Type())
+		if err != nil {
+			return Atom{}, 0, err
+		}
+		args = append(args, a)
+	}
 	c.method(e, fn)
-	return Atom{Kind: Call, Slot: slot, Path: path, Method: fn.Name()}, 0, nil
+	return Atom{Kind: Call, Slot: slot, Path: path, Method: fn.Name(), Args: args}, 0, nil
+}
+
+// arg reads an argument of a method call: a constant, or a slot or a field
+// of one with the parameter's own type. Arithmetic is left out, since i+1 in
+// code is a different value than i+1 in a predicate until something relates
+// them.
+func (c *compiler) arg(e ast.Expr, param types.Type) (Arg, error) {
+	tv := c.info.Types[ast.Unparen(e)]
+	if tv.IsNil() {
+		return Arg{Const: true, Str: "nil"}, nil
+	}
+	if tv.Value != nil {
+		switch {
+		case isInteger(param):
+			n, ok := constant.Int64Val(constant.ToInt(tv.Value))
+			if !ok {
+				return Arg{}, fmt.Errorf("constant %s does not fit in int64", types.ExprString(e))
+			}
+			return Arg{Const: true, Int: n}, nil
+		case isBool(param):
+			n := int64(0)
+			if constant.BoolVal(tv.Value) {
+				n = 1
+			}
+			return Arg{Const: true, Int: n}, nil
+		case tv.Value.Kind() == constant.String:
+			return Arg{Const: true, Str: tv.Value.ExactString()}, nil
+		}
+		return Arg{}, fmt.Errorf("%s: a constant argument must be an integer, bool, string or nil", types.ExprString(e))
+	}
+	if !types.Identical(tv.Type, param) {
+		return Arg{}, fmt.Errorf("%s: pass an argument of the parameter's type, %s", types.ExprString(e), param)
+	}
+	slot, path, err := c.ref(e)
+	if err != nil {
+		return Arg{}, fmt.Errorf("%s: an argument must be a constant or a value, as in m.Get(k)", types.ExprString(e))
+	}
+	return Arg{Slot: slot, Path: path}, nil
 }
 
 func calleeIdent(e ast.Expr) *ast.Ident {

@@ -241,7 +241,7 @@ func sameAtom(a, b contract.Atom) bool {
 	if a.Kind == contract.Zero || b.Kind == contract.Zero {
 		return a.Kind == b.Kind
 	}
-	return a.Kind == b.Kind && a.Slot == b.Slot && slices.Equal(a.Path, b.Path) && a.Method == b.Method
+	return a.Kind == b.Kind && a.Slot == b.Slot && slices.Equal(a.Path, b.Path) && a.Method == b.Method && len(a.Args) == 0 && len(b.Args) == 0
 }
 
 // decide settles what it can of each candidate from the values that fn's

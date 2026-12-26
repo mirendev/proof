@@ -1,6 +1,8 @@
 package prove
 
 import (
+	"go/constant"
+	"go/token"
 	"go/types"
 
 	"golang.org/x/tools/go/ssa"
@@ -16,7 +18,8 @@ import (
 // predicate's call where the states agree.
 type predCall struct {
 	fn     *types.Func
-	recv   ref // the receiver the method takes
+	recv   ref   // the receiver the method takes
+	args   []ref // the arguments
 	result ref
 	ver    memVer
 	// deref is the pointer that the call dereferences to pass a value
@@ -24,21 +27,53 @@ type predCall struct {
 	deref ref
 }
 
-// slot reads the method's own predicates: its receiver and its result.
+// slot reads the method's own predicates: its receiver, arguments and
+// result.
 func (pc *predCall) slot(s contract.Slot) (ref, bool) {
-	if s.Index != 0 {
-		return ref{}, false
-	}
-	if s.Result {
+	switch {
+	case s.Result && s.Index == 0:
 		return pc.result, true
+	case s.Result:
+		return ref{}, false
+	case s.Index == 0:
+		return pc.recv, true
+	case s.Index <= len(pc.args):
+		return pc.args[s.Index-1], true
 	}
-	return pc.recv, true
+	return ref{}, false
+}
+
+// key returns what identifies the call's arguments. Constants are equal by
+// value, though go/ssa makes a new one for each use.
+func (a *analyzer) key(args []ref) []callArg {
+	out := make([]callArg, len(args))
+	for i, r := range args {
+		if isInteger(r.typ()) || isBool(r.typ()) {
+			if l, ok := a.linRef(r); ok {
+				out[i] = callArg{t: l.t, k: l.k}
+				continue
+			}
+		}
+		if c, ok := r.v.(*ssa.Const); ok {
+			out[i] = callArg{konst: "nil"}
+			if c.Value != nil {
+				out[i].konst = c.Value.ExactString()
+			}
+			continue
+		}
+		out[i] = callArg{t: term{contract.Value, r}}
+	}
+	return out
+}
+
+func (a *analyzer) newCall(fn *types.Func, recv ref, args []ref, ver memVer) *predCall {
+	return &predCall{fn: fn, recv: recv, args: args, ver: ver, result: a.mem.call(recv, fn, a.key(args), ver)}
 }
 
 // pureMethod reports whether a predicate may read fn's result as a term.
 func (a *analyzer) pureMethod(fn *types.Func) bool {
 	sig := fn.Signature()
-	if sig.Recv() == nil || sig.Params().Len() > 0 || sig.Results().Len() != 1 || !isInteger(sig.Results().At(0).Type()) {
+	if sig.Recv() == nil || sig.Params().Len() > contract.MaxArgs || sig.Variadic() || sig.Results().Len() != 1 || !isInteger(sig.Results().At(0).Type()) {
 		return false
 	}
 	c := a.cres.Contracts[fn]
@@ -48,7 +83,7 @@ func (a *analyzer) pureMethod(fn *types.Func) bool {
 
 // pureCall returns the call of a pure method that x is, or nil.
 func (a *analyzer) pureCall(x *ssa.Call) *predCall {
-	if x.Call.IsInvoke() || len(x.Call.Args) != 1 {
+	if x.Call.IsInvoke() || len(x.Call.Args) == 0 {
 		return nil
 	}
 	callee := x.Call.StaticCallee()
@@ -59,16 +94,19 @@ func (a *analyzer) pureCall(x *ssa.Call) *predCall {
 	if !ok || !a.pureMethod(obj.Origin()) {
 		return nil
 	}
-	recv := a.canon(x.Call.Args[0])
-	ver := a.mem.before[x]
-	return &predCall{fn: obj.Origin(), recv: recv, result: a.mem.call(recv, obj.Origin(), ver), ver: ver}
+	var args []ref
+	for _, v := range x.Call.Args[1:] {
+		args = append(args, a.canon(v))
+	}
+	return a.newCall(obj.Origin(), a.canon(x.Call.Args[0]), args, a.mem.before[x])
 }
 
-// callAtom reads the call of the method named name on r in state ver. A
-// value method on a pointer reads the value it points to, as a call does.
-// Calls aren't read inside a called method's own predicates, which keeps
-// the expansion of their contracts to one level.
-func (a *analyzer) callAtom(r ref, name string, ver memVer) (*predCall, bool) {
+// callAtom reads at, a call of a method on r, in state ver. A value method
+// on a pointer reads the value it points to, as a call does. Calls aren't
+// read inside a called method's own predicates, which keeps the expansion
+// of their contracts to one level.
+func (a *analyzer) callAtom(r ref, at contract.Atom, slot slotRef, ver memVer) (*predCall, bool) {
+	name := at.Method
 	if a.callDepth > 0 {
 		return nil, false
 	}
@@ -90,16 +128,55 @@ func (a *analyzer) callAtom(r ref, name string, ver memVer) (*predCall, bool) {
 	if !a.pureMethod(fn) {
 		return nil, false
 	}
-	_, ptrRecv := fn.Signature().Recv().Type().Underlying().(*types.Pointer)
-	pc := &predCall{fn: fn, recv: r, ver: ver}
+	sig := fn.Signature()
+	if len(at.Args) != sig.Params().Len() {
+		return nil, false
+	}
+	var args []ref
+	for i, arg := range at.Args {
+		r, ok := a.argRef(arg, sig.Params().At(i).Type(), slot, ver)
+		if !ok {
+			return nil, false
+		}
+		args = append(args, r)
+	}
+	_, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer)
+	recv, deref := r, ref{}
 	switch {
 	case ptrRecv && !ptr:
 		return nil, false
 	case !ptrRecv && ptr:
-		pc.recv, pc.deref = a.mem.loc(r, nil, ver, elem), r
+		recv, deref = a.mem.loc(r, nil, ver, elem), r
 	}
-	pc.result = a.mem.call(pc.recv, fn, ver)
+	pc := a.newCall(fn, recv, args, ver)
+	pc.deref = deref
 	return pc, true
+}
+
+// argRef reads an argument of a call in a predicate, making a constant of
+// the parameter's type for a constant one.
+func (a *analyzer) argRef(arg contract.Arg, param types.Type, slot slotRef, ver memVer) (ref, bool) {
+	if !arg.Const {
+		r, ok := slot(arg.Slot)
+		if !ok {
+			return ref{}, false
+		}
+		return a.path(r, arg.Path, ver)
+	}
+	var v constant.Value
+	switch {
+	case arg.Str == "nil":
+	case isBool(param):
+		v = constant.MakeBool(arg.Int != 0)
+	case isInteger(param):
+		v = constant.MakeInt64(arg.Int)
+	default:
+		v = constant.MakeFromLiteral(arg.Str, token.STRING, 0)
+		if v.Kind() != constant.String {
+			return ref{}, false
+		}
+	}
+	return ref{v: ssa.NewConst(v, param)}, true
 }
 
 // callFacts adds what holds where the calls are valid: each method's

@@ -8,6 +8,7 @@ import (
 
 	"golang.org/x/tools/go/ssa"
 
+	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/internal/ssavars"
 )
 
@@ -63,6 +64,7 @@ type memory struct {
 	before map[ssa.Instruction]memVer
 	entry  memVer
 	locs   map[locKey]*memLoc
+	calls  map[callKey]*memLoc
 	isPred func(*ssa.Function) bool
 	// noWrite reports whether a call's callee promises NoWrite.
 	noWrite func(*ssa.CallCommon) bool
@@ -100,16 +102,36 @@ func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 	return ref{m: l}
 }
 
-// call returns the result of a pure method fn on base in state ver: a read
-// of memory like a field's, which two calls in the same state share.
-func (m *memory) call(base ref, fn *types.Func, ver memVer) ref {
-	k := locKey{base, "()" + fn.FullName(), ver}
-	l := m.locs[k]
+// call returns the result of a pure method fn on base with args in state
+// ver: a read of memory like a field's, which two calls with the same
+// arguments in the same state share.
+func (m *memory) call(base ref, fn *types.Func, args []callArg, ver memVer) ref {
+	k := callKey{base: base, fn: fn.FullName(), ver: ver}
+	copy(k.args[:], args)
+	l := m.calls[k]
 	if l == nil {
-		l = &memLoc{base: base, path: k.path, ver: ver, typ: fn.Signature().Results().At(0).Type()}
-		m.locs[k] = l
+		l = &memLoc{base: base, path: "()" + k.fn, ver: ver, typ: fn.Signature().Results().At(0).Type()}
+		if m.calls == nil {
+			m.calls = map[callKey]*memLoc{}
+		}
+		m.calls[k] = l
 	}
 	return ref{m: l}
+}
+
+// A callArg is what identifies an argument of a call: an integer as a term
+// plus a constant, another constant by its value, or any other value.
+type callArg struct {
+	t     term
+	k     int64
+	konst string
+}
+
+type callKey struct {
+	base ref
+	fn   string
+	args [contract.MaxArgs]callArg
+	ver  memVer
 }
 
 // newMemory computes the memory state before each instruction of fn by

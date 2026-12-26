@@ -159,3 +159,100 @@ func SomeAny(r *Ring) int {
 	}
 	return r.Any()
 }
+
+type Table struct {
+	slots map[string]int
+	rows  []uint8
+}
+
+// Row has no Ensures, so only a call with the same key proves At's
+// precondition.
+func (t *Table) Row(k string) int {
+	constrain.Requires(func() bool { return t != nil })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return t.slots[k]
+}
+
+func (t *Table) At(k string, i int) int {
+	constrain.Requires(func() bool { return 0 <= i && i < t.Row(k) })
+	return i
+}
+
+func SameKey(t *Table, k string, i int) int {
+	if t == nil || i < 0 || i >= t.Row(k) {
+		return 0
+	}
+	return t.At(k, i)
+}
+
+func OtherKey(t *Table, k, j string, i int) int {
+	if t == nil || i < 0 || i >= t.Row(j) {
+		return 0
+	}
+	return t.At(k, i) // want `cannot prove At's precondition`
+}
+
+// Each use of "a" is its own constant in go/ssa, and they are equal.
+func ConstKey(t *Table, i int) int {
+	if t == nil || i < 0 || i >= t.Row("a") {
+		return 0
+	}
+	return t.At("a", i)
+}
+
+func OtherConst(t *Table, i int) int {
+	if t == nil || i < 0 || i >= t.Row("a") {
+		return 0
+	}
+	return t.At("b", i) // want `cannot prove At's precondition`
+}
+
+func (t *Table) Byte(i int) int {
+	constrain.Requires(func() bool { return t != nil && 0 <= i && i < len(t.rows) })
+	constrain.Ensures(func(v int) bool { return v >= 0 })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return int(t.rows[i])
+}
+
+// Proving t.Byte(2) >= 0 needs Byte's Requires with i = 2.
+func (t *Table) Two() int {
+	constrain.Requires(func() bool { return t.Byte(2) >= 0 })
+	return 0
+}
+
+func ThreeRows(t *Table) int {
+	if t == nil || len(t.rows) < 3 {
+		return 0
+	}
+	return t.Two()
+}
+
+func TwoRows(t *Table) int {
+	if t == nil || len(t.rows) < 2 {
+		return 0
+	}
+	return t.Two() // want `cannot prove Two's precondition`
+}
+
+func (t *Table) Need5(i int) int {
+	constrain.Requires(func() bool { return t.Byte(i) >= 5 })
+	return 0
+}
+
+func SameRow(t *Table, i int) int {
+	if t == nil || i < 0 || i >= len(t.rows) || t.Byte(i) < 5 {
+		return 0
+	}
+	return t.Need5(i)
+}
+
+func OtherRow(t *Table, i, j int) int {
+	if t == nil || i < 0 || i >= len(t.rows) || j < 0 || j >= len(t.rows) || t.Byte(i) < 5 {
+		return 0
+	}
+	return t.Need5(j) // want `cannot prove Need5's precondition`
+}

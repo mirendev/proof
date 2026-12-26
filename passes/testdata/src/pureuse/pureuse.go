@@ -32,3 +32,17 @@ func PastEnd(r *pure.Ring) int {
 	}
 	return r.Peek(r.Len()) // want `cannot prove Peek's precondition`
 }
+
+func Rows(t *pure.Table, k string, i int) int {
+	if t == nil || i < 0 || i >= t.Row(k) {
+		return 0
+	}
+	return t.At(k, i) + t.At(k, i+1) // want `cannot prove At's precondition`
+}
+
+func Bytes(t *pure.Table) int {
+	if t == nil || t.Row("n") < 3 {
+		return 0
+	}
+	return t.At("n", 2)
+}

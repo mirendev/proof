@@ -642,7 +642,7 @@ func (a *analyzer) atom(at contract.Atom, slot slotRef, ver memVer) (lin, *predC
 		l, ok := a.linRef(r)
 		return l, nil, ok
 	case contract.Call:
-		pc, ok := a.callAtom(r, at.Method, ver)
+		pc, ok := a.callAtom(r, at, slot, ver)
 		if !ok {
 			return lin{}, nil, false
 		}
