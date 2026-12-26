@@ -4,6 +4,7 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
+	"math"
 
 	"golang.org/x/tools/go/ssa"
 
@@ -25,6 +26,9 @@ type predCall struct {
 	// deref is the pointer that the call dereferences to pass a value
 	// receiver, which must not be nil; or the zero ref.
 	deref ref
+	// bounds keeps each argument like i+1 within its parameter's type,
+	// since the predicate means the integer i+1, which must fit.
+	bounds []goal
 }
 
 // slot reads the method's own predicates: its receiver, arguments and
@@ -49,7 +53,7 @@ func (a *analyzer) key(args []ref) []callArg {
 	out := make([]callArg, len(args))
 	for i, r := range args {
 		if isInteger(r.typ()) || isBool(r.typ()) {
-			if l, ok := a.linRef(r); ok {
+			if l, ok := a.argLin(r); ok {
 				out[i] = callArg{t: l.t, k: l.k}
 				continue
 			}
@@ -64,6 +68,29 @@ func (a *analyzer) key(args []ref) []callArg {
 		out[i] = callArg{t: term{contract.Value, r}}
 	}
 	return out
+}
+
+// argLin reads an integer argument as a term plus a constant, seeing
+// through + and - of a constant, so that i+1 computed in code and i+1 in a
+// predicate are the same argument. Where i+1 wraps in code the two differ,
+// but the predicate's call is then invalid, since it needs i+1 to fit.
+func (a *analyzer) argLin(r ref) (lin, bool) {
+	if b, ok := r.v.(*ssa.BinOp); ok && (b.Op == token.ADD || b.Op == token.SUB) && isInteger(b.Type()) {
+		x, k := b.X, a.constOf(b.Y)
+		if k == nil && b.Op == token.ADD {
+			x, k = b.Y, a.constOf(b.X)
+		}
+		if k != nil {
+			n, ok := *k, true
+			if b.Op == token.SUB {
+				n, ok = sub(0, n)
+			}
+			if l, ok2 := a.argLin(a.canon(x)); ok && ok2 {
+				return l.plus(n)
+			}
+		}
+	}
+	return a.linRef(r)
 }
 
 func (a *analyzer) newCall(fn *types.Func, recv ref, args []ref, ver memVer) *predCall {
@@ -133,12 +160,38 @@ func (a *analyzer) callAtom(r ref, at contract.Atom, slot slotRef, ver memVer) (
 		return nil, false
 	}
 	var args []ref
+	var bounds []goal
 	for i, arg := range at.Args {
-		r, ok := a.argRef(arg, sig.Params().At(i).Type(), slot, ver)
+		param := sig.Params().At(i).Type()
+		r, ok := a.argRef(arg, param, slot, ver)
 		if !ok {
 			return nil, false
 		}
 		args = append(args, r)
+		if arg.Const || arg.K == 0 {
+			continue
+		}
+		l, ok := a.linRef(r)
+		if !ok {
+			return nil, false
+		}
+		// The argument has the parameter's type, so adding k > 0 can pass
+		// only the maximum, and k < 0 only the minimum. A 64-bit unsigned
+		// maximum doesn't fit, so MaxInt64 stands in, which is stricter.
+		min, max, hasMax := contract.Range(param, a.pass.TypesSizes)
+		if !hasMax {
+			max = math.MaxInt64
+		}
+		// The bounds are stated on the term, as t <= max - k, so that
+		// their constants fit.
+		t := lin{l.t, 0}
+		if arg.K > 0 {
+			if hi, ok := sub(max, l.k); ok {
+				bounds = append(bounds, goal{t, lin{zero, hi}, 0})
+			}
+		} else if lo, ok := sub(min, l.k); ok {
+			bounds = append(bounds, goal{lin{zero, lo}, t, 0})
+		}
 	}
 	_, ptrRecv := sig.Recv().Type().Underlying().(*types.Pointer)
 	recv, deref := r, ref{}
@@ -149,7 +202,7 @@ func (a *analyzer) callAtom(r ref, at contract.Atom, slot slotRef, ver memVer) (
 		recv, deref = a.mem.loc(r, nil, ver, elem), r
 	}
 	pc := a.newCall(fn, recv, args, ver)
-	pc.deref = deref
+	pc.deref, pc.bounds = deref, bounds
 	return pc, true
 }
 
@@ -158,10 +211,13 @@ func (a *analyzer) callAtom(r ref, at contract.Atom, slot slotRef, ver memVer) (
 func (a *analyzer) argRef(arg contract.Arg, param types.Type, slot slotRef, ver memVer) (ref, bool) {
 	if !arg.Const {
 		r, ok := slot(arg.Slot)
+		if ok {
+			r, ok = a.path(r, arg.Path, ver)
+		}
 		if !ok {
 			return ref{}, false
 		}
-		return a.path(r, arg.Path, ver)
+		return a.mem.offset(r, arg.K, param), true
 	}
 	var v constant.Value
 	switch {
@@ -189,6 +245,9 @@ func (a *analyzer) callFacts(f *facts, calls []*predCall) {
 		if pc.deref != (ref{}) {
 			f.nonNil = append(f.nonNil, pc.deref)
 		}
+		for _, g := range pc.bounds {
+			f.le(g.x, g.y, g.c)
+		}
 		c := a.cres.Contracts[pc.fn]
 		for _, p := range append(append([]contract.Pred{}, c.Requires...), c.Ensures...) {
 			if len(p.Cases) == 1 {
@@ -207,6 +266,11 @@ func (a *analyzer) callsValid(f facts, s *solved, calls []*predCall) bool {
 	for _, pc := range calls {
 		if pc.deref != (ref{}) && !a.nonNil(f, s, pc.deref) {
 			return false
+		}
+		for _, g := range pc.bounds {
+			if !s.holds(g.x, g.y, g.c) {
+				return false
+			}
 		}
 		for _, p := range a.cres.Contracts[pc.fn].Requires {
 			held := false
@@ -232,6 +296,9 @@ func (a *analyzer) callTerms(calls []*predCall) []term {
 	defer func() { a.callDepth-- }()
 	var out []term
 	for _, pc := range calls {
+		for _, g := range pc.bounds {
+			out = append(out, g.x.t, g.y.t)
+		}
 		for _, p := range a.cres.Contracts[pc.fn].Requires {
 			for _, c := range p.Cases {
 				_, goals, _, _ := a.conj(c, pc.slot, pc.ver)

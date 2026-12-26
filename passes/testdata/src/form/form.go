@@ -87,14 +87,16 @@ func (e E) Size() int { // want Size:`contract\(NoBlock\|NoPanic\|NoWrite\|Termi
 	return e.n
 }
 
-func Calls(t *T, v T, i int, c Count) { // want Calls:`requires=2`
+func Calls(t *T, v T, i int, c Count) { // want Calls:`requires=4`
 	constrain.Requires(func() bool { return t.Pure() > 0 && t.E.Size() >= 0 })
 	constrain.Requires(func() bool { return t.Arg(1) > t.Arg(i) && t.Has("k") >= 0 })
-	constrain.Requires(func() bool { return t.Arg(i+1) > 0 })    // want `an argument must be a constant or a value, as in m.Get\(k\)`
-	constrain.Requires(func() bool { return t.Arg(int(c)) > 0 }) // want `an argument must be a constant or a value`
-	constrain.Requires(func() bool { return t.Any(i) > 0 })      // want `pass an argument of the parameter's type, any`
-	constrain.Requires(func() bool { return t.Size() > 0 })      // want `call Size on the embedded field that declares it`
-	constrain.Requires(func() bool { return v.Pure() > 0 })      // want `Pure has a pointer receiver, so call it on a pointer`
+	constrain.Requires(func() bool { return t.Arg(i+1) > 0 })
+	constrain.Requires(func() bool { return t.Arg(len(t.xs)) > 0 }) // want `an argument must be a constant or a value, plus or minus a constant for an integer`
+	constrain.Requires(func() bool { return t.Arg(i*2) > 0 })       // want `an argument must be a constant or a value`
+	constrain.Requires(func() bool { return t.Arg(int(c)) > 0 })
+	constrain.Requires(func() bool { return t.Any(i) > 0 }) // want `pass an argument of the parameter's type, any`
+	constrain.Requires(func() bool { return t.Size() > 0 }) // want `call Size on the embedded field that declares it`
+	constrain.Requires(func() bool { return v.Pure() > 0 }) // want `Pure has a pointer receiver, so call it on a pointer`
 }
 
 func _() {

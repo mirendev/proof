@@ -507,6 +507,13 @@ func (a *analyzer) linRef(r ref) (lin, bool) {
 	if !isInteger(r.typ()) && !isBool(r.typ()) {
 		return lin{}, false
 	}
+	if r.m != nil && r.m.offset {
+		l, ok := a.linRef(r.m.base)
+		if !ok {
+			return lin{}, false
+		}
+		return l.plus(r.m.off)
+	}
 	switch v := r.v.(type) {
 	case *ssa.Const:
 		if v.Value == nil {

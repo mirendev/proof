@@ -40,6 +40,10 @@ type memLoc struct {
 	seg  []int
 	ver  memVer
 	typ  types.Type
+	// offset marks the integer base + off that a predicate passes to a
+	// method, as in m.Get(i+1), which has no value of its own in code.
+	offset bool
+	off    int64
 }
 
 // A memVer names a memory state: the one after a writing instruction, or the
@@ -115,6 +119,20 @@ func (m *memory) call(base ref, fn *types.Func, args []callArg, ver memVer) ref 
 			m.calls = map[callKey]*memLoc{}
 		}
 		m.calls[k] = l
+	}
+	return ref{m: l}
+}
+
+// offset returns the integer base + k, of type typ.
+func (m *memory) offset(base ref, k int64, typ types.Type) ref {
+	if k == 0 {
+		return base
+	}
+	key := locKey{base, fmt.Sprintf("%+d", k), immutable}
+	l := m.locs[key]
+	if l == nil {
+		l = &memLoc{base: base, path: key.path, typ: typ, offset: true, off: k}
+		m.locs[key] = l
 	}
 	return ref{m: l}
 }

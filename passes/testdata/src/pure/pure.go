@@ -256,3 +256,92 @@ func OtherRow(t *Table, i, j int) int {
 	}
 	return t.Need5(j) // want `cannot prove Need5's precondition`
 }
+
+// Each i+1 in code is its own value in go/ssa, and they are the same
+// argument. i < len(t.rows) keeps i+1 from wrapping, which the prover needs
+// to relate i+1 to i.
+func NextRow(t *Table, i int) int {
+	if t == nil || i < 0 || i >= len(t.rows) || i+1 >= len(t.rows) || t.Byte(i+1) < 5 {
+		return 0
+	}
+	return t.Need5(i + 1)
+}
+
+func (t *Table) NextAtLeast5(i int) int {
+	constrain.Requires(func() bool { return t.Byte(i+1) >= 5 })
+	return 0
+}
+
+func CheckNext(t *Table, i int) int {
+	if t == nil || i < 0 || i >= len(t.rows) || i+1 >= len(t.rows) || t.Byte(i+1) < 5 {
+		return 0
+	}
+	return t.NextAtLeast5(i)
+}
+
+func CheckSame(t *Table, i int) int {
+	if t == nil || i < 0 || i >= len(t.rows) || t.Byte(i) < 5 {
+		return 0
+	}
+	return t.NextAtLeast5(i) // want `cannot prove NextAtLeast5's precondition`
+}
+
+func (t *Table) Small(n int8) int {
+	constrain.Requires(func() bool { return t != nil })
+	constrain.Ensures(func(v int) bool { return v >= 0 })
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Terminates()
+	return len(t.rows)
+}
+
+// The predicate means the integer n+1, which must fit in an int8.
+func (t *Table) After(n int8) int {
+	constrain.Requires(func() bool { return t.Small(n+1) >= 0 })
+	return 0
+}
+
+func AfterSmall(t *Table, n int8) int {
+	if t == nil || n > 100 {
+		return 0
+	}
+	return t.After(n)
+}
+
+func AfterAny(t *Table, n int8) int {
+	if t == nil {
+		return 0
+	}
+	return t.After(n) // want `cannot prove After's precondition`
+}
+
+func (t *Table) PrevAtLeast5(i int) int {
+	constrain.Requires(func() bool { return t.Byte(i-1) >= 5 })
+	return 0
+}
+
+func CheckPrev(t *Table, i int) int {
+	if t == nil || i < 1 || i > len(t.rows) || t.Byte(i-1) < 5 {
+		return 0
+	}
+	return t.PrevAtLeast5(i)
+}
+
+func (t *Table) Before(n int8) int {
+	constrain.Requires(func() bool { return t.Small(n-1) >= 0 })
+	return 0
+}
+
+func BeforeAny(t *Table, n int8) int {
+	if t == nil {
+		return 0
+	}
+	return t.Before(n) // want `cannot prove Before's precondition`
+}
+
+func BeforeBig(t *Table, n int8) int {
+	if t == nil || n < -100 {
+		return 0
+	}
+	return t.Before(n)
+}

@@ -51,14 +51,16 @@ type Atom struct {
 const MaxArgs = 4
 
 // An Arg is an argument of a Call atom: a constant, or a slot or a field of
-// one. Int holds an integer or bool constant (1 for true), and Str another
-// constant as go/constant writes it, such as "nil" or a quoted string.
+// one, plus K for an integer. Int holds an integer or bool constant (1 for
+// true), and Str another constant as go/constant writes it, such as "nil" or
+// a quoted string.
 type Arg struct {
 	Const bool
 	Int   int64
 	Str   string
 	Slot  Slot
 	Path  []int
+	K     int64
 }
 
 // Diff states X - Y <= C.
@@ -388,9 +390,8 @@ func (c *compiler) call(e *ast.CallExpr, sel *ast.SelectorExpr, s *types.Selecti
 }
 
 // arg reads an argument of a method call: a constant, or a slot or a field
-// of one with the parameter's own type. Arithmetic is left out, since i+1 in
-// code is a different value than i+1 in a predicate until something relates
-// them.
+// of one with the parameter's own type, plus or minus a constant for an
+// integer, as in m.Get(i+1).
 func (c *compiler) arg(e ast.Expr, param types.Type) (Arg, error) {
 	tv := c.info.Types[ast.Unparen(e)]
 	if tv.IsNil() {
@@ -418,9 +419,17 @@ func (c *compiler) arg(e ast.Expr, param types.Type) (Arg, error) {
 	if !types.Identical(tv.Type, param) {
 		return Arg{}, fmt.Errorf("%s: pass an argument of the parameter's type, %s", types.ExprString(e), param)
 	}
+	bad := fmt.Errorf("%s: an argument must be a constant or a value, plus or minus a constant for an integer, as in m.Get(k) or m.Get(i+1)", types.ExprString(e))
+	if isInteger(param) {
+		at, k, err := c.term(e)
+		if err != nil || at.Kind != Value {
+			return Arg{}, bad
+		}
+		return Arg{Slot: at.Slot, Path: at.Path, K: k}, nil
+	}
 	slot, path, err := c.ref(e)
 	if err != nil {
-		return Arg{}, fmt.Errorf("%s: an argument must be a constant or a value, as in m.Get(k)", types.ExprString(e))
+		return Arg{}, bad
 	}
 	return Arg{Slot: slot, Path: path}, nil
 }

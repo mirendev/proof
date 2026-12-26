@@ -46,3 +46,10 @@ func Bytes(t *pure.Table) int {
 	}
 	return t.At("n", 2)
 }
+
+func Next(t *pure.Table, i int) int {
+	if t == nil || i < 0 || i >= t.Row("n") || i+1 >= t.Row("n") {
+		return 0
+	}
+	return t.At("n", i+1) + t.At("n", i+2) // want `cannot prove At's precondition`
+}
