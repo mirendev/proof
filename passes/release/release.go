@@ -1,6 +1,7 @@
 // Package release proves that code releases what it must: values of types
 // with a MustRelease rule, and files, database rows, statements,
-// transactions and connections, and network connections and listeners.
+// transactions and connections, network connections and listeners, and
+// errgroup Groups, which must be waited for.
 //
 // A function that gets such a value, from a call that hands it over or by
 // making it, must on every path that returns call a method that releases
@@ -8,7 +9,9 @@
 // send it, start a goroutine with it, capture it in a closure, or pass it
 // to a function that releases it on every path. On a path where the call
 // that made it returned a non-nil error, or where the value is nil, there
-// is nothing to release.
+// is nothing to release. A Group that a function declares needs Wait once
+// Go or TryGo starts a goroutine on it, and one from errgroup.WithContext
+// needs it from the start, since Wait cancels its context.
 //
 // The pass infers, for every function in every package, which results hand
 // the caller a value to release and which parameters it releases, and
@@ -73,6 +76,18 @@ var stdReleases = map[string][]string{
 	"*net.TCPListener":   {"Close"},
 	"*net.UnixListener":  {"Close"},
 	"*net.IPConn":        {"Close"},
+	groupType:            {"Wait"},
+}
+
+// groupType is errgroup's Group. Its goroutines must be waited for, and
+// Wait also cancels the context that WithContext made. A local Group needs
+// Wait only once Go or TryGo starts one.
+const groupType = "*golang.org/x/sync/errgroup.Group"
+
+// groupStarts names the methods that start a goroutine on a Group.
+var groupStarts = map[string]bool{
+	"(*golang.org/x/sync/errgroup.Group).Go":    true,
+	"(*golang.org/x/sync/errgroup.Group).TryGo": true,
 }
 
 // sealed lists packages whose functions hand over values only as stdGives
@@ -82,50 +97,51 @@ var sealed = map[string]bool{"os": true, "database/sql": true, "net": true}
 // stdGives lists the standard library functions whose result 0 the caller
 // must release. The table is part of the trusted base.
 var stdGives = map[string]bool{
-	"os.Open":                             true,
-	"os.Create":                           true,
-	"os.OpenFile":                         true,
-	"os.CreateTemp":                       true,
-	"os.OpenInRoot":                       true,
-	"(*os.Root).Open":                     true,
-	"(*os.Root).Create":                   true,
-	"(*os.Root).OpenFile":                 true,
-	"(*database/sql.DB).Query":            true,
-	"(*database/sql.DB).QueryContext":     true,
-	"(*database/sql.DB).Begin":            true,
-	"(*database/sql.DB).BeginTx":          true,
-	"(*database/sql.DB).Prepare":          true,
-	"(*database/sql.DB).PrepareContext":   true,
-	"(*database/sql.DB).Conn":             true,
-	"(*database/sql.Tx).Query":            true,
-	"(*database/sql.Tx).QueryContext":     true,
-	"(*database/sql.Tx).Prepare":          true,
-	"(*database/sql.Tx).PrepareContext":   true,
-	"(*database/sql.Conn).QueryContext":   true,
-	"(*database/sql.Conn).BeginTx":        true,
-	"(*database/sql.Conn).PrepareContext": true,
-	"(*database/sql.Stmt).Query":          true,
-	"(*database/sql.Stmt).QueryContext":   true,
-	"net.Dial":                            true,
-	"net.DialTimeout":                     true,
-	"net.DialTCP":                         true,
-	"net.DialUDP":                         true,
-	"net.DialUnix":                        true,
-	"net.DialIP":                          true,
-	"net.Listen":                          true,
-	"net.ListenTCP":                       true,
-	"net.ListenUDP":                       true,
-	"net.ListenUnix":                      true,
-	"net.ListenPacket":                    true,
-	"(*net.Dialer).Dial":                  true,
-	"(*net.Dialer).DialContext":           true,
-	"(*net.ListenConfig).Listen":          true,
-	"(*net.ListenConfig).ListenPacket":    true,
-	"(*net.TCPListener).Accept":           true,
-	"(*net.TCPListener).AcceptTCP":        true,
-	"(*net.UnixListener).Accept":          true,
-	"(*net.UnixListener).AcceptUnix":      true,
-	"(net.Listener).Accept":               true,
+	"os.Open":                                true,
+	"os.Create":                              true,
+	"os.OpenFile":                            true,
+	"os.CreateTemp":                          true,
+	"os.OpenInRoot":                          true,
+	"(*os.Root).Open":                        true,
+	"(*os.Root).Create":                      true,
+	"(*os.Root).OpenFile":                    true,
+	"(*database/sql.DB).Query":               true,
+	"(*database/sql.DB).QueryContext":        true,
+	"(*database/sql.DB).Begin":               true,
+	"(*database/sql.DB).BeginTx":             true,
+	"(*database/sql.DB).Prepare":             true,
+	"(*database/sql.DB).PrepareContext":      true,
+	"(*database/sql.DB).Conn":                true,
+	"(*database/sql.Tx).Query":               true,
+	"(*database/sql.Tx).QueryContext":        true,
+	"(*database/sql.Tx).Prepare":             true,
+	"(*database/sql.Tx).PrepareContext":      true,
+	"(*database/sql.Conn).QueryContext":      true,
+	"(*database/sql.Conn).BeginTx":           true,
+	"(*database/sql.Conn).PrepareContext":    true,
+	"(*database/sql.Stmt).Query":             true,
+	"(*database/sql.Stmt).QueryContext":      true,
+	"net.Dial":                               true,
+	"net.DialTimeout":                        true,
+	"net.DialTCP":                            true,
+	"net.DialUDP":                            true,
+	"net.DialUnix":                           true,
+	"net.DialIP":                             true,
+	"net.Listen":                             true,
+	"net.ListenTCP":                          true,
+	"net.ListenUDP":                          true,
+	"net.ListenUnix":                         true,
+	"net.ListenPacket":                       true,
+	"(*net.Dialer).Dial":                     true,
+	"(*net.Dialer).DialContext":              true,
+	"(*net.ListenConfig).Listen":             true,
+	"(*net.ListenConfig).ListenPacket":       true,
+	"(*net.TCPListener).Accept":              true,
+	"(*net.TCPListener).AcceptTCP":           true,
+	"(*net.UnixListener).Accept":             true,
+	"(*net.UnixListener).AcceptUnix":         true,
+	"(net.Listener).Accept":                  true,
+	"golang.org/x/sync/errgroup.WithContext": true,
 }
 
 type checker struct {
@@ -284,7 +300,10 @@ func (c *checker) took(common *ssa.CallCommon) []int {
 
 // An obligation is one value that fn must release.
 type obligation struct {
-	site    ssa.Instruction // where fn gets it; nil for a parameter
+	site ssa.Instruction // where fn gets it; nil for a parameter
+	// starts holds, for a local errgroup.Group, the calls that start a
+	// goroutine on it, each of which makes it held.
+	starts  map[ssa.Instruction]bool
 	val     ssa.Value
 	err     ssa.Value // the error the same call returned, if any
 	res     *resource
@@ -299,11 +318,13 @@ type obligation struct {
 // parameters it releases on every path.
 func (c *checker) analyze(fn *ssa.Function) (gives, takes []int) {
 	var obs []*obligation
+	groups := map[*ssa.Alloc]*obligation{}
 	fset := c.pass.Fset
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			switch i := instr.(type) {
 			case *ssa.Call:
+				c.groupStart(fn, i, groups, &obs)
 				given := c.gave(i.Common())
 				if len(given) == 0 {
 					continue
@@ -336,7 +357,7 @@ func (c *checker) analyze(fn *ssa.Function) (gives, takes []int) {
 					}
 				}
 			case *ssa.Alloc:
-				if r := c.resourceOf(i.Type()); r != nil {
+				if r := c.resourceOf(i.Type()); r != nil && r.name != groupType {
 					obs = append(obs, &obligation{site: i, val: i, res: r, param: -1,
 						desc: fmt.Sprintf("the %s made on line %d", r.name, fset.Position(i.Pos()).Line)})
 				}
@@ -375,6 +396,31 @@ func (c *checker) analyze(fn *ssa.Function) (gives, takes []int) {
 	}
 	slices.Sort(gives)
 	return gives, takes
+}
+
+// groupStart adds a call that starts a goroutine on a Group this function
+// declared to that Group's obligation, making one the first time.
+func (c *checker) groupStart(fn *ssa.Function, call *ssa.Call, groups map[*ssa.Alloc]*obligation, obs *[]*obligation) {
+	callee := call.Call.StaticCallee()
+	if callee == nil || len(call.Call.Args) == 0 {
+		return
+	}
+	obj, ok := callee.Object().(*types.Func)
+	if !ok || !groupStarts[obj.FullName()] {
+		return
+	}
+	alloc, ok := call.Call.Args[0].(*ssa.Alloc)
+	if !ok || alloc.Parent() != fn {
+		return // a Group from a call, a parameter or a field
+	}
+	o := groups[alloc]
+	if o == nil {
+		o = &obligation{val: alloc, res: c.resourceOf(alloc.Type()), param: -1, starts: map[ssa.Instruction]bool{},
+			desc: fmt.Sprintf("the %s made on line %d, which runs goroutines", groupType, c.pass.Fset.Position(alloc.Pos()).Line)}
+		groups[alloc] = o
+		*obs = append(*obs, o)
+	}
+	o.starts[call] = true
 }
 
 // closer reports whether t is an interface with a Close method.
@@ -525,7 +571,10 @@ type state struct {
 
 func meet(a, b state) state {
 	held := a.held || b.held
-	return state{held, held && (a.deferred || !a.held) && (b.deferred || !b.held)}
+	deferred := (a.deferred || !a.held) && (b.deferred || !b.held)
+	// Only a Group is deferred before it is held, and stays so only when
+	// every path deferred it.
+	return state{held, deferred && (held || a.deferred && b.deferred)}
 }
 
 type event uint8
@@ -556,6 +605,12 @@ func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bo
 		visited[b] = true
 		s := in[b]
 		for _, instr := range b.Instrs {
+			if o.starts[instr] {
+				// Another goroutine on the same Group needs no new Wait,
+				// and a Wait deferred earlier covers it.
+				s.held = true
+				continue
+			}
 			if instr == o.site {
 				if s.held && !s.deferred && report && !reported[instr.Pos()] {
 					reported[instr.Pos()] = true
@@ -582,9 +637,11 @@ func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bo
 			}
 			switch c.event(instr, o) {
 			case released:
-				s = state{}
+				s = state{deferred: s.deferred && o.starts != nil}
 			case deferredRelease:
-				if s.held {
+				// A deferred Wait covers the goroutines a Group starts
+				// later too.
+				if s.held || o.starts != nil {
 					s.deferred = true
 				}
 			}

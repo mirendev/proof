@@ -82,7 +82,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
 | `Cancelable(ctx)` | The function stops waiting once `ctx` ends: every channel operation, `select`, `WaitGroup` or `Cond` wait and `time.Sleep` in it, its callees and the goroutines it starts waits on `ctx.Done()`, a derived context's, or a timer. Mutexes don't count. |
-| `MustRelease(tx.Commit, tx.Rollback)` | In a `func _()` block: code that gets a value of the type must release it with one of these methods on every path. Files, `database/sql` rows, statements, transactions and connections, and network connections and listeners follow the same rule. |
+| `MustRelease(tx.Commit, tx.Rollback)` | In a `func _()` block: code that gets a value of the type must release it with one of these methods on every path. Files, `database/sql` rows, statements, transactions and connections, and network connections and listeners follow the same rule, and so does an `errgroup.Group`, which must be waited for once `Go` starts a goroutine on it, or from the start when `errgroup.WithContext` made it. |
 | `Takes(b)` | The function takes ownership of parameter `b`, as a pool's `Put` does. A caller must not use the argument, or anything it sliced or converted from it, after the call on any path, and a function that passes its own parameter on must declare `Takes` too. `sync.Pool`'s `Put` follows the same rule. |
 | `Borrowed()` | The method's slice, pointer and map results are views into its receiver, valid until the next call or store that may change it. A caller must not use one after that, or keep one past it by storing, sending, capturing or returning it. `bufio.Scanner.Bytes`, `bytes.Buffer.Bytes` and `Next`, and `bufio.Reader`'s `Peek`, `ReadSlice` and `ReadLine` follow the same rule. |
 | `Fails(ErrNotFound, (*CorruptError)(nil))` | Every non-nil error the function returns is one of these sentinels or types, or wraps only them with `%w` or `errors.Join`. `Fails()` means it never fails. |
@@ -175,6 +175,8 @@ func (s *Store) Put(k, v []byte) error {
 	return tx.Commit()
 }
 ```
+
+An `errgroup.Group` the function declares needs `Wait` only after `Go` or `TryGo` starts a goroutine on it, so returning before the first one is fine and returning from inside the loop that starts them isn't. A `defer g.Wait()` covers the goroutines started after it. A group from `errgroup.WithContext` needs `Wait` from the start, since `Wait` also cancels its context, and a group in a struct field belongs to whoever owns the struct.
 
 Which functions hand over a value, such as a constructor around `os.Open`, and which take one, such as a helper that closes an `io.Closer`, is inferred in every package. Using a value after releasing it, and releasing it twice, aren't checked.
 

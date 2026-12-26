@@ -265,7 +265,9 @@ func Fails(errs ...error) {}
 // path. On a path where the call that made it returned a non-nil error,
 // or where the value is nil, there is nothing to release. Files, database
 // rows, statements, transactions and connections, and network connections
-// and listeners, follow the same rule.
+// and listeners, follow the same rule, and so does errgroup.Group with
+// Wait: a Group the function declares once Go or TryGo starts a goroutine
+// on it, and one from errgroup.WithContext from the start.
 func MustRelease(releases ...any) {}
 
 // Where refines a named integer or string type, in a func _() block in the
