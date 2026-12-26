@@ -277,3 +277,86 @@ func At(xs []int, i int) int {
 	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
 	return xs[i]
 }
+
+// The check and the index compute the same value, so a wrapped one fails
+// both.
+func Next(xs []int, i int) int {
+	constrain.NoPanic()
+	if i+1 < 0 || i+1 >= len(xs) {
+		return 0
+	}
+	return xs[i+1]
+}
+
+func Twice(xs []int, i int) int {
+	constrain.NoPanic()
+	if i*2 < 0 || i*2 >= len(xs) {
+		return 0
+	}
+	return xs[2*i]
+}
+
+func Sum(xs []int, i, j int) int {
+	constrain.NoPanic()
+	if i+j < 0 || i+j >= len(xs) {
+		return 0
+	}
+	return xs[j+i]
+}
+
+// With i = MaxInt, i+1 wraps below 0 and passes the check.
+func NextWraps(xs []int, i int) int {
+	constrain.NoPanic()
+	if i < 0 || i+1 >= len(xs) {
+		return 0
+	}
+	return xs[i+1] // want `cannot prove the index is in range`
+}
+
+func Other(xs []int, i, j int) int {
+	constrain.NoPanic()
+	if i+j < 0 || i+j >= len(xs) {
+		return 0
+	}
+	return xs[i-j] // want `cannot prove the index is in range`
+}
+
+// A check in one branch says nothing in the other.
+func Branch(xs []int, i int, ok bool) int {
+	constrain.NoPanic()
+	if ok {
+		if i+1 < 0 || i+1 >= len(xs) {
+			return 0
+		}
+	}
+	return xs[i+1] // want `cannot prove the index is in range`
+}
+
+type Buf struct{ n int }
+
+// A write between the two reads makes b.n another operand.
+func Field(xs []int, b *Buf) int {
+	constrain.NoPanic()
+	if b == nil || b.n+1 < 0 || b.n+1 >= len(xs) {
+		return 0
+	}
+	b.n = len(xs)
+	return xs[b.n+1] // want `cannot prove the index is in range`
+}
+
+// The first n+1 may wrap, so it gives no fact. The second is the same value,
+// and the check before it shows it doesn't wrap, so its fact must still count.
+func Later(dst []byte, n int) int {
+	constrain.NoPanic()
+	_ = n + 1
+	if n < 0 || n >= len(dst) {
+		return 0
+	}
+	dst[n] = 1
+	n = n + 1
+	if n >= len(dst) {
+		return n
+	}
+	dst[n] = 2
+	return n
+}

@@ -134,6 +134,9 @@ type analyzer struct {
 	probeRuns  int
 	mem        *memory
 	frozenVars map[*ssa.Alloc]ssa.Value
+	// sameOp maps an integer operation to an earlier one that dominates it
+	// and computes the same value, as two uses of i+1 do.
+	sameOp map[*ssa.BinOp]*ssa.BinOp
 	// callDepth counts the method contracts being read for calls in
 	// predicates; calls inside them aren't read.
 	callDepth int
@@ -193,6 +196,7 @@ func (a *analyzer) analyze() []Diag {
 		return false
 	})
 	a.frozenVars = map[*ssa.Alloc]ssa.Value{}
+	a.number(order)
 	if a.own != nil && len(a.own.Ensures) > 0 && (a.fn.Recover != nil || hasDefer(a.fn)) {
 		return []Diag{{a.fn.Pos(), "cannot check Ensures in a function with defer, which may change its results"}}
 	}
@@ -227,6 +231,61 @@ func (a *analyzer) analyze() []Diag {
 		}
 	}
 	return out
+}
+
+// number maps each integer operation to an earlier one with the same
+// operator and operand values whose block dominates it, if there is one. Go's
+// integer operations are deterministic, wrapping included, so the two give
+// the same value, and facts about the earlier one, such as a bounds check on
+// i+1, hold for the later one. Operands are compared as the prover reads
+// them, so a field read in another memory state is another operand. order is
+// reverse postorder, which visits a dominator before what it dominates.
+func (a *analyzer) number(order []*ssa.BasicBlock) {
+	// go/ssa makes a new constant for each use, so constants compare by
+	// value.
+	type operand struct {
+		r ref
+		c string
+	}
+	type key struct {
+		op   token.Token
+		x, y operand
+		t    types.Type
+	}
+	opnd := func(v ssa.Value) operand {
+		if c, ok := v.(*ssa.Const); ok && c.Value != nil {
+			return operand{c: c.Value.ExactString()}
+		}
+		return operand{r: a.canon(v)}
+	}
+	a.sameOp = map[*ssa.BinOp]*ssa.BinOp{}
+	seen := map[key][]*ssa.BinOp{}
+	for _, b := range order {
+		for _, instr := range b.Instrs {
+			v, ok := instr.(*ssa.BinOp)
+			if !ok || !isInteger(v.Type()) {
+				continue
+			}
+			x, y := opnd(v.X), opnd(v.Y)
+			keys := []key{{v.Op, x, y, v.Type()}}
+			switch v.Op {
+			case token.ADD, token.MUL, token.AND, token.OR, token.XOR:
+				keys = append(keys, key{v.Op, y, x, v.Type()})
+			}
+		find:
+			for _, k := range keys {
+				for _, w := range seen[k] {
+					if w.Block().Dominates(b) {
+						a.sameOp[v] = w
+						break find
+					}
+				}
+			}
+			if a.sameOp[v] == nil {
+				seen[keys[0]] = append(seen[keys[0]], v)
+			}
+		}
+	}
 }
 
 // needed reports whether the function has anything to prove.
@@ -450,6 +509,11 @@ func (a *analyzer) canon(v ssa.Value) ref {
 		case *ssa.Call:
 			if pc := a.pureCall(x); pc != nil {
 				return pc.result
+			}
+		case *ssa.BinOp:
+			if w := a.sameOp[x]; w != nil {
+				v = w
+				continue
 			}
 		}
 		return ref{v: v}
@@ -1098,7 +1162,7 @@ func (a *analyzer) divide(ctx facts, v *ssa.BinOp, y lin) {
 	if !pos {
 		return
 	}
-	r := lin{term{contract.Value, ref{v: v}}, 0}
+	r := lin{term{contract.Value, a.canon(v)}, 0} // the same term as an identical earlier operation
 	f := a.at(v.Block())
 	if nonneg {
 		f.le(lin{zero, 0}, r, 0)
@@ -1136,7 +1200,7 @@ func (a *analyzer) minus(ctx facts, v *ssa.BinOp) {
 	if !nonneg {
 		return
 	}
-	r := lin{term{contract.Value, ref{v: v}}, 0}
+	r := lin{term{contract.Value, a.canon(v)}, 0} // the same term as an identical earlier operation
 	f := a.at(v.Block())
 	f.le(r, x, 0)
 	if within {
@@ -1179,7 +1243,7 @@ func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
 		return ok && s.holds(lin{zero, lo}, xl, 0)
 	})
 	if sum, ok := xl.plus(n); fits && ok {
-		a.at(v.Block()).eq(lin{term{contract.Value, ref{v: v}}, 0}, sum)
+		a.at(v.Block()).eq(lin{term{contract.Value, a.canon(v)}, 0}, sum)
 	}
 }
 
