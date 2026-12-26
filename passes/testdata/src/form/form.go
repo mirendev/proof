@@ -1,6 +1,9 @@
 package form
 
 import (
+	"errors"
+	"io"
+	"io/fs"
 	"strings"
 	"sync"
 
@@ -303,4 +306,36 @@ func (t *T) View() []int { // want View:`borrowed`
 func (t *T) Count() (int, string) { // want Count:`contract\( trusted=""`
 	constrain.Borrowed() // want `needs a result of slice, pointer or map type`
 	return 0, ""
+}
+
+var ErrGone = errors.New("gone")
+
+type BadError struct{}
+
+func (BadError) Error() string { return "bad" }
+
+func Lookup(k string) (int, error) { // want Lookup:`fails=\[form.BadError form.ErrGone io.EOF \*fs.PathError\]`
+	constrain.Fails(ErrGone, BadError{}, (*fs.PathError)(nil), io.EOF)
+	return 0, nil
+}
+
+func Never() error { // want Never:`fails=\[\]`
+	constrain.Fails()
+	return nil
+}
+
+func FailsBad(err error) (int, error) { // want FailsBad:`fails=\[form.ErrGone\]`
+	constrain.Fails(ErrGone, ErrGone) // want `constrain.Fails lists form.ErrGone twice`
+	constrain.Fails(err)              // want `already has a constrain.Fails`
+	return 0, nil
+}
+
+func FailsArg(err error) error { // want FailsArg:`fails=\[\]`
+	constrain.Fails(err, errors.New("x")) // want `needs sentinel variables` `needs sentinel variables`
+	return nil
+}
+
+func FailsNoError() int { // want FailsNoError:`contract\( trusted=""`
+	constrain.Fails() // want `needs a function whose last result is an error`
+	return 0
 }

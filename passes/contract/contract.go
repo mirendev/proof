@@ -83,6 +83,10 @@ type Contract struct {
 	// Borrowed marks a method whose reference results borrow from its
 	// receiver.
 	Borrowed bool
+	// HasFails marks a Fails clause, and Fails lists the errors it allows,
+	// sorted.
+	HasFails bool
+	Fails    []ErrKind
 }
 
 func (*Contract) AFact() {}
@@ -141,6 +145,9 @@ func (c *Contract) String() string {
 	}
 	if c.Borrowed {
 		s += " borrowed"
+	}
+	if c.HasFails {
+		s += fmt.Sprintf(" fails=%v", c.Fails)
 	}
 	return s + ")"
 }
@@ -344,6 +351,8 @@ func readClause(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, c *Contrac
 		readTakes(pass, fnSig, c, call)
 	case "Borrowed":
 		readBorrowed(pass, fnSig, c, call)
+	case "Fails":
+		readFails(pass, fnSig, c, call)
 	case "Scoped":
 		pass.Reportf(call.Pos(), "constrain.Scoped is a promise about a func parameter; pass it to constrain.Func")
 	case "Holds", "HoldsRead", "Acquires", "AcquiresRead", "Releases", "ReleasesRead":

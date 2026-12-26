@@ -231,6 +231,25 @@ func Takes[T any](param T) {}
 // another Bytes, don't end it.
 func Borrowed() {}
 
+// Fails lists the errors the function may return, as sentinel variables
+// and as values of error types; Fails() with none means it never returns a
+// non-nil error:
+//
+//	func (s *Store) Get(k string) ([]byte, error) {
+//		constrain.Fails(ErrNotFound, (*CorruptError)(nil))
+//		...
+//	}
+//
+// Every non-nil error the function returns must be one of them, or wrap
+// only them with fmt.Errorf's %w or errors.Join. An error from a callee
+// counts as the callee's own set, which proofvet infers for every function,
+// so an error from a call through an interface or func value, or from a
+// parameter, has to be wrapped in one it lists, as in
+// fmt.Errorf("%w: %v", ErrIO, err). In packages that import constrain, a
+// test such as errors.Is(err, ErrConflict), errors.As or err == ErrConflict
+// that can never be true for the errors err may hold is reported.
+func Fails(errs ...error) {}
+
 // MustRelease states that code which gets a value of a type must release
 // it, in a func _() block in the type's package:
 //

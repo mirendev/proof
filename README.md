@@ -85,6 +85,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `MustRelease(tx.Commit, tx.Rollback)` | In a `func _()` block: code that gets a value of the type must release it with one of these methods on every path. Files, `database/sql` rows, statements, transactions and connections, and network connections and listeners follow the same rule. |
 | `Takes(b)` | The function takes ownership of parameter `b`, as a pool's `Put` does. A caller must not use the argument, or anything it sliced or converted from it, after the call on any path, and a function that passes its own parameter on must declare `Takes` too. `sync.Pool`'s `Put` follows the same rule. |
 | `Borrowed()` | The method's slice, pointer and map results are views into its receiver, valid until the next call or store that may change it. A caller must not use one after that, or keep one past it by storing, sending, capturing or returning it. `bufio.Scanner.Bytes`, `bytes.Buffer.Bytes` and `Next`, and `bufio.Reader`'s `Peek`, `ReadSlice` and `ReadLine` follow the same rule. |
+| `Fails(ErrNotFound, (*CorruptError)(nil))` | Every non-nil error the function returns is one of these sentinels or types, or wraps only them with `%w` or `errors.Join`. `Fails()` means it never fails. |
 | `Needs(constrain.Clock, ...)` | The function reaches only these capabilities: `Clock`, `Fs`, `Net`, `Env`, `Random` and `Proc`. `Needs()` means none. |
 | `Assume(func() bool { ... })` | A fact taken without proof, anywhere in a body. |
 | `Trusted("reason")` | The function's contract is taken without proof. |
@@ -191,6 +192,20 @@ func Lines(r io.Reader) (out [][]byte) {
 
 A view of a buffer the function made itself stays valid until the function changes it again, so `return buf.Bytes()` at the end of an encoder is fine. A loop that reads a fresh view into the same variable lets the old one go. A call counts as changing the lender unless it promises or is inferred `NoWrite`, and a call handed the struct that holds the lender counts too.
 
+A function's `Fails` clause is checked against the errors its returns can hold. proofvet infers that set for every function in every package: a sentinel such as `io.EOF`, an error type such as `*fs.PathError`, what `%w` and `errors.Join` wrap, and a plain error from `errors.New` or `fmt.Errorf` without `%w`, which no test can match. An error from a call through an interface or func value, a parameter or a field is of unknown kind, so wrap it in one the function lists:
+
+```go
+func (s *Store) Get(k string) ([]byte, error) {
+	constrain.Fails(ErrNotFound, (*CorruptError)(nil))
+	if _, err := s.disk.ReadAt(buf, off); err != nil {
+		return nil, err // flagged: returns an error from a call to the interface method ReadAt; wrap it in an error that Fails lists
+	}
+	...
+}
+```
+
+`fmt.Errorf("%w: %v", ErrIO, err)` keeps the cause in the message and makes the error an `ErrIO`. In packages that import `constrain`, a test that can never be true for the errors it tests is reported too: `errors.Is(err, ErrConflict)` after a call that can't return `ErrConflict`, an `errors.As` for a type it can't hold, and `err == io.EOF` when `io.EOF` only arrives wrapped by `%w`. A test on an error of unknown kind, or one that may hold an error type with an `Is`, `As` or `Unwrap` method, is left alone.
+
 The [`constrain` package documentation](constrain/constrain.go) describes each call in full. If you are a coding agent adding contracts to a project, follow [doc/agents.md](doc/agents.md).
 
 ## Code without contracts
@@ -257,6 +272,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so `TryLock` and locks passed around as `sync.Locker` are refused.
 - A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
 - `Takes` and `Borrowed` follow values through SSA registers: a variable a closure captures, or a view stored in a field and read back, isn't followed. A view of a value a call returned, as from `bufio.NewScanner`, counts as the caller's own, so a getter that returns a shared buffer is missed.
+- `Fails` sets follow errors through SSA registers and local variables. An error read from a field, a parameter, a captured variable or a call through an interface or func value is of unknown kind, and `Method` can't give an interface method a `Fails`. A sentinel counts as an alias of another only when its package initializer sets it to that one, as `os.ErrNotExist` is set to `fs.ErrNotExist`; a sentinel set anywhere else may be any error.
 - The standard library tables in [`passes/contract/std.go`](passes/contract/std.go) are trusted, and so are the release tables in [`passes/release/release.go`](passes/release/release.go), the wait table in [`passes/cancel/cancel.go`](passes/cancel/cancel.go) and the capability table in [`passes/needs/table.go`](passes/needs/table.go), which says what `time`, `os`, `net`, `syscall`, `math/rand`, `crypto/rand` and similar packages reach instead of reading their bodies. Assembly outside those packages counts as reaching nothing, and a capability-carrying value stored into another package's variable is charged only to the code that stored it.
 
 ## Development
