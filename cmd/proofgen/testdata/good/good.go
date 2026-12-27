@@ -2,6 +2,7 @@
 package good
 
 import (
+	"errors"
 	"math"
 	"time"
 
@@ -71,4 +72,63 @@ func (b *Box) Get() int {
 func Drain(ch chan int) int {
 	constrain.Ensures(func(n int) bool { return n >= 0 })
 	return 0
+}
+
+type Counter struct{ n, max int }
+
+// NewCounter is the constructor proofgen picks for Counter's methods. Its
+// Requires and its error each skip an input.
+func NewCounter(max int) (*Counter, error) {
+	constrain.Requires(func() bool { return max > 0 })
+	if max > 1000 {
+		return nil, errors.New("too big")
+	}
+	return &Counter{max: max}, nil
+}
+
+// OtherCounter would also build one, but NewCounter comes first.
+func OtherCounter(max uint8) *Counter { return &Counter{max: -1} }
+
+func (c *Counter) Inc() int {
+	constrain.Ensures(func(n int) bool { return 0 < n && n <= c.max })
+	if c.n < c.max {
+		c.n++
+	}
+	return c.n
+}
+
+// Max has a value receiver, which the test makes from *Counter.
+func (c Counter) Max() int {
+	constrain.Ensures(func(r int) bool { return 0 < r && r <= 1000 })
+	return c.max
+}
+
+type Window struct{ lo, hi int }
+
+// MakeWindow returns a value, and Width's receiver points to it.
+func MakeWindow(lo, hi int8) Window {
+	constrain.Requires(func() bool { return lo <= hi })
+	return Window{int(lo), int(hi)}
+}
+
+func (w *Window) Width() int {
+	constrain.Ensures(func(n int) bool { return 0 <= n && n <= 255 })
+	return w.hi - w.lo
+}
+
+type Fragile struct{ n int }
+
+// NewFragile panics on a negative n, which skips the input rather than
+// failing Get's NoPanic.
+func NewFragile(n int) *Fragile {
+	if n < 0 {
+		panic("negative")
+	}
+	return &Fragile{n}
+}
+
+func (f *Fragile) Get() int {
+	constrain.Ensures(func(r int) bool { return r >= 0 })
+	constrain.NoPanic()
+	return f.n
 }

@@ -33,6 +33,7 @@ type gen struct {
 	pkg     *packages.Package
 	where   map[*types.TypeName]*ast.FuncLit
 	imports map[string]string // name to path
+	decls   []*ast.FuncDecl   // the package's functions
 	body    bytes.Buffer
 }
 
@@ -54,6 +55,7 @@ func generate(pkg *packages.Package) ([]byte, int, []string) {
 			decls = append(decls, decl)
 		}
 	}
+	g.decls = decls
 	tests := 0
 	var skips []string
 	for _, decl := range decls {
@@ -179,6 +181,7 @@ func result(lit *ast.FuncLit) ast.Expr {
 // An arg is one receiver or parameter the test makes from a fuzz input.
 type arg struct {
 	name  string // its name in the function, which predicates use
+	in    string // the fuzz input it comes from
 	fuzz  string // the type of the fuzz input it comes from
 	decl  string // the statements that declare it from the input
 	kind  types.BasicKind
@@ -202,29 +205,49 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	// Names the predicates use must resolve to the same imports here.
 	saved := maps.Clone(g.imports)
 	var args []arg
+	var recv *ctor // builds the receiver, when no fuzz input can
+	recvName := ""
+	inputs := 0
+	input := func() string { inputs++; return fmt.Sprintf("proofA%d", inputs-1) }
 	for i, v := range vars {
 		name := v.Name()
 		if name == "" || name == "_" {
 			name = fmt.Sprintf("proofP%d", i)
 		}
-		a, ok := g.arg(name, fmt.Sprintf("proofA%d", i), v.Type())
+		if v == sig.Recv() {
+			recvName = name
+			if _, ok := g.arg(name, "", v.Type()); !ok {
+				k, why := g.constructor(v.Type(), input)
+				if k == nil {
+					g.imports = saved
+					return fmt.Sprintf("can't build a receiver of type %s: %s", types.TypeString(v.Type(), types.RelativeTo(g.pkg.Types)), why)
+				}
+				recv = k
+				continue
+			}
+		}
+		a, ok := g.arg(name, input(), v.Type())
 		if !ok {
 			g.imports = saved
-			if v == sig.Recv() {
-				return fmt.Sprintf("can't build a receiver of type %s", types.TypeString(v.Type(), types.RelativeTo(g.pkg.Types)))
-			}
 			return fmt.Sprintf("can't fuzz %s of type %s", v.Name(), types.TypeString(v.Type(), types.RelativeTo(g.pkg.Types)))
 		}
 		args = append(args, a)
 	}
-	exprs := map[*ast.FuncLit]string{}
-	for _, lit := range slices.Concat(c.requires, c.ensures) {
-		exprs[lit] = g.text(result(lit))
+	// Every fuzz input, the constructor's first.
+	all := args
+	lits := slices.Concat(c.requires, c.ensures)
+	if recv != nil {
+		all = slices.Concat(recv.args, args)
+		lits = append(lits, recv.requires...)
 	}
-	for _, a := range args {
+	for _, a := range all {
 		if a.where != nil {
-			exprs[a.where] = g.text(result(a.where))
+			lits = append(lits, a.where)
 		}
+	}
+	exprs := map[*ast.FuncLit]string{}
+	for _, lit := range lits {
+		exprs[lit] = g.text(result(lit))
 	}
 	if !g.useImports(slices.Collect(maps.Keys(exprs))) {
 		g.imports = saved
@@ -240,40 +263,48 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	testName := "FuzzProof" + fn.Name()
 	callee := fn.Name()
 	if recv := sig.Recv(); recv != nil {
-		tn := types.Unalias(recv.Type()).(*types.Named).Obj().Name()
+		rt := types.Unalias(recv.Type())
+		if p, ok := rt.(*types.Pointer); ok {
+			rt = types.Unalias(p.Elem())
+		}
+		tn := rt.(*types.Named).Obj().Name()
 		testName = "FuzzProof" + tn + "_" + fn.Name()
-		callee = args[0].name + "." + fn.Name()
+		callee = recvName + "." + fn.Name()
 	}
 	what := "Ensures"
 	if len(c.ensures) == 0 {
 		what = "NoPanic"
 	}
-	fmt.Fprintf(b, "\n// %s checks %s's %s, from %s:%d, on inputs that meet its Requires.\n", testName, fn.Name(), what, filepath.Base(pos.Filename), pos.Line)
+	from := ""
+	if recv != nil {
+		from = ", with receivers from " + recv.fn.Name()
+	}
+	fmt.Fprintf(b, "\n// %s checks %s's %s, from %s:%d, on inputs that meet its Requires%s.\n", testName, fn.Name(), what, filepath.Base(pos.Filename), pos.Line, from)
 	fmt.Fprintf(b, "func %s(proofF *testing.F) {\n", testName)
-	for _, row := range g.seeds(args, c) {
+	for _, row := range g.seeds(all, lits) {
 		fmt.Fprintf(b, "\tproofF.Add(%s)\n", strings.Join(row, ", "))
 	}
 	var params []string
-	for i, a := range args {
-		params = append(params, fmt.Sprintf("proofA%d %s", i, a.fuzz))
+	for _, a := range all {
+		params = append(params, a.in+" "+a.fuzz)
 	}
 	fmt.Fprintf(b, "\tproofF.Fuzz(func(proofT *testing.T, %s) {\n", strings.Join(params, ", "))
 	// The Where of a parameter's type holds for every value of it, so
 	// test it on the input before converting.
-	for i, a := range args {
-		if a.where == nil {
-			continue
-		}
-		fmt.Fprintf(b, "\t\tif %s := proofA%d; !(%s) {\n\t\t\tproofT.Skip()\n\t\t}\n", g.paramName(a.where, 0), i, exprs[a.where])
-	}
-	for _, a := range args {
-		b.WriteString(a.decl)
+	g.declare(b, "\t\t", args, exprs)
+	if recv != nil {
+		g.construct(b, recv, recvName, exprs)
 	}
 	for _, lit := range c.requires {
 		fmt.Fprintf(b, "\t\tif !(%s) {\n\t\t\tproofT.Skip()\n\t\t}\n", exprs[lit])
 	}
 	if !c.noPanic {
 		b.WriteString("\t\tdefer func() {\n\t\t\tif r := recover(); r != nil {\n\t\t\t\tproofT.Skip(\"panicked, which the contract allows:\", r)\n\t\t\t}\n\t\t}()\n")
+	} else {
+		// Report the panic rather than crash, so the package's other
+		// tests still run.
+		g.imports["debug"] = "runtime/debug"
+		fmt.Fprintf(b, "\t\tdefer func() {\n\t\t\tif r := recover(); r != nil {\n\t\t\t\tproofT.Errorf(\"%s panicked, which breaks its NoPanic: %%v\\n%%s\", r, debug.Stack())\n\t\t\t}\n\t\t}()\n", callee)
 	}
 	var callArgs []string
 	for _, a := range args[len(args)-sig.Params().Len():] {
@@ -349,7 +380,7 @@ func (g *gen) paramName(lit *ast.FuncLit, i int) string {
 // arg works out how the test makes a value of type t named name from the
 // fuzz input in.
 func (g *gen) arg(name, in string, t types.Type) (arg, bool) {
-	a := arg{name: name}
+	a := arg{name: name, in: in}
 	ts := types.TypeString(t, g.qualifier)
 	var where *ast.FuncLit
 	if named, ok := types.Unalias(t).(*types.Named); ok {
@@ -447,15 +478,8 @@ func (g *gen) text(e ast.Expr) string {
 // seeds returns seed inputs around the integer constants in the contract:
 // each constant, one less and one more, with 0, 1 and -1. Every integer
 // takes the seed's value, and every length the value and one more.
-func (g *gen) seeds(args []arg, c contract) [][]string {
+func (g *gen) seeds(args []arg, lits []*ast.FuncLit) [][]string {
 	vals := []int64{0, 1, -1}
-	var lits []*ast.FuncLit
-	lits = slices.Concat(lits, c.requires, c.ensures)
-	for _, a := range args {
-		if a.where != nil {
-			lits = append(lits, a.where)
-		}
-	}
 	for _, lit := range lits {
 		ast.Inspect(result(lit), func(n ast.Node) bool {
 			e, ok := n.(ast.Expr)
@@ -559,4 +583,183 @@ func intRange(k types.BasicKind) (int64, int64) {
 		return 0, math.MaxInt64 // what fits in an int64
 	}
 	return math.MinInt64, math.MaxInt64
+}
+
+// declare writes the statements that make args from their fuzz inputs,
+// skipping inputs that break the Where of their types. The Where holds
+// for every value of a type, so it is tested before converting.
+func (g *gen) declare(b *bytes.Buffer, indent string, args []arg, exprs map[*ast.FuncLit]string) {
+	for _, a := range args {
+		if a.where != nil {
+			fmt.Fprintf(b, "%sif %s := %s; !(%s) {\n%s\tproofT.Skip()\n%s}\n", indent, g.paramName(a.where, 0), a.in, exprs[a.where], indent, indent)
+		}
+	}
+	for _, a := range args {
+		b.WriteString(strings.ReplaceAll(a.decl, "\t\t", indent))
+	}
+}
+
+// A ctor is a constructor that builds a receiver from fuzz inputs.
+type ctor struct {
+	fn       *types.Func
+	args     []arg
+	requires []*ast.FuncLit
+	ptr      bool // it returns a pointer
+	err      bool // it also returns an error
+	addr     bool // the receiver is a pointer to what it returns
+	deref    bool // the receiver is what its pointer points to
+}
+
+// constructor finds a function of this package that returns a receiver
+// of type t, or a value t points to, with an optional error, and whose
+// parameters can all come from fuzz inputs. A function named New and the
+// type's name comes first, then New, then the other New functions, then
+// the rest, each by name. Input names its fuzz inputs.
+func (g *gen) constructor(t types.Type, input func() string) (*ctor, string) {
+	named, _ := types.Unalias(t).(*types.Named)
+	isPtr := false
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		named, isPtr = types.Unalias(p.Elem()).(*types.Named), true
+	}
+	if named == nil {
+		return nil, "it isn't a named type"
+	}
+	want := "New" + named.Obj().Name()
+	rank := func(name string) int {
+		switch {
+		case name == want:
+			return 0
+		case name == "New":
+			return 1
+		case strings.HasPrefix(name, "New"):
+			return 2
+		}
+		return 3
+	}
+	var cands []*ctor
+	for _, decl := range g.decls {
+		if decl.Recv != nil {
+			continue
+		}
+		fn, ok := g.pkg.TypesInfo.Defs[decl.Name].(*types.Func)
+		if !ok {
+			continue
+		}
+		sig := fn.Signature()
+		res := sig.Results()
+		if sig.TypeParams().Len() > 0 || res.Len() == 0 || res.Len() > 2 || res.Len() == 2 && !isError(res.At(1).Type()) {
+			continue
+		}
+		k := &ctor{fn: fn, err: res.Len() == 2}
+		r := types.Unalias(res.At(0).Type())
+		rp, rIsPtr := r.(*types.Pointer)
+		switch {
+		case types.Identical(r, t):
+			k.ptr = rIsPtr
+		case isPtr && types.Identical(r, named):
+			k.addr = true
+		case !isPtr && rIsPtr && types.Identical(rp.Elem(), named):
+			k.ptr, k.deref = true, true
+		default:
+			continue
+		}
+		cands = append(cands, k)
+	}
+	if len(cands) == 0 {
+		return nil, "no function in its package returns one"
+	}
+	slices.SortStableFunc(cands, func(a, b *ctor) int {
+		if d := rank(a.fn.Name()) - rank(b.fn.Name()); d != 0 {
+			return d
+		}
+		return strings.Compare(a.fn.Name(), b.fn.Name())
+	})
+	var why []string
+	for _, k := range cands {
+		if g.ctorArgs(k, input) {
+			return k, ""
+		}
+		why = append(why, k.fn.Name())
+	}
+	return nil, "can't fuzz the parameters of " + strings.Join(why, ", ")
+}
+
+// ctorArgs fills in a constructor's fuzz inputs and Requires, and reports
+// false when a parameter can't come from one.
+func (g *gen) ctorArgs(k *ctor, input func() string) bool {
+	var args []arg
+	params := k.fn.Signature().Params()
+	for i := range params.Len() {
+		v := params.At(i)
+		name := v.Name()
+		if name == "" || name == "_" {
+			name = fmt.Sprintf("proofP%d", i)
+		}
+		a, ok := g.arg(name, "", v.Type())
+		if !ok {
+			return false
+		}
+		args = append(args, a)
+	}
+	for i := range args {
+		a, _ := g.arg(args[i].name, input(), params.At(i).Type())
+		args[i] = a
+	}
+	k.args = args
+	for _, decl := range g.decls {
+		if g.pkg.TypesInfo.Defs[decl.Name] == k.fn {
+			k.requires = g.read(decl).requires
+		}
+	}
+	return true
+}
+
+func isError(t types.Type) bool {
+	return types.Identical(t, types.Universe.Lookup("error").Type())
+}
+
+// construct writes the statements that build the receiver recv from the
+// constructor. The constructor runs in a closure, so its parameters can't
+// clash with the method's, and a panic in it skips the input rather than
+// failing a NoPanic method. An input that breaks its Requires, or on which
+// it returns an error or nil, is skipped too.
+func (g *gen) construct(b *bytes.Buffer, k *ctor, recv string, exprs map[*ast.FuncLit]string) {
+	res := k.fn.Signature().Results()
+	results := types.TypeString(res.At(0).Type(), g.qualifier)
+	vals := "proofV"
+	if k.err {
+		results = "(" + results + ", error)"
+		vals = "proofV, proofErr"
+	}
+	fmt.Fprintf(b, "\t\t%s := func() %s {\n", vals, results)
+	g.declare(b, "\t\t\t", k.args, exprs)
+	for _, lit := range k.requires {
+		fmt.Fprintf(b, "\t\t\tif !(%s) {\n\t\t\t\tproofT.Skip()\n\t\t\t}\n", exprs[lit])
+	}
+	fmt.Fprintf(b, "\t\t\tdefer func() {\n\t\t\t\tif proofE := recover(); proofE != nil {\n\t\t\t\t\tproofT.Skip(%q, proofE)\n\t\t\t\t}\n\t\t\t}()\n", k.fn.Name()+" panicked:")
+	var names []string
+	for _, a := range k.args {
+		names = append(names, a.name)
+	}
+	call := k.fn.Name() + "(" + strings.Join(names, ", ")
+	if k.fn.Signature().Variadic() {
+		call += "..."
+	}
+	fmt.Fprintf(b, "\t\t\treturn %s)\n\t\t}()\n", call)
+	if k.err {
+		fmt.Fprintf(b, "\t\tif proofErr != nil {\n\t\t\tproofT.Skip(%q, proofErr)\n\t\t}\n", k.fn.Name()+" failed:")
+	}
+	switch {
+	case k.addr:
+		fmt.Fprintf(b, "\t\t%s := &proofV\n", recv)
+	case k.ptr:
+		fmt.Fprintf(b, "\t\tif proofV == nil {\n\t\t\tproofT.Skip()\n\t\t}\n")
+		if k.deref {
+			fmt.Fprintf(b, "\t\t%s := *proofV\n", recv)
+		} else {
+			fmt.Fprintf(b, "\t\t%s := proofV\n", recv)
+		}
+	default:
+		fmt.Fprintf(b, "\t\t%s := proofV\n", recv)
+	}
 }

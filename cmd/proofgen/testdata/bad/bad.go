@@ -19,3 +19,17 @@ func At(xs []byte, i int) byte {
 	constrain.NoPanic()
 	return xs[i]
 }
+
+type Stack struct{ xs []int }
+
+func NewStack(n uint8) *Stack { return &Stack{xs: make([]int, n)} }
+
+// Pop promises NoPanic but panics on the empty stack that NewStack(0)
+// makes.
+func (s *Stack) Pop() int {
+	constrain.Trusted("callers check Len")
+	constrain.NoPanic()
+	x := s.xs[len(s.xs)-1]
+	s.xs = s.xs[:len(s.xs)-1]
+	return x
+}

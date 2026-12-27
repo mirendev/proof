@@ -41,9 +41,9 @@ func Test(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"wrote good/proof_fuzz_test.go: 6 fuzz tests",
-		"wrote bad/proof_fuzz_test.go: 2 fuzz tests",
-		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box",
+		"wrote good/proof_fuzz_test.go: 10 fuzz tests",
+		"wrote bad/proof_fuzz_test.go: 3 fuzz tests",
+		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box: no function in its package returns one",
 		"skipped gen/good.Drain: can't fuzz ch of type chan int",
 	} {
 		if !strings.Contains(log.String(), want) {
@@ -68,6 +68,7 @@ func Test(t *testing.T) {
 		"Clamp(11) = 11, which breaks the Ensures at bad.go:8: r <= 10",
 		"--- FAIL: FuzzProofAt",
 		"index out of range [-1]",
+		"--- FAIL: FuzzProofStack_Pop",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("bad's test output lacks %q:\n%s", want, out)

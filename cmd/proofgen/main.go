@@ -11,9 +11,12 @@
 // around them, and go test runs the seeds; go test -fuzz explores further
 // and shrinks what it finds.
 //
-// It handles functions, and methods on named integer, string and bool
-// types, whose parameters are integers, floats, strings, bools, []byte or
-// slices of integers. It lists the other functions it skips. Run it again
+// It handles functions and methods whose parameters are integers, floats,
+// strings, bools, []byte or slices of integers. A receiver of a named
+// integer, string or bool type comes from a fuzz input; any other comes
+// from a constructor in the package, such as NewT, whose parameters are
+// fuzzed, and an input it rejects with its Requires, a panic, an error or
+// nil is skipped. It lists the functions it skips. Run it again
 // after changing a contract; it rewrites the file, and removes it when
 // nothing is left to test.
 package main
