@@ -1,7 +1,13 @@
 // Package bad breaks its contracts at the boundaries its constants name.
 package bad
 
-import "miren.dev/proof/constrain"
+import (
+	"errors"
+	"fmt"
+	"io"
+
+	"miren.dev/proof/constrain"
+)
 
 // Clamp is wrong at 11, one past its Ensures' constant.
 func Clamp(x int) int {
@@ -54,4 +60,58 @@ func (q *Queue) Small() int {
 	constrain.Ensures(func(n int) bool { return n < 3 })
 	constrain.Trusted("callers push at most twice")
 	return len(q.xs)
+}
+
+var (
+	ErrMissing = errors.New("missing")
+	ErrOther   = errors.New("other")
+)
+
+type sliceError []string
+
+func (e sliceError) Error() string { return "slice error" }
+
+// WrongSentinel returns an unlisted sentinel.
+func WrongSentinel(x int) (int, error) {
+	constrain.Fails(ErrMissing)
+	constrain.Trusted("reviewed")
+	if x == 0 {
+		return 0, ErrOther
+	}
+	return x, nil
+}
+
+// JoinedLeak wraps an errors.Join that mixes a listed and an unlisted error.
+func JoinedLeak(x int) error {
+	constrain.Fails(ErrMissing)
+	constrain.Trusted("reviewed")
+	return fmt.Errorf("outer: %w", errors.Join(ErrMissing, ErrOther))
+}
+
+// UncomparableErr returns an uncomparable error type when only a sentinel is listed.
+func UncomparableErr(x int) error {
+	constrain.Fails(ErrMissing)
+	constrain.Trusted("reviewed")
+	return sliceError{"bad"}
+}
+
+// BreaksEmptyFails promises Fails() but returns io.EOF.
+func BreaksEmptyFails(x int) error {
+	constrain.Fails()
+	constrain.Trusted("reviewed")
+	if x == 0 {
+		return io.EOF
+	}
+	return nil
+}
+
+type TagError struct{ Tag string }
+
+func (e TagError) Error() string { return e.Tag }
+
+// WrongPtr lists TagError{} by value but returns *TagError.
+func WrongPtr(x int) error {
+	constrain.Fails(TagError{})
+	constrain.Trusted("reviewed")
+	return &TagError{Tag: "ptr"}
 }

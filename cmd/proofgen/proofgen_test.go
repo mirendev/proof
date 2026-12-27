@@ -41,8 +41,8 @@ func Test(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"wrote good/proof_fuzz_test.go: 10 fuzz tests",
-		"wrote bad/proof_fuzz_test.go: 5 fuzz tests",
+		"wrote good/proof_fuzz_test.go: 14 fuzz tests",
+		"wrote bad/proof_fuzz_test.go: 10 fuzz tests",
 		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box: no function in its package returns one",
 		"skipped gen/good.Drain: can't fuzz ch of type chan int",
 	} {
@@ -65,13 +65,19 @@ func Test(t *testing.T) {
 		t.Fatalf("bad's generated tests pass:\n%s", out)
 	}
 	for _, want := range []string{
-		"Clamp(11) = 11, which breaks the Ensures at bad.go:8: r <= 10",
+		"Clamp(11) = 11, which breaks the Ensures at bad.go:14: r <= 10",
 		"--- FAIL: FuzzProofAt",
 		"index out of range [-1]",
 		"--- FAIL: FuzzProofStack_Pop",
 		"--- FAIL: FuzzProofQueue_Second",
 		"index out of range [1] with length 1",
 		"q.Small() = 3, which breaks the Ensures",
+		"WrongSentinel(0) returned *errors.errorString (\"other\"), which breaks the Fails at",
+		"JoinedLeak(0) returned *fmt.wrapError (\"outer: missing\\nother\"), which breaks the Fails at",
+		"UncomparableErr(0) returned bad.sliceError (\"slice error\"), which breaks the Fails at",
+		"BreaksEmptyFails(0) returned *errors.errorString (\"EOF\"), which breaks the Fails at",
+		": Fails()",
+		"WrongPtr(0) returned *bad.TagError (\"ptr\"), which breaks the Fails at",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("bad's test output lacks %q:\n%s", want, out)

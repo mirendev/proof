@@ -3,6 +3,9 @@ package good
 
 import (
 	"errors"
+	"fmt"
+	"io"
+	"io/fs"
 	"math"
 	"time"
 
@@ -140,4 +143,79 @@ func (f *Fragile) Break(n int) {
 		panic("zero")
 	}
 	f.n = n & 0xff
+}
+
+var (
+	ErrMissing = errors.New("missing")
+	ErrUnused  = errors.New("unused")
+)
+
+type CodeError struct{ Code int }
+
+func (e *CodeError) Error() string { return fmt.Sprintf("code %d", e.Code) }
+
+type TagError struct{ Tag string }
+
+func (e TagError) Error() string { return e.Tag }
+
+// Lookup exercises sentinels, %w wrapping, pointer and value error types,
+// errors.Join of allowed kinds, and %v formatting of an unlisted cause.
+func Lookup(k int) (int, error) {
+	constrain.Requires(func() bool { return k <= 3 })
+	constrain.Fails(ErrMissing, (*CodeError)(nil), TagError{}, io.EOF)
+	switch {
+	case k == -1:
+		return 0, fmt.Errorf("lookup %d: %w", k, ErrMissing)
+	case k == 0:
+		return 0, &CodeError{Code: k}
+	case k == 1:
+		return 0, TagError{Tag: "one"}
+	case k == 2:
+		return 0, errors.Join(ErrMissing, &CodeError{Code: k})
+	case k == 3:
+		return 0, fmt.Errorf("%w: %v", io.EOF, errors.New("unlisted"))
+	}
+	return k, nil
+}
+
+// OpenPath returns a listed wrapper type whose inner error is unlisted;
+// matching *fs.PathError stops before unwrapping it.
+func OpenPath(s string) error {
+	constrain.Fails((*fs.PathError)(nil))
+	return &fs.PathError{Op: "open", Path: s, Err: errors.New("unlisted")}
+}
+
+type customIsErr struct{}
+
+func (customIsErr) Error() string        { return "custom is" }
+func (customIsErr) Is(target error) bool { return target == ErrMissing }
+
+type customAsErr struct{}
+
+func (customAsErr) Error() string { return "custom as" }
+func (customAsErr) As(target any) bool {
+	if p, ok := target.(**CodeError); ok {
+		*p = &CodeError{Code: 9}
+		return true
+	}
+	return false
+}
+
+// AliasErr combines Ensures and Fails, matches via custom Is and As, and
+// lists ErrUnused to verify proofvet doesn't flag the generated test.
+func AliasErr(n int) (int, error) {
+	constrain.Ensures(func(r int, err error) bool { return err != nil || r == n })
+	constrain.Fails(ErrMissing, ErrUnused, (*CodeError)(nil))
+	if n < 0 {
+		return 0, customIsErr{}
+	}
+	if n == 0 {
+		return 0, customAsErr{}
+	}
+	return n, nil
+}
+
+func AlwaysOK(x int) error {
+	constrain.Fails()
+	return nil
 }

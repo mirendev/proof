@@ -59,7 +59,7 @@ Add one only after the other responses have failed, write the reason in the code
 
 Run the module's tests with `go test -tags proofcheck ./...` after adding one. That build checks every `Assume`, and the `Requires` of every `Trusted` function, at run time, and panics naming the contract and the caller. A test that panics there has found a fact that isn't true, which is a bug in the contract or the code.
 
-For a `Trusted` function with an `Ensures` or `NoPanic`, also run `proofgen ./path/to/pkg` and `go test ./path/to/pkg`. The fuzz tests it writes check those promises on the boundary values of the contract's constants. Commit `proof_fuzz_test.go`, and rerun `proofgen` whenever a contract changes. A failing seed means the contract is false.
+For a `Trusted` function with an `Ensures`, `Fails` or `NoPanic`, also run `proofgen ./path/to/pkg` and `go test ./path/to/pkg`. The fuzz tests it writes check those promises on the boundary values of the contract's constants. Commit `proof_fuzz_test.go`, and rerun `proofgen` whenever a contract changes. A failing seed means the contract is false.
 
 `NoPanic` doesn't cover stack overflow, which kills the process and can't be recovered. `proofreport` lists every `NoPanic` function that can call itself. For each one, find what bounds the recursion depth. If input from outside the process sets that depth, as with nested tags in a decoder, cap it in the code and report it as a bug, since a large input crashes the process.
 

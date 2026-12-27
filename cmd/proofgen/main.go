@@ -2,14 +2,15 @@
 //
 //	proofgen ./...
 //
-// For each function with an Ensures, and each Trusted function that
-// promises NoPanic, it adds a fuzz test to proof_fuzz_test.go in the
+// For each function with an Ensures or Fails, and each Trusted function
+// that promises NoPanic, it adds a fuzz test to proof_fuzz_test.go in the
 // function's package. The test skips inputs that break the function's
 // Requires or the Where of its parameters' types, calls the function, and
-// fails when a result breaks the Ensures, or when a NoPanic function
-// panics. The constants in the contract seed the corpus with the values
-// around them, and go test runs the seeds; go test -fuzz explores further
-// and shrinks what it finds.
+// fails when a result breaks the Ensures, when a non-nil error breaks the
+// Fails set (checking every branch of errors.Join and multi-%w wraps), or
+// when a NoPanic function panics. The constants in the contract seed the
+// corpus with the values around them, and go test runs the seeds; go test
+// -fuzz explores further and shrinks what it finds.
 //
 // It handles functions and methods whose parameters are integers, floats,
 // strings, bools, []byte or slices of integers. A receiver of a named

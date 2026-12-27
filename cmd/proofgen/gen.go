@@ -25,6 +25,7 @@ const constrainPath = "miren.dev/proof/constrain"
 // calls.
 type contract struct {
 	requires, ensures []*ast.FuncLit
+	fails             *ast.CallExpr // the constrain.Fails(...) call, if any
 	trusted, noPanic  bool
 }
 
@@ -37,7 +38,10 @@ type gen struct {
 	// scripted marks a file whose tests make calls from a script, which
 	// needs the proofScript helper.
 	scripted bool
-	body     bytes.Buffer
+	// failsOK, failsIs and failsAs mark which runtime Fails helpers the
+	// file needs.
+	failsOK, failsIs, failsAs bool
+	body                      bytes.Buffer
 }
 
 // generate returns the test file for pkg, or nil when it has no function
@@ -63,7 +67,7 @@ func generate(pkg *packages.Package) ([]byte, int, []string) {
 	var skips []string
 	for _, decl := range decls {
 		c := g.read(decl)
-		if len(c.ensures) == 0 && !(c.trusted && c.noPanic) {
+		if len(c.ensures) == 0 && c.fails == nil && !(c.trusted && c.noPanic) {
 			continue
 		}
 		fn := g.pkg.TypesInfo.Defs[decl.Name].(*types.Func)
@@ -94,6 +98,15 @@ func generate(pkg *packages.Package) ([]byte, int, []string) {
 	out.Write(g.body.Bytes())
 	if g.scripted {
 		out.WriteString(scriptHelper)
+	}
+	if g.failsOK {
+		out.WriteString(failsOKHelper)
+	}
+	if g.failsIs {
+		out.WriteString(failsIsHelper)
+	}
+	if g.failsAs {
+		out.WriteString(failsAsHelper)
 	}
 	src, err := format.Source(out.Bytes())
 	if err != nil {
@@ -153,6 +166,10 @@ func (g *gen) read(decl *ast.FuncDecl) contract {
 		case "Ensures":
 			if lit != nil && single(lit) {
 				c.ensures = append(c.ensures, lit)
+			}
+		case "Fails":
+			if c.fails == nil {
+				c.fails = call
 			}
 		case "Trusted":
 			c.trusted = true
@@ -261,18 +278,48 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 			}
 		}
 	}
-	exprs := map[*ast.FuncLit]string{}
-	for _, lit := range lits {
-		exprs[lit] = g.text(result(lit))
+	var fails []failKind
+	hasFails := c.fails != nil
+	if hasFails {
+		if n := sig.Results().Len(); n == 0 || !isError(sig.Results().At(n-1).Type()) {
+			g.imports = saved
+			return "its Fails clause needs a function whose last result is an error"
+		}
+		for _, arg := range c.fails.Args {
+			fk, ok := g.failArg(arg)
+			if !ok {
+				g.imports = saved
+				return "its Fails clause isn't well formed"
+			}
+			fails = append(fails, fk)
+		}
 	}
-	if !g.useImports(slices.Collect(maps.Keys(exprs))) {
+	exprs := map[*ast.FuncLit]string{}
+	var importExprs []ast.Expr
+	for _, lit := range lits {
+		r := result(lit)
+		exprs[lit] = g.text(r)
+		importExprs = append(importExprs, r)
+	}
+	if hasFails {
+		importExprs = append(importExprs, c.fails.Args...)
+	}
+	if !g.useImports(importExprs) {
 		g.imports = saved
 		return "its contract names two packages with the same name"
 	}
+	needReflect := slices.ContainsFunc(fails, func(fk failKind) bool { return fk.sentinel != nil })
+	if needReflect {
+		if path, seen := g.imports["reflect"]; seen && path != "reflect" {
+			g.imports = saved
+			return "its contract names two packages with the same name"
+		}
+		g.imports["reflect"] = "reflect"
+	}
 
 	pos := g.pkg.Fset.Position(decl.Pos())
-	at := func(lit *ast.FuncLit) string {
-		p := g.pkg.Fset.Position(lit.Pos())
+	at := func(n ast.Node) string {
+		p := g.pkg.Fset.Position(n.Pos())
 		return fmt.Sprintf("%s:%d", filepath.Base(p.Filename), p.Line)
 	}
 	b := &g.body
@@ -287,10 +334,17 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 		testName = "FuzzProof" + tn + "_" + fn.Name()
 		callee = recvName + "." + fn.Name()
 	}
-	what := "Ensures"
-	if len(c.ensures) == 0 {
-		what = "NoPanic"
+	var checks []string
+	if len(c.ensures) > 0 {
+		checks = append(checks, "Ensures")
 	}
+	if hasFails {
+		checks = append(checks, "Fails")
+	}
+	if len(checks) == 0 {
+		checks = append(checks, "NoPanic")
+	}
+	what := strings.Join(checks, " and ")
 	from := ""
 	if recv != nil {
 		from = ", with receivers from " + recv.fn.Name()
@@ -344,12 +398,16 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	}
 	call += ")"
 	nres := sig.Results().Len()
-	if len(c.ensures) == 0 || nres == 0 {
+	if (len(c.ensures) == 0 && !hasFails) || nres == 0 {
 		fmt.Fprintf(b, "\t\t%s\n", call)
 	} else {
 		var rs []string
 		for i := range nres {
-			rs = append(rs, fmt.Sprintf("proofR%d", i))
+			if len(c.ensures) == 0 && i < nres-1 {
+				rs = append(rs, "_")
+			} else {
+				rs = append(rs, fmt.Sprintf("proofR%d", i))
+			}
 		}
 		fmt.Fprintf(b, "\t\t%s := %s\n", strings.Join(rs, ", "), call)
 		verbs := strings.TrimSuffix(strings.Repeat("%v, ", len(callArgs)), ", ")
@@ -366,6 +424,9 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 				callee, verbs, resVerbs,
 				strings.Join(slices.Concat(callArgs, rs, []string{strconv.Quote(at(lit)), strconv.Quote(exprs[lit])}), ", "))
 			fmt.Fprintf(b, "\t\t\t}\n\t\t}\n")
+		}
+		if hasFails {
+			g.checkFails(b, callee, verbs, callArgs, rs[nres-1], at(c.fails), fails)
 		}
 	}
 	b.WriteString("\t})\n}\n")
@@ -470,12 +531,12 @@ func (g *gen) qualifier(p *types.Package) string {
 	return p.Name()
 }
 
-// useImports adds the imports that the predicates' expressions name, and
-// reports false when a name would mean two packages.
-func (g *gen) useImports(lits []*ast.FuncLit) bool {
-	for _, lit := range lits {
+// useImports adds the imports that exprs name, and reports false when a
+// name would mean two packages.
+func (g *gen) useImports(exprs []ast.Expr) bool {
+	for _, e := range exprs {
 		ok := true
-		ast.Inspect(result(lit), func(n ast.Node) bool {
+		ast.Inspect(e, func(n ast.Node) bool {
 			id, isID := n.(*ast.Ident)
 			if !isID {
 				return true
@@ -973,5 +1034,167 @@ func (s *proofScript) bytes() []byte {
 	p := append([]byte(nil), s.b[:n]...)
 	s.b = s.b[n:]
 	return p
+}
+`
+
+// A failKind is one allowed error in a constrain.Fails clause: either a
+// package-level sentinel variable, or a named error type (or pointer to one).
+type failKind struct {
+	sentinel *types.Var // non-nil for a sentinel variable
+	expr     string     // sentinel expression or type expression in the generated test
+	text     string     // source text as written in constrain.Fails
+}
+
+// failArg parses one argument of constrain.Fails, matching passes/contract.
+func (g *gen) failArg(e ast.Expr) (failKind, bool) {
+	u := ast.Unparen(e)
+	switch u := u.(type) {
+	case *ast.Ident, *ast.SelectorExpr:
+		id, _ := u.(*ast.Ident)
+		sel, isSel := u.(*ast.SelectorExpr)
+		if isSel {
+			id = sel.Sel
+		}
+		v, ok := g.pkg.TypesInfo.Uses[id].(*types.Var)
+		if !ok || v.Pkg() == nil || v.Parent() != v.Pkg().Scope() {
+			return failKind{}, false
+		}
+		expr := g.text(u)
+		if !isSel && v.Pkg() != g.pkg.Types {
+			expr = g.qualifier(v.Pkg()) + "." + v.Name()
+		}
+		return failKind{sentinel: v, expr: expr, text: g.text(u)}, true
+	case *ast.CallExpr:
+		if tv := g.pkg.TypesInfo.Types[u.Fun]; !tv.IsType() || len(u.Args) != 1 || !g.pkg.TypesInfo.Types[u.Args[0]].IsNil() {
+			return failKind{}, false
+		}
+		return g.failTypeArg(u, ast.Unparen(u.Fun))
+	case *ast.CompositeLit:
+		if u.Type == nil {
+			return failKind{}, false
+		}
+		return g.failTypeArg(u, ast.Unparen(u.Type))
+	}
+	return failKind{}, false
+}
+
+func (g *gen) failTypeArg(arg, typeExpr ast.Expr) (failKind, bool) {
+	t := g.pkg.TypesInfo.TypeOf(arg)
+	u := types.Unalias(t)
+	if p, ok := u.(*types.Pointer); ok {
+		u = types.Unalias(p.Elem())
+	}
+	named, ok := u.(*types.Named)
+	if !ok || named.Obj().Pkg() == nil {
+		return failKind{}, false
+	}
+	expr := g.text(typeExpr)
+	// Handle a dot-imported type, whose AST has no package selector.
+	base := typeExpr
+	if star, ok := base.(*ast.StarExpr); ok {
+		base = ast.Unparen(star.X)
+	}
+	if _, isID := base.(*ast.Ident); isID && named.Obj().Pkg() != g.pkg.Types {
+		expr = types.TypeString(t, g.qualifier)
+	}
+	return failKind{expr: expr, text: g.text(arg)}, true
+}
+
+// checkFails writes the runtime check that errVar matches the Fails set.
+// It uses helpers taking error as a parameter so proofvet's own fails pass
+// doesn't flag a listed error that the function's body happens never to
+// return.
+func (g *gen) checkFails(b *bytes.Buffer, callee, verbs string, callArgs []string, errVar, at string, fails []failKind) {
+	if len(fails) == 0 {
+		fmt.Fprintf(b, "\t\tif %s != nil {\n", errVar)
+		fmt.Fprintf(b, "\t\t\tproofT.Errorf(\"%s(%s) returned %%T (%%q), which breaks the Fails at %%s: Fails()\", %s)\n",
+			callee, verbs,
+			strings.Join(slices.Concat(callArgs, []string{errVar, errVar, strconv.Quote(at)}), ", "))
+		b.WriteString("\t\t}\n")
+		return
+	}
+	g.failsOK = true
+	var conds, texts []string
+	for _, fk := range fails {
+		texts = append(texts, fk.text)
+		if fk.sentinel != nil {
+			g.failsIs = true
+			conds = append(conds, fmt.Sprintf("proofErrIs(proofErr, %s)", fk.expr))
+		} else {
+			g.failsAs = true
+			conds = append(conds, fmt.Sprintf("proofErrAs[%s](proofErr)", fk.expr))
+		}
+	}
+	fmt.Fprintf(b, "\t\tif %s != nil && !proofFailsOK(%s, func(proofErr error) bool {\n", errVar, errVar)
+	fmt.Fprintf(b, "\t\t\treturn %s\n", strings.Join(conds, " || "))
+	fmt.Fprintf(b, "\t\t}) {\n")
+	fmt.Fprintf(b, "\t\t\tproofT.Errorf(\"%s(%s) returned %%T (%%q), which breaks the Fails at %%s: %%s\", %s)\n",
+		callee, verbs,
+		strings.Join(slices.Concat(callArgs, []string{errVar, errVar, strconv.Quote(at), strconv.Quote(strings.Join(texts, ", "))}), ", "))
+	b.WriteString("\t\t}\n")
+}
+
+// failsOKHelper checks that an error, or every branch it wraps with %w or
+// errors.Join, matches one of the kinds in a Fails clause.
+const failsOKHelper = `
+// proofFailsOK reports whether err, or every error it wraps with %w or
+// errors.Join, matches one of the kinds in a Fails clause.
+func proofFailsOK(err error, match func(error) bool) bool {
+	var walk func(error, int) bool
+	walk = func(err error, depth int) bool {
+		if err == nil || match(err) {
+			return true
+		}
+		if depth >= 64 {
+			return false
+		}
+		switch u := err.(type) {
+		case interface{ Unwrap() error }:
+			sub := u.Unwrap()
+			return sub != nil && walk(sub, depth+1)
+		case interface{ Unwrap() []error }:
+			any := false
+			for _, sub := range u.Unwrap() {
+				if sub == nil {
+					continue
+				}
+				any = true
+				if !walk(sub, depth+1) {
+					return false
+				}
+			}
+			return any
+		}
+		return false
+	}
+	return walk(err, 0)
+}
+`
+
+const failsIsHelper = `
+// proofErrIs reports whether err itself matches target, as errors.Is does
+// at one node of the error tree.
+func proofErrIs(err, target error) bool {
+	if target == nil {
+		return false
+	}
+	if reflect.TypeOf(target).Comparable() && err == target {
+		return true
+	}
+	x, ok := err.(interface{ Is(error) bool })
+	return ok && x.Is(target)
+}
+`
+
+const failsAsHelper = `
+// proofErrAs reports whether err itself has type T or matches it via As,
+// as errors.As does at one node of the error tree.
+func proofErrAs[T error](err error) bool {
+	if _, ok := err.(T); ok {
+		return true
+	}
+	var target T
+	x, ok := err.(interface{ As(any) bool })
+	return ok && x.As(&target)
 }
 `
