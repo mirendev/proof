@@ -16,7 +16,10 @@
 // integer, string or bool type comes from a fuzz input; any other comes
 // from a constructor in the package, such as NewT, whose parameters are
 // fuzzed, and an input it rejects with its Requires, a panic, an error or
-// nil is skipped. It lists the functions it skips. Run it again
+// nil is skipped. Before the call under test, such a receiver goes through
+// up to 64 calls to its type's pointer methods, which an extra []byte
+// input picks and gives arguments to, so the test reaches states that
+// take several calls. It lists the functions it skips. Run it again
 // after changing a contract; it rewrites the file, and removes it when
 // nothing is left to test.
 package main

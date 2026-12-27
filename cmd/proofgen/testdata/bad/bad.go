@@ -33,3 +33,25 @@ func (s *Stack) Pop() int {
 	s.xs = s.xs[:len(s.xs)-1]
 	return x
 }
+
+type Queue struct{ xs []int }
+
+func NewQueue() *Queue { return &Queue{} }
+
+func (q *Queue) Push(x int) { q.xs = append(q.xs, x) }
+
+// Second reads xs[1] when the queue holds one element, which only a Push
+// before it reaches: a fresh Queue breaks its Requires.
+func (q *Queue) Second() int {
+	constrain.Requires(func() bool { return len(q.xs) > 0 })
+	constrain.Trusted("callers push twice")
+	constrain.NoPanic()
+	return q.xs[1]
+}
+
+// Small breaks its Ensures after three pushes.
+func (q *Queue) Small() int {
+	constrain.Ensures(func(n int) bool { return n < 3 })
+	constrain.Trusted("callers push at most twice")
+	return len(q.xs)
+}

@@ -132,3 +132,12 @@ func (f *Fragile) Get() int {
 	constrain.NoPanic()
 	return f.n
 }
+
+// Break panics on 0, which a script calling it skips rather than failing
+// Get's NoPanic.
+func (f *Fragile) Break(n int) {
+	if n == 0 {
+		panic("zero")
+	}
+	f.n = n & 0xff
+}

@@ -42,7 +42,7 @@ func Test(t *testing.T) {
 	}
 	for _, want := range []string{
 		"wrote good/proof_fuzz_test.go: 10 fuzz tests",
-		"wrote bad/proof_fuzz_test.go: 3 fuzz tests",
+		"wrote bad/proof_fuzz_test.go: 5 fuzz tests",
 		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box: no function in its package returns one",
 		"skipped gen/good.Drain: can't fuzz ch of type chan int",
 	} {
@@ -69,6 +69,9 @@ func Test(t *testing.T) {
 		"--- FAIL: FuzzProofAt",
 		"index out of range [-1]",
 		"--- FAIL: FuzzProofStack_Pop",
+		"--- FAIL: FuzzProofQueue_Second",
+		"index out of range [1] with length 1",
+		"q.Small() = 3, which breaks the Ensures",
 	} {
 		if !strings.Contains(out, want) {
 			t.Errorf("bad's test output lacks %q:\n%s", want, out)

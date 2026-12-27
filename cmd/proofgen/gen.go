@@ -34,7 +34,10 @@ type gen struct {
 	where   map[*types.TypeName]*ast.FuncLit
 	imports map[string]string // name to path
 	decls   []*ast.FuncDecl   // the package's functions
-	body    bytes.Buffer
+	// scripted marks a file whose tests make calls from a script, which
+	// needs the proofScript helper.
+	scripted bool
+	body     bytes.Buffer
 }
 
 // generate returns the test file for pkg, or nil when it has no function
@@ -89,6 +92,9 @@ func generate(pkg *packages.Package) ([]byte, int, []string) {
 	}
 	out.WriteString(")\n")
 	out.Write(g.body.Bytes())
+	if g.scripted {
+		out.WriteString(scriptHelper)
+	}
 	src, err := format.Source(out.Bytes())
 	if err != nil {
 		panic(fmt.Sprintf("proofgen wrote invalid Go for %s: %v\n%s", pkg.PkgPath, err, out.Bytes()))
@@ -236,13 +242,23 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	// Every fuzz input, the constructor's first.
 	all := args
 	lits := slices.Concat(c.requires, c.ensures)
+	var steps []step
 	if recv != nil {
 		all = slices.Concat(recv.args, args)
 		lits = append(lits, recv.requires...)
+		steps = g.steps(sig.Recv().Type())
 	}
 	for _, a := range all {
 		if a.where != nil {
 			lits = append(lits, a.where)
+		}
+	}
+	for _, st := range steps {
+		lits = append(lits, st.requires...)
+		for _, a := range st.args {
+			if a.where != nil {
+				lits = append(lits, a.where)
+			}
 		}
 	}
 	exprs := map[*ast.FuncLit]string{}
@@ -279,21 +295,33 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	if recv != nil {
 		from = ", with receivers from " + recv.fn.Name()
 	}
+	if len(steps) > 0 {
+		var names []string
+		for _, st := range steps {
+			names = append(names, st.fn.Name())
+		}
+		from += " after calls to " + strings.Join(names, ", ")
+	}
 	fmt.Fprintf(b, "\n// %s checks %s's %s, from %s:%d, on inputs that meet its Requires%s.\n", testName, fn.Name(), what, filepath.Base(pos.Filename), pos.Line, from)
 	fmt.Fprintf(b, "func %s(proofF *testing.F) {\n", testName)
-	for _, row := range g.seeds(all, lits) {
+	for _, row := range g.scriptSeeds(g.seeds(all, lits), steps) {
 		fmt.Fprintf(b, "\tproofF.Add(%s)\n", strings.Join(row, ", "))
 	}
 	var params []string
 	for _, a := range all {
 		params = append(params, a.in+" "+a.fuzz)
 	}
+	if len(steps) > 0 {
+		params = append(params, "proofScriptIn []byte")
+		g.scripted = true
+	}
 	fmt.Fprintf(b, "\tproofF.Fuzz(func(proofT *testing.T, %s) {\n", strings.Join(params, ", "))
 	// The Where of a parameter's type holds for every value of it, so
 	// test it on the input before converting.
-	g.declare(b, "\t\t", args, exprs)
+	g.declare(b, "\t\t", args, exprs, "proofT.Skip()")
 	if recv != nil {
 		g.construct(b, recv, recvName, exprs)
+		g.script(b, steps, recvName, exprs)
 	}
 	for _, lit := range c.requires {
 		fmt.Fprintf(b, "\t\tif !(%s) {\n\t\t\tproofT.Skip()\n\t\t}\n", exprs[lit])
@@ -588,10 +616,10 @@ func intRange(k types.BasicKind) (int64, int64) {
 // declare writes the statements that make args from their fuzz inputs,
 // skipping inputs that break the Where of their types. The Where holds
 // for every value of a type, so it is tested before converting.
-func (g *gen) declare(b *bytes.Buffer, indent string, args []arg, exprs map[*ast.FuncLit]string) {
+func (g *gen) declare(b *bytes.Buffer, indent string, args []arg, exprs map[*ast.FuncLit]string, reject string) {
 	for _, a := range args {
 		if a.where != nil {
-			fmt.Fprintf(b, "%sif %s := %s; !(%s) {\n%s\tproofT.Skip()\n%s}\n", indent, g.paramName(a.where, 0), a.in, exprs[a.where], indent, indent)
+			fmt.Fprintf(b, "%sif %s := %s; !(%s) {\n%s\t%s\n%s}\n", indent, g.paramName(a.where, 0), a.in, exprs[a.where], indent, reject, indent)
 		}
 	}
 	for _, a := range args {
@@ -732,7 +760,7 @@ func (g *gen) construct(b *bytes.Buffer, k *ctor, recv string, exprs map[*ast.Fu
 		vals = "proofV, proofErr"
 	}
 	fmt.Fprintf(b, "\t\t%s := func() %s {\n", vals, results)
-	g.declare(b, "\t\t\t", k.args, exprs)
+	g.declare(b, "\t\t\t", k.args, exprs, "proofT.Skip()")
 	for _, lit := range k.requires {
 		fmt.Fprintf(b, "\t\t\tif !(%s) {\n\t\t\t\tproofT.Skip()\n\t\t\t}\n", exprs[lit])
 	}
@@ -763,3 +791,187 @@ func (g *gen) construct(b *bytes.Buffer, k *ctor, recv string, exprs map[*ast.Fu
 		fmt.Fprintf(b, "\t\t%s := proofV\n", recv)
 	}
 }
+
+// maxSteps bounds the methods a script can call, since one byte picks one.
+const maxSteps = 32
+
+// A step is a method a script may call on the receiver before the call
+// under test.
+type step struct {
+	fn       *types.Func
+	recv     string // the receiver's name in the method, or ""
+	args     []arg
+	requires []*ast.FuncLit
+}
+
+// steps lists, by name, the methods with pointer receivers of the type t
+// is or points to whose parameters can come from a script. They can
+// change the receiver, so calling them first reaches states the
+// constructor alone doesn't.
+func (g *gen) steps(t types.Type) []step {
+	named, _ := types.Unalias(t).(*types.Named)
+	if p, ok := types.Unalias(t).(*types.Pointer); ok {
+		named, _ = types.Unalias(p.Elem()).(*types.Named)
+	}
+	if named == nil {
+		return nil
+	}
+	var steps []step
+	for _, decl := range g.decls {
+		if decl.Recv == nil {
+			continue
+		}
+		fn, ok := g.pkg.TypesInfo.Defs[decl.Name].(*types.Func)
+		if !ok {
+			continue
+		}
+		sig := fn.Signature()
+		p, ok := types.Unalias(sig.Recv().Type()).(*types.Pointer)
+		if !ok || !types.Identical(p.Elem(), named) || sig.Variadic() {
+			continue
+		}
+		st := step{fn: fn, requires: g.read(decl).requires}
+		if n := sig.Recv().Name(); n != "_" {
+			st.recv = n
+		}
+		ok = true
+		for i := range sig.Params().Len() {
+			v := sig.Params().At(i)
+			name := v.Name()
+			if name == "" || name == "_" {
+				name = fmt.Sprintf("proofP%d", i+1)
+			}
+			a, fits := g.arg(name, fmt.Sprintf("proofS%d", i), v.Type())
+			if !fits {
+				ok = false
+				break
+			}
+			st.args = append(st.args, a)
+		}
+		if ok {
+			steps = append(steps, st)
+		}
+	}
+	slices.SortFunc(steps, func(a, b step) int { return strings.Compare(a.fn.Name(), b.fn.Name()) })
+	if len(steps) > maxSteps {
+		steps = steps[:maxSteps]
+	}
+	return steps
+}
+
+// decode returns the expression that reads a fuzz input of type fuzz from
+// the script.
+func (g *gen) decode(fuzz string) string {
+	switch fuzz {
+	case "[]byte":
+		return "proofS.bytes()"
+	case "string":
+		return "string(proofS.bytes())"
+	case "bool":
+		return "proofS.byte()&1 == 1"
+	case "float64", "float32":
+		g.imports["math"] = "math"
+		return fuzz + "(math.Float64frombits(proofS.uint64()))"
+	}
+	return fuzz + "(proofS.uint64())"
+}
+
+// script writes the calls the script input makes on the receiver: up to
+// 64, each a byte that picks a step and the arguments read after it. A
+// call whose Requires or argument Where fails is left out, and a panic in
+// one skips the input, since only the call under test is on trial.
+func (g *gen) script(b *bytes.Buffer, steps []step, recv string, exprs map[*ast.FuncLit]string) {
+	if len(steps) == 0 {
+		return
+	}
+	b.WriteString("\t\tfunc() {\n")
+	b.WriteString("\t\t\tdefer func() {\n\t\t\t\tif proofE := recover(); proofE != nil {\n\t\t\t\t\tproofT.Skip(\"a call before the one under test panicked:\", proofE)\n\t\t\t\t}\n\t\t\t}()\n")
+	b.WriteString("\t\t\tproofS := &proofScript{b: proofScriptIn}\n")
+	b.WriteString("\t\t\tfor proofN := 0; proofN < 64 && len(proofS.b) > 0; proofN++ {\n")
+	fmt.Fprintf(b, "\t\t\t\tswitch proofS.byte() %% %d {\n", len(steps))
+	for i, st := range steps {
+		fmt.Fprintf(b, "\t\t\t\tcase %d:\n", i)
+		name := recv
+		if st.recv != "" && st.recv != recv {
+			fmt.Fprintf(b, "\t\t\t\t\t%s := %s\n", st.recv, recv)
+			name = st.recv
+		}
+		var callArgs []string
+		for _, a := range st.args {
+			fmt.Fprintf(b, "\t\t\t\t\t%s := %s\n", a.in, g.decode(a.fuzz))
+			callArgs = append(callArgs, a.name)
+		}
+		g.declare(b, "\t\t\t\t\t", st.args, exprs, "continue")
+		for _, lit := range st.requires {
+			fmt.Fprintf(b, "\t\t\t\t\tif !(%s) {\n\t\t\t\t\t\tcontinue\n\t\t\t\t\t}\n", exprs[lit])
+		}
+		fmt.Fprintf(b, "\t\t\t\t\t%s.%s(%s)\n", name, st.fn.Name(), strings.Join(callArgs, ", "))
+	}
+	b.WriteString("\t\t\t\t}\n\t\t\t}\n\t\t}()\n")
+}
+
+// scriptSeeds adds the script input to each seed: an empty script, and
+// for each step scripts that call it once and three times with zero
+// arguments,
+// on every seed row, up to 256 rows.
+func (g *gen) scriptSeeds(rows [][]string, steps []step) [][]string {
+	if len(steps) == 0 {
+		return rows
+	}
+	scripts := []string{`[]byte("")`}
+	for i, st := range steps {
+		call := string(rune(i))
+		for _, a := range st.args {
+			switch a.fuzz {
+			case "[]byte", "string", "bool":
+				call += "\x00"
+			default:
+				call += strings.Repeat("\x00", 8)
+			}
+		}
+		for _, n := range []int{1, 3} {
+			scripts = append(scripts, "[]byte("+strconv.Quote(strings.Repeat(call, n))+")")
+		}
+	}
+	var out [][]string
+	for _, sc := range scripts {
+		for _, row := range rows {
+			if len(out) == 256 {
+				return out
+			}
+			out = append(out, append(slices.Clone(row), sc))
+		}
+	}
+	return out
+}
+
+// scriptHelper reads a script input, giving zeros once it runs out.
+const scriptHelper = `
+// proofScript reads the calls a fuzz input makes before the call under
+// test.
+type proofScript struct{ b []byte }
+
+func (s *proofScript) byte() byte {
+	if len(s.b) == 0 {
+		return 0
+	}
+	c := s.b[0]
+	s.b = s.b[1:]
+	return c
+}
+
+func (s *proofScript) uint64() uint64 {
+	var x uint64
+	for i := range 8 {
+		x |= uint64(s.byte()) << (8 * i)
+	}
+	return x
+}
+
+func (s *proofScript) bytes() []byte {
+	n := min(int(s.byte()), len(s.b))
+	p := append([]byte(nil), s.b[:n]...)
+	s.b = s.b[n:]
+	return p
+}
+`
