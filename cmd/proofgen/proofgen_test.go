@@ -1,0 +1,95 @@
+package main
+
+import (
+	"bytes"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"strings"
+	"testing"
+)
+
+// Test generates the tests of testdata in a module of its own and runs
+// their seeds: good's contracts hold and bad's break at the seeded
+// boundaries.
+func Test(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs go test on a generated module")
+	}
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	dir := t.TempDir()
+	if err := os.CopyFS(dir, os.DirFS("testdata")); err != nil {
+		t.Fatal(err)
+	}
+	sum, err := os.ReadFile(filepath.Join(root, "example", "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	gomod := "module gen\n\ngo 1.27.5\n\nrequire miren.dev/proof v0.0.0\n\nreplace miren.dev/proof => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte(gomod), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "go.sum"), sum, 0o666); err != nil {
+		t.Fatal(err)
+	}
+
+	var log bytes.Buffer
+	if err := run(dir, []string{"./..."}, &log); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"wrote good/proof_fuzz_test.go: 6 fuzz tests",
+		"wrote bad/proof_fuzz_test.go: 2 fuzz tests",
+		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box",
+		"skipped gen/good.Drain: can't fuzz ch of type chan int",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("proofgen output lacks %q:\n%s", want, log.String())
+		}
+	}
+
+	goTest := func(pkg string) (string, error) {
+		cmd := exec.Command("go", "test", "-count=1", pkg)
+		cmd.Dir = dir
+		out, err := cmd.CombinedOutput()
+		return string(out), err
+	}
+	if out, err := goTest("./good"); err != nil {
+		t.Errorf("good's generated tests fail: %v\n%s", err, out)
+	}
+	out, err := goTest("./bad")
+	if err == nil {
+		t.Fatalf("bad's generated tests pass:\n%s", out)
+	}
+	for _, want := range []string{
+		"Clamp(11) = 11, which breaks the Ensures at bad.go:8: r <= 10",
+		"--- FAIL: FuzzProofAt",
+		"index out of range [-1]",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("bad's test output lacks %q:\n%s", want, out)
+		}
+	}
+
+	// A second run leaves the same files, and one after the contracts go
+	// removes them.
+	before, _ := os.ReadFile(filepath.Join(dir, "good", fileName))
+	if err := run(dir, []string{"./..."}, &log); err != nil {
+		t.Fatal(err)
+	}
+	if after, _ := os.ReadFile(filepath.Join(dir, "good", fileName)); !bytes.Equal(before, after) {
+		t.Errorf("a second run changed good's tests")
+	}
+	if err := os.WriteFile(filepath.Join(dir, "bad", "bad.go"), []byte("package bad\n"), 0o666); err != nil {
+		t.Fatal(err)
+	}
+	if err := run(dir, []string{"./..."}, &log); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(dir, "bad", fileName)); !os.IsNotExist(err) {
+		t.Errorf("bad's tests outlive its contracts: %v", err)
+	}
+}

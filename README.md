@@ -29,6 +29,7 @@ proof needs Go 1.27.5 or newer.
 ```sh
 go install miren.dev/proof/cmd/proofvet@latest
 go install miren.dev/proof/cmd/proofreport@latest
+go install miren.dev/proof/cmd/proofgen@latest
 go get miren.dev/proof/constrain
 ```
 
@@ -260,6 +261,18 @@ go test -tags proofcheck ./...
 ```
 
 With the `proofcheck` build tag, the clauses that hold on entry check themselves. `Requires` and `Assume` call their predicate and panic when it is false, naming the contract and the caller that broke it. `Holds`, `HoldsRead`, `Releases` and `ReleasesRead` panic when nobody holds the lock. Tests and fuzzing then exercise what proofs take on trust: every `Assume`, the `Requires` of `Trusted` functions, and calls from code that proofvet doesn't check. `Ensures` and `Where` can't be checked this way, and the lock checks can't tell the caller from another goroutine that holds the lock. Builds without the tag keep the empty bodies, so `proofreport` checks those.
+
+`Ensures` gets its run-time check from generated fuzz tests instead:
+
+```sh
+proofgen ./...
+go test ./...                                   # runs the seeds
+go test -run '^$' -fuzz FuzzProofPrefix ./lib   # explores one function further
+```
+
+For each function with an `Ensures`, and each `Trusted` function that promises `NoPanic`, `proofgen` adds a fuzz test to `proof_fuzz_test.go` in its package. The test skips inputs that break the function's `Requires` or the `Where` of its parameters' types, calls the function, and fails when a result breaks the `Ensures`, copied from the source, or when a `NoPanic` function panics. A panic in a function without `NoPanic` is allowed. The seed inputs are each integer constant in the contract with one less and one more, and the ends of each integer type, since `go test -fuzz` changes integers in small steps and seldom reaches them. Strings and slices get lengths from the same values. The checks are written inline, so proofvet proves the calls' preconditions and the generated files add no findings.
+
+It handles functions, and methods on named integer, string and bool types, whose parameters are integers, floats, strings, bools, `[]byte` or slices of integers, and it lists each function it skips. A method on a struct is skipped, since a fuzz input can't build one with a meaningful state. Run it again after changing a contract; it rewrites the file, and removes it when nothing is left to test. The tests matter most for `Trusted` contracts, which proofvet takes on faith, and for postconditions the prover can't show: the example's `Unsafe` fails its first seed with an index of -1.
 
 ## Limits
 
