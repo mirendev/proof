@@ -68,10 +68,17 @@ type memory struct {
 	before map[ssa.Instruction]memVer
 	entry  memVer
 	locs   map[locKey]*memLoc
+	idxs   map[indexKey]*memLoc
 	calls  map[callKey]*memLoc
 	isPred func(*ssa.Function) bool
 	// noWrite reports whether a call's callee promises NoWrite.
 	noWrite func(*ssa.CallCommon) bool
+}
+
+type indexKey struct {
+	base ref
+	idx  ref
+	ver  memVer
 }
 
 // after returns the state after instr runs.
@@ -102,6 +109,22 @@ func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 	if l == nil {
 		l = &memLoc{base: base, path: k.path, seg: seg, ver: ver, typ: typ}
 		m.locs[k] = l
+	}
+	return ref{m: l}
+}
+
+// index returns the element of base at idx in memory state ver, so two reads
+// of the same slice, array, or string element with no intervening write share
+// facts.
+func (m *memory) index(base, idx ref, ver memVer, typ types.Type) ref {
+	k := indexKey{base, idx, ver}
+	l := m.idxs[k]
+	if l == nil {
+		l = &memLoc{base: base, path: "[]", ver: ver, typ: typ}
+		if m.idxs == nil {
+			m.idxs = map[indexKey]*memLoc{}
+		}
+		m.idxs[k] = l
 	}
 	return ref{m: l}
 }

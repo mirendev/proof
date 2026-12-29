@@ -210,7 +210,7 @@ func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span
 	case token.ADD:
 		r = span{new(big.Int).Add(bx.lo, by.lo), new(big.Int).Add(bx.hi, by.hi)}
 		lo, hi := a.typeRange(v.Type())
-		if !r.within(lo, hi) && len(a.sumBounds(s, v, x, y)) > 0 {
+		if !r.within(lo, hi) && (len(a.sumBounds(s, v, x, y)) > 0 || a.addBounds(s, v, x, y, bx, by)) {
 			return span{}, true
 		}
 	case token.SUB:
@@ -221,8 +221,16 @@ func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span
 		if s.holds(x, y, 0) && r.hi.Sign() > 0 {
 			r.hi = new(big.Int)
 		}
+		lo, hi := a.typeRange(v.Type())
+		if !r.within(lo, hi) && a.diffBounds(s, v, x, y, bx, by) {
+			return span{}, true
+		}
 	case token.MUL:
 		r = corners(bx, by, func(p, q *big.Int) *big.Int { return new(big.Int).Mul(p, q) })
+		lo, hi := a.typeRange(v.Type())
+		if !r.within(lo, hi) && a.mulBounds(s, v, x, y, bx, by) {
+			return span{}, true
+		}
 	case token.SHL:
 		// A negative count panics, which is NoPanic's concern, so only
 		// counts from 0 matter. Any count beyond the type shifts out all
@@ -271,14 +279,14 @@ func corners(x, y span, op func(p, q *big.Int) *big.Int) span {
 func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y lin) {
 	if v.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0 {
 		lo, _ := a.typeRange(v.Type())
-		if lo.IsInt64() {
-			min := lo.Int64()
-			if !a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
-				return s.holds(lin{zero, 0}, y, 0) || s.holds(y, lin{zero, -2}, 0) || s.holds(lin{zero, min + 1}, x, 0)
-			}) {
-				a.report(v, "NoOverflow: cannot prove this division isn't the minimum %s divided by -1", v.Type())
-				return
-			}
+		negTwo := big.NewInt(-2)
+		if !a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+			bx := a.spanOf(s, x, v.Type())
+			by := a.spanOf(s, y, v.Type())
+			return by.lo.Sign() >= 0 || by.hi.Cmp(negTwo) <= 0 || bx.lo.Cmp(lo) > 0
+		}) {
+			a.report(v, "NoOverflow: cannot prove this division isn't the minimum %s divided by -1", v.Type())
+			return
 		}
 	}
 	r, ok := a.lin(v)
@@ -307,4 +315,147 @@ func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y lin) {
 		return
 	}
 	a.recordSpan(v.Block(), r, all)
+}
+
+// addBounds reports whether a non-wrapping difference d = p - z of v's type in
+// s proves x + y stays within v's type (as in p <= math.MaxInt64-q with q > 0,
+// or p >= math.MinInt64-q with q < 0). Only the operand bounded by z needs a
+// known sign; the other may have either sign.
+func (a *analyzer) addBounds(s *solved, v *ssa.BinOp, x, y lin, bx, by span) bool {
+	lo, hi := a.typeRange(v.Type())
+	for t := range s.idx {
+		if t.kind != contract.Value || t.r.m != nil {
+			continue
+		}
+		sub, ok := t.r.v.(*ssa.BinOp)
+		if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
+			continue
+		}
+		pl, ok1 := a.lin(sub.X)
+		zl, ok2 := a.lin(sub.Y)
+		if !ok1 || !ok2 {
+			continue
+		}
+		bp := a.spanOf(s, pl, v.Type())
+		bz := a.spanOf(s, zl, v.Type())
+		dl := lin{t, 0}
+		// Positive guard: 0 <= z <= p <= hi. If 0 <= u <= z and w <= p - z, then lo <= w + u <= p <= hi.
+		if bz.lo.Sign() >= 0 && bp.hi.Cmp(hi) <= 0 && (bz.hi.Cmp(bp.lo) <= 0 || s.holds(zl, pl, 0)) {
+			if by.lo.Sign() >= 0 && s.holds(y, zl, 0) && s.holds(x, dl, 0) ||
+				bx.lo.Sign() >= 0 && s.holds(x, zl, 0) && s.holds(y, dl, 0) {
+				return true
+			}
+		}
+		// Negative guard: lo <= p <= z <= 0. If z <= u <= 0 and p - z <= w, then lo <= p <= w + u <= hi.
+		if bz.hi.Sign() <= 0 && bp.lo.Cmp(lo) >= 0 && (bp.hi.Cmp(bz.lo) <= 0 || s.holds(pl, zl, 0)) {
+			if by.hi.Sign() <= 0 && s.holds(zl, y, 0) && s.holds(dl, x, 0) ||
+				bx.hi.Sign() <= 0 && s.holds(zl, x, 0) && s.holds(dl, y, 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// diffBounds reports whether a non-wrapping sum a = p + z of v's type in s
+// proves x - y stays within v's type (as in p <= math.MaxInt64+q with q < 0,
+// or p >= math.MinInt64+q with q > 0). Only y needs a known sign; x may have
+// either sign.
+func (a *analyzer) diffBounds(s *solved, v *ssa.BinOp, x, y lin, bx, by span) bool {
+	lo, hi := a.typeRange(v.Type())
+	for t := range s.idx {
+		if t.kind != contract.Value || t.r.m != nil {
+			continue
+		}
+		add, ok := t.r.v.(*ssa.BinOp)
+		if !ok || add.Op != token.ADD || !types.Identical(add.Type(), v.Type()) {
+			continue
+		}
+		for _, pair := range [2][2]ssa.Value{{add.X, add.Y}, {add.Y, add.X}} {
+			pl, ok1 := a.lin(pair[0])
+			zl, ok2 := a.lin(pair[1])
+			if !ok1 || !ok2 {
+				continue
+			}
+			bp := a.spanOf(s, pl, v.Type())
+			bz := a.spanOf(s, zl, v.Type())
+			al := lin{t, 0}
+			// Upper bound: y <= 0, z <= y <= 0, 0 <= p <= hi, x <= p + z => lo <= x <= x - y <= p <= hi.
+			if by.hi.Sign() <= 0 && bp.lo.Sign() >= 0 && bp.hi.Cmp(hi) <= 0 && bz.hi.Sign() <= 0 &&
+				s.holds(zl, y, 0) && s.holds(x, al, 0) {
+				return true
+			}
+			// Lower bound: y >= 0, 0 <= y <= z, lo <= p <= 0, p + z <= x => lo <= p <= x - y <= x <= hi.
+			if by.lo.Sign() >= 0 && bp.hi.Sign() <= 0 && bp.lo.Cmp(lo) >= 0 && bz.lo.Sign() >= 0 &&
+				s.holds(y, zl, 0) && s.holds(al, x, 0) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// mulBounds reports whether a non-wrapping quotient q = c / d of v's type in s
+// proves x * y stays within v's type (as in p <= math.MaxInt64/q for p, q > 0).
+func (a *analyzer) mulBounds(s *solved, v *ssa.BinOp, x, y lin, bx, by span) bool {
+	lo, hi := a.typeRange(v.Type())
+	negTwo := big.NewInt(-2)
+	check := func(u, d lin, bu, bd span) bool {
+		if bd.lo.Sign() <= 0 && bd.hi.Sign() >= 0 {
+			return false
+		}
+		for t := range s.idx {
+			if t.kind != contract.Value || t.r.m != nil {
+				continue
+			}
+			quo, ok := t.r.v.(*ssa.BinOp)
+			if !ok || quo.Op != token.QUO || !types.Identical(quo.Type(), v.Type()) {
+				continue
+			}
+			c, ok := a.constBig(quo.X)
+			if !ok || c.Cmp(lo) < 0 || c.Cmp(hi) > 0 {
+				continue
+			}
+			dl, ok := a.lin(quo.Y)
+			if !ok || !s.holds(dl, d, 0) || !s.holds(d, dl, 0) {
+				continue
+			}
+			// Ensure c / d itself did not wrap (lo / -1).
+			if c.Cmp(lo) == 0 && bd.lo.Sign() < 0 && bd.hi.Cmp(negTwo) > 0 {
+				continue
+			}
+			ql := lin{t, 0}
+			switch {
+			case bd.lo.Sign() > 0 && c.Sign() >= 0:
+				if bu.lo.Sign() >= 0 && s.holds(u, ql, 0) {
+					return true
+				}
+			case bd.lo.Sign() > 0 && c.Sign() <= 0:
+				if bu.hi.Sign() <= 0 && s.holds(ql, u, 0) {
+					return true
+				}
+			case bd.hi.Sign() < 0 && c.Sign() <= 0:
+				if bu.lo.Sign() >= 0 && s.holds(u, ql, 0) {
+					return true
+				}
+			case bd.hi.Sign() < 0 && c.Sign() >= 0:
+				if bu.hi.Sign() <= 0 && s.holds(ql, u, 0) {
+					return true
+				}
+			}
+		}
+		return false
+	}
+	return check(x, y, bx, by) || check(y, x, by, bx)
+}
+
+func (a *analyzer) constBig(v ssa.Value) (*big.Int, bool) {
+	c, ok := v.(*ssa.Const)
+	if !ok || c.Value == nil {
+		return nil, false
+	}
+	if b, ok := new(big.Int).SetString(c.Value.ExactString(), 10); ok {
+		return b, true
+	}
+	return nil, false
 }

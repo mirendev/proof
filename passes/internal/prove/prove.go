@@ -20,6 +20,7 @@ import (
 	"go/token"
 	"go/types"
 	"math"
+	"math/big"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -365,10 +366,72 @@ func (a *analyzer) ctx(b *ssa.BasicBlock, cur facts) facts {
 			if br, ok := p.Instrs[len(p.Instrs)-1].(*ssa.If); ok && p.Succs[0] != p.Succs[1] {
 				a.cond(&f, br.Cond, p.Succs[0] == d)
 			}
+		} else if len(d.Preds) >= 2 && len(d.Preds) <= 4 && d.Idom() != nil {
+			if alts, ok := a.joinConds(d, d.Idom(), 4); ok && len(alts) > 0 && len(alts) <= 4 {
+				f.ors = append(f.ors, alts)
+			}
 		}
 	}
 	f.concat(cur)
 	return f
+}
+
+// joinConds collects the alternative branch-condition sets along the acyclic
+// paths from idom to the small merge block d, returning false if any path is a
+// loop back edge, carries no conditions, or the alternatives exceed 4.
+func (a *analyzer) joinConds(d, idom *ssa.BasicBlock, depth int) ([]facts, bool) {
+	if depth <= 0 || len(d.Preds) < 2 || len(d.Preds) > 4 {
+		return nil, false
+	}
+	for _, p := range d.Preds {
+		if d.Dominates(p) {
+			return nil, false
+		}
+	}
+	var alts []facts
+	for _, p := range d.Preds {
+		ps, ok := a.pathConds(p, d, idom, depth-1)
+		if !ok || len(ps) == 0 {
+			return nil, false
+		}
+		for _, alt := range ps {
+			if len(alt.diffs) == 0 && len(alt.nonNil) == 0 && len(alt.isNil) == 0 && len(alt.ors) == 0 {
+				return nil, false
+			}
+			alts = append(alts, alt.cases()...)
+			if len(alts) > 4 {
+				return nil, false
+			}
+		}
+	}
+	return alts, true
+}
+
+// pathConds collects the branch conditions along the short acyclic paths from
+// idom to p and across the edge p -> target.
+func (a *analyzer) pathConds(p, target, idom *ssa.BasicBlock, depth int) ([]facts, bool) {
+	var edge facts
+	cur, next := p, target
+	for step := 0; step < 4; step++ {
+		if br, ok := cur.Instrs[len(cur.Instrs)-1].(*ssa.If); ok && cur.Succs[0] != cur.Succs[1] {
+			a.cond(&edge, br.Cond, cur.Succs[0] == next)
+		}
+		if cur == idom {
+			return []facts{edge}, true
+		}
+		if len(cur.Preds) == 1 {
+			next, cur = cur, cur.Preds[0]
+			continue
+		}
+		if sub, ok := a.joinConds(cur, idom, depth); ok {
+			for i := range sub {
+				sub[i].concat(edge)
+			}
+			return sub, true
+		}
+		break
+	}
+	return []facts{edge}, true
 }
 
 // edge returns the facts that hold on the edge from pred to b: those at the
@@ -506,6 +569,8 @@ func (a *analyzer) canon(v ssa.Value) ref {
 			}
 		case *ssa.Field:
 			return a.mem.loc(a.canon(x.X), []int{x.Field}, immutable, x.Type())
+		case *ssa.Index:
+			return a.mem.index(a.canon(x.X), a.canon(x.Index), immutable, x.Type())
 		case *ssa.Call:
 			if pc := a.pureCall(x); pc != nil {
 				return pc.result
@@ -542,6 +607,11 @@ func (a *analyzer) read(addr ssa.Value, ver memVer, typ types.Type) (ref, bool) 
 		if ssavars.LocalVar(alloc, a.isPredFn) {
 			return ref{}, false
 		}
+	}
+	if ia, ok := addr.(*ssa.IndexAddr); ok {
+		elem := ia.Type().(*types.Pointer).Elem()
+		base := a.mem.index(a.canon(ia.X), a.canon(ia.Index), ver, elem)
+		return a.mem.loc(base, seg, immutable, typ), true
 	}
 	return a.mem.loc(a.canon(addr), seg, ver, typ), true
 }
@@ -954,6 +1024,17 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 		switch i := instr.(type) {
 		case *ssa.BinOp:
 			a.binOp(ctx, i, &local)
+		case *ssa.Convert:
+			if isInteger(i.X.Type()) && isInteger(i.Type()) && !contract.Lossless(i.X.Type(), i.Type(), a.pass.TypesSizes) {
+				if x, ok := a.lin(i.X); ok {
+					lo, hi := a.typeRange(i.Type())
+					if a.everyCase(ctx(), []term{x.t}, func(_ facts, s *solved) bool {
+						return a.spanOf(s, x, i.X.Type()).within(lo, hi)
+					}) {
+						a.at(b).eq(lin{term{contract.Value, a.canon(i)}, 0}, x)
+					}
+				}
+			}
 		case *ssa.IndexAddr:
 			if _, ok := i.X.Type().Underlying().(*types.Pointer); ok {
 				local.concat(a.checkNonNil(ctx(), i, i.X, "pointer to array"))
@@ -1176,6 +1257,99 @@ func (a *analyzer) divide(ctx facts, v *ssa.BinOp, y lin) {
 	if v.Op == token.QUO && two && xpos {
 		f.le(r, x, -1) // x / y <= x / 2 < x
 	}
+	if v.Op == token.QUO && y.t == zero && y.k == 2 {
+		// Binary search midpoint: for 0 <= lo < hi with non-wrapping lo + hi,
+		// lo <= (lo + hi) / 2 <= hi - 1.
+		if sum, ok := v.X.(*ssa.BinOp); ok && sum.Op == token.ADD && types.Identical(sum.Type(), v.Type()) {
+			lo, ok1 := a.lin(sum.X)
+			hi, ok2 := a.lin(sum.Y)
+			if ok1 && ok2 {
+				tlo, thi := a.typeRange(v.Type())
+				mid := func(l, h lin) bool {
+					return a.everyCase(ctx, []term{l.t, h.t}, func(_ facts, s *solved) bool {
+						if !s.holds(lin{zero, 0}, l, 0) || !s.holds(l, h, -1) {
+							return false
+						}
+						bl := a.spanOf(s, l, v.Type())
+						bh := a.spanOf(s, h, v.Type())
+						sumSpan := span{new(big.Int).Add(bl.lo, bh.lo), new(big.Int).Add(bl.hi, bh.hi)}
+						return sumSpan.within(tlo, thi)
+					})
+				}
+				if mid(lo, hi) {
+					f.le(lo, r, 0)
+					f.le(r, hi, -1)
+				} else if mid(hi, lo) {
+					f.le(hi, r, 0)
+					f.le(r, lo, -1)
+				}
+			}
+		}
+	}
+	if v.Op == token.QUO && y.t == zero && y.k >= 1 && nonneg {
+		// Remainder quotient: if 0 <= x < m * k with non-wrapping m * k, then x / k < m.
+		tlo, thi := a.typeRange(v.Type())
+		bk := span{big.NewInt(y.k), big.NewInt(y.k)}
+		var common map[lin]bool
+		ok := a.everyCase(ctx, []term{x.t}, func(_ facts, s *solved) bool {
+			var ms []lin
+			for t := range s.idx {
+				if t.kind != contract.Value || t.r.m != nil {
+					continue
+				}
+				mul, ok := t.r.v.(*ssa.BinOp)
+				if !ok || mul.Op != token.MUL || !types.Identical(mul.Type(), v.Type()) {
+					continue
+				}
+				if !s.holds(x, lin{t, 0}, -1) {
+					continue
+				}
+				var mv ssa.Value
+				if c := a.constOf(mul.Y); c != nil && *c == y.k {
+					mv = mul.X
+				} else if c := a.constOf(mul.X); c != nil && *c == y.k {
+					mv = mul.Y
+				} else {
+					continue
+				}
+				ml, ok := a.lin(mv)
+				if !ok {
+					continue
+				}
+				bm := a.spanOf(s, ml, v.Type())
+				if bm.lo.Sign() < 0 {
+					continue
+				}
+				if !corners(bm, bk, func(p, q *big.Int) *big.Int { return new(big.Int).Mul(p, q) }).within(tlo, thi) {
+					continue
+				}
+				ms = append(ms, ml)
+			}
+			if len(ms) == 0 {
+				return false
+			}
+			if common == nil {
+				common = make(map[lin]bool, len(ms))
+				for _, m := range ms {
+					common[m] = true
+				}
+			} else {
+				keep := make(map[lin]bool, len(common))
+				for _, m := range ms {
+					if common[m] {
+						keep[m] = true
+					}
+				}
+				common = keep
+			}
+			return true
+		})
+		if ok {
+			for m := range common {
+				f.le(r, m, -1)
+			}
+		}
+	}
 	if v.Op == token.REM {
 		f.le(r, y, -1)
 		if y.t == zero {
@@ -1256,7 +1430,8 @@ func (a *analyzer) plus(ctx facts, v *ssa.BinOp) {
 }
 
 // sumBounds returns every p such that the facts in s contain a non-wrapping
-// difference d = p - z of v's type with 0 <= z <= p, 0 <= x, 0 <= y, and either
+// difference d = p - z (from a subtraction of v's type, or the length of a
+// slice expression s[z:p]) with 0 <= z <= p, 0 <= x, 0 <= y, and either
 // (x <= z && y <= d) or (y <= z && x <= d), so mathematically 0 <= x + y <= p.
 func (a *analyzer) sumBounds(s *solved, v *ssa.BinOp, x, y lin) []lin {
 	if !s.holds(lin{zero, 0}, x, 0) || !s.holds(lin{zero, 0}, y, 0) {
@@ -1264,15 +1439,40 @@ func (a *analyzer) sumBounds(s *solved, v *ssa.BinOp, x, y lin) []lin {
 	}
 	var out []lin
 	for t := range s.idx {
-		if t.kind != contract.Value || t.r.m != nil {
+		if t.r.m != nil {
 			continue
 		}
-		sub, ok := t.r.v.(*ssa.BinOp)
-		if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
+		var pl, zl lin
+		var ok1, ok2 bool
+		switch t.kind {
+		case contract.Value:
+			sub, ok := t.r.v.(*ssa.BinOp)
+			if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
+				continue
+			}
+			pl, ok1 = a.lin(sub.X)
+			zl, ok2 = a.lin(sub.Y)
+		case contract.Len:
+			sl, ok := t.r.v.(*ssa.Slice)
+			if !ok || sl.Low == nil || !types.Identical(v.Type(), types.Typ[types.Int]) {
+				continue
+			}
+			xlen, okLen := a.lenOf(sl.X, contract.Len)
+			if !okLen {
+				continue
+			}
+			if sl.High != nil {
+				pl, ok1 = a.lin(sl.High)
+				if !ok1 || !s.holds(pl, xlen, 0) {
+					continue
+				}
+			} else {
+				pl, ok1 = xlen, true
+			}
+			zl, ok2 = a.lin(sl.Low)
+		default:
 			continue
 		}
-		pl, ok1 := a.lin(sub.X)
-		zl, ok2 := a.lin(sub.Y)
 		if !ok1 || !ok2 {
 			continue
 		}
@@ -1692,16 +1892,39 @@ func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []
 			diffs = append(diffs, alt.diffs...)
 		}
 	}
-	for _, d := range diffs {
-		for _, t := range []term{d.x, d.y} {
-			if seen[t] || t.r == (ref{v: phi}) {
-				continue
+	addTerm := func(t term) {
+		if seen[t] || t.r == (ref{v: phi}) {
+			return
+		}
+		seen[t] = true
+		if a.exists(t.r, b) {
+			out = append(out, t)
+		}
+	}
+	for _, instr := range b.Instrs {
+		p, ok := instr.(*ssa.Phi)
+		if !ok {
+			break
+		}
+		kind, ok := phiKind(p.Type())
+		if !ok {
+			continue
+		}
+		for _, e := range entries {
+			var v lin
+			if kind == contract.Value {
+				v, ok = a.lin(p.Edges[e])
+			} else {
+				v, ok = a.lenOf(p.Edges[e], kind)
 			}
-			seen[t] = true
-			if a.exists(t.r, b) {
-				out = append(out, t)
+			if ok {
+				addTerm(v.t)
 			}
 		}
+	}
+	for _, d := range diffs {
+		addTerm(d.x)
+		addTerm(d.y)
 	}
 	return out
 }
@@ -1847,14 +2070,19 @@ func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
 		if !ok {
 			break
 		}
-		if !isInteger(phi.Type()) {
+		kind, ok := phiKind(phi.Type())
+		if !ok {
 			continue
 		}
-		p := lin{term{contract.Value, ref{v: phi}}, 0}
-		for _, up := range []bool{true, false} {
+		p := lin{term{kind, ref{v: phi}}, 0}
+		dirs := []bool{false}
+		if kind == contract.Value {
+			dirs = []bool{true, false}
+		}
+		for _, up := range dirs {
 			// along every back edge, with next the value it takes:
 			// up: p + 1 <= next; down: next + 1 <= p.
-			if a.everyBack(h, phi, backs, func(s *solved, next lin) bool {
+			if a.everyBack(h, phi, kind, backs, func(s *solved, next lin) bool {
 				if up {
 					return s.holds(p, next, -1)
 				}
@@ -1869,14 +2097,20 @@ func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
 
 // everyBack reports whether ok holds along every back edge into h, in every
 // case of the facts there, given the value that phi takes along the edge.
-func (a *analyzer) everyBack(h *ssa.BasicBlock, phi *ssa.Phi, backs []int, ok func(s *solved, next lin) bool) bool {
+func (a *analyzer) everyBack(h *ssa.BasicBlock, phi *ssa.Phi, kind contract.AtomKind, backs []int, ok func(s *solved, next lin) bool) bool {
 	for _, i := range backs {
 		pred := h.Preds[i]
-		next, isLin := a.lin(phi.Edges[i])
+		var next lin
+		var isLin bool
+		if kind == contract.Value {
+			next, isLin = a.lin(phi.Edges[i])
+		} else {
+			next, isLin = a.lenOf(phi.Edges[i], kind)
+		}
 		if !isLin {
 			return false
 		}
-		terms := []term{{contract.Value, ref{v: phi}}, next.t}
+		terms := []term{{kind, ref{v: phi}}, next.t}
 		if !a.everyCase(a.edge(pred, h), terms, func(_ facts, s *solved) bool { return ok(s, next) }) {
 			return false
 		}

@@ -167,9 +167,9 @@ func UseNodes(n *Node) int {
 
 var table []int
 
-func Global(i int) int {
+func Global(i int, b bool) int {
 	constrain.NoPanic()
-	if i >= 0 && i < len(table) {
+	if b && i >= 0 && i < len(table) {
 		return table[i]
 	}
 	if i >= 0 && i < len(table) {

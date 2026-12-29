@@ -1,7 +1,9 @@
 package overflow
 
 import (
+	"bytes"
 	"math"
+	"unicode/utf8"
 
 	"miren.dev/proof/constrain"
 )
@@ -358,4 +360,134 @@ func ClampedStringLenTooWide(s string) uint8 {
 		s = s[:256]
 	}
 	return uint8(len(s)) // want `conversion to uint8 keeps its value`
+}
+
+// Checked signed arithmetic using diamond joins and addBounds/diffBounds/mulBounds.
+func CheckedAdd64(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if q > 0 && p > math.MaxInt64-q || q < 0 && p < math.MinInt64-q {
+		return 0, false
+	}
+	return p + q, true
+}
+
+func CheckedAdd64MissingNeg(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if q > 0 && p > math.MaxInt64-q {
+		return 0, false
+	}
+	return p + q, true // want `addition doesn't overflow int64`
+}
+
+func CheckedSub64(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if q < 0 && p > math.MaxInt64+q || q > 0 && p < math.MinInt64+q {
+		return 0, false
+	}
+	return p - q, true
+}
+
+func CheckedSub64MissingPos(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if q < 0 && p > math.MaxInt64+q {
+		return 0, false
+	}
+	return p - q, true // want `subtraction doesn't overflow int64`
+}
+
+func CheckedDiv64(p, q int64) (int64, bool) {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if q == 0 || p == math.MinInt64 && q == -1 {
+		return 0, false
+	}
+	return p / q, true
+}
+
+func CheckedMul64(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if p == 0 || q == 0 {
+		return 0, true
+	}
+	if p > 0 {
+		if q > 0 {
+			if p > math.MaxInt64/q {
+				return 0, false
+			}
+		} else {
+			if q < math.MinInt64/p {
+				return 0, false
+			}
+		}
+	} else {
+		if q > 0 {
+			if p < math.MinInt64/q {
+				return 0, false
+			}
+		} else {
+			if p < math.MaxInt64/q {
+				return 0, false
+			}
+		}
+	}
+	return p * q, true
+}
+
+func CheckedMul64WrongBound(p, q int64) (int64, bool) {
+	constrain.NoOverflow()
+	if p <= 0 || q <= 0 || p > math.MaxInt64/q+1 { // want `addition doesn't overflow int64`
+		return 0, false
+	}
+	return p * q, true // want `multiplication doesn't overflow int64`
+}
+
+type table struct {
+	count int
+	keys  [31][]byte
+}
+
+// Binary search proves midpoint bounds and preserves field facts across a
+// NoWrite standard library call (bytes.Compare).
+func (t *table) BinarySearch(key []byte) (int, bool) {
+	constrain.Requires(func() bool { return t != nil && 0 <= t.count && t.count <= 31 })
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	constrain.Ensures(func(i int, found bool) bool { return 0 <= i && i <= t.count && (!found || i < t.count) })
+	lo, hi := 0, t.count
+	for lo < hi {
+		mid := (lo + hi) / 2
+		c := bytes.Compare(t.keys[mid], key)
+		if c < 0 {
+			lo = mid + 1
+		} else if c > 0 {
+			hi = mid
+		} else {
+			return mid, true
+		}
+	}
+	return lo, false
+}
+
+// Slice length as a difference proves j + n <= len(s) across DecodeRuneInString.
+func WalkRunes(s string) string {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	j := 0
+	for j < len(s) {
+		_, n := utf8.DecodeRuneInString(s[j:])
+		j += n
+	}
+	return s[:j]
+}
+
+// NoOverflow propagates the non-zero product bound into % n and b/64.
+func BloomProbeNoOverflow(filter []uint64, h uint64) bool {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if len(filter) == 0 || len(filter) > math.MaxInt/64 {
+		return true
+	}
+	n := uint64(len(filter)) * 64
+	b := h % n
+	return filter[b/64]&(1<<(b%64)) != 0
 }

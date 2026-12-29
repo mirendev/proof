@@ -2,6 +2,7 @@ package ob
 
 import (
 	"b"
+	"math"
 
 	"miren.dev/proof/constrain"
 )
@@ -513,4 +514,66 @@ func SliceToZeroArrayPtr(b []byte) [0]byte {
 	constrain.NoPanic()
 	p := (*[0]byte)(b)
 	return *p // want "pointer is not nil"
+}
+
+// Repeated reads of the same slice element without intervening writes share facts.
+func RepeatedIndexRead(b []byte, i int) byte {
+	constrain.Requires(func() bool { return 0 <= i && i < len(b) })
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if b[i] == 0xff {
+		return 0
+	}
+	return b[i] + 1
+}
+
+// Remainder-quotient bounds prove filter[b/64] when len(filter)*64 cannot wrap.
+func BloomProbe(filter []uint64, h uint64) bool {
+	constrain.NoPanic()
+	if len(filter) == 0 || len(filter) > math.MaxInt/64 {
+		return true
+	}
+	n := uint64(len(filter)) * 64
+	if n == 0 {
+		return true
+	}
+	b := h % n
+	return filter[b/64]&(1<<(b%64)) != 0
+}
+
+// Without the length cap, uint64(len(filter))*64 can wrap on 64-bit platforms.
+func BloomProbeUncapped(filter []uint64, h uint64) bool {
+	constrain.NoPanic()
+	if len(filter) == 0 {
+		return true
+	}
+	n := uint64(len(filter)) * 64
+	if n == 0 {
+		return true
+	}
+	b := h % n
+	return filter[b/64] != 0 // want `NoPanic: cannot prove the index is in range`
+}
+
+// Shrinking a slice or string by at least 1 byte per iteration terminates.
+func ShrinkSlice(b []byte) uint64 {
+	constrain.NoPanic()
+	constrain.Terminates()
+	var h uint64
+	for len(b) >= 8 {
+		h ^= uint64(b[0])
+		b = b[8:]
+	}
+	return h
+}
+
+func ShrinkSliceStuck(b []byte) uint64 {
+	constrain.NoPanic()
+	constrain.Terminates()
+	var h uint64
+	for len(b) >= 8 { // want `Terminates: cannot prove this loop ends`
+		h ^= uint64(b[0])
+		b = b[0:]
+	}
+	return h
 }
