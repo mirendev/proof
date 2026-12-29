@@ -128,7 +128,11 @@ func failsArg(info *types.Info, e ast.Expr) (ErrKind, bool) {
 		}
 		return ErrKind{Pkg: v.Pkg().Path(), Name: v.Name(), Var: true}, true
 	case *ast.CallExpr:
-		if tv := info.Types[e.Fun]; !tv.IsType() || len(e.Args) != 1 || !info.Types[e.Args[0]].IsNil() {
+		if tv := info.Types[e.Fun]; !tv.IsType() || len(e.Args) != 1 {
+			return ErrKind{}, false
+		}
+		av := info.Types[e.Args[0]]
+		if !av.IsNil() && av.Value == nil {
 			return ErrKind{}, false
 		}
 		return KindOfType(info.TypeOf(e))

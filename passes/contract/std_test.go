@@ -14,17 +14,8 @@ func TestStdTable(t *testing.T) {
 	imp := importer.ForCompiler(token.NewFileSet(), "source", nil)
 	sizes := types.SizesFor("gc", "amd64")
 	for name, e := range stdTable {
-		path, fname, _ := strings.Cut(name, ".")
-		if i := strings.LastIndex(name, "."); i >= 0 {
-			path, fname = name[:i], name[i+1:]
-		}
-		pkg, err := imp.Import(path)
-		if err != nil {
-			t.Fatalf("%s: %v", name, err)
-		}
-		fn, ok := pkg.Scope().Lookup(fname).(*types.Func)
-		if !ok {
-			t.Errorf("%s is not a function", name)
+		fn := lookup(t, imp, name)
+		if fn == nil {
 			continue
 		}
 		preds, err := StdEnsures(fn, sizes)
@@ -60,15 +51,24 @@ func TestStdScoped(t *testing.T) {
 
 // lookup finds a function or method by its FullName.
 func lookup(t *testing.T, imp types.Importer, name string) *types.Func {
-	if strings.HasPrefix(name, "(*") {
-		recv, method, _ := strings.Cut(strings.TrimPrefix(name, "(*"), ").")
+	if strings.HasPrefix(name, "(") {
+		ptr := strings.HasPrefix(name, "(*")
+		trimmed := strings.TrimPrefix(strings.TrimPrefix(name, "(*"), "(")
+		recv, method, _ := strings.Cut(trimmed, ").")
 		i := strings.LastIndex(recv, ".")
 		pkg, err := imp.Import(recv[:i])
 		if err != nil {
 			t.Fatal(err)
 		}
-		obj, _, _ := types.LookupFieldOrMethod(types.NewPointer(pkg.Scope().Lookup(recv[i+1:]).Type()), false, pkg, method)
+		typ := pkg.Scope().Lookup(recv[i+1:]).Type()
+		if ptr {
+			typ = types.NewPointer(typ)
+		}
+		obj, _, _ := types.LookupFieldOrMethod(typ, false, pkg, method)
 		fn, _ := obj.(*types.Func)
+		if fn == nil {
+			t.Errorf("%s is not a method", name)
+		}
 		return fn
 	}
 	i := strings.LastIndex(name, ".")

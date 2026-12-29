@@ -158,3 +158,23 @@ func Linked() {
 		return
 	}
 }
+
+type errMsg string
+
+func (e errMsg) Error() string { return string(e) }
+
+func FailsStringError(bad bool) error { // want FailsStringError:`fails\(fails\.errMsg\)`
+	constrain.Fails(errMsg(""))
+	if bad {
+		return errMsg("bad")
+	}
+	return nil
+}
+
+func FailsStringErrorMiss(bad bool) error { // want FailsStringErrorMiss:`fails\(fails\.errMsg\)`
+	constrain.Fails(errMsg(""))
+	if bad {
+		return io.EOF // want `Fails doesn't list`
+	}
+	return nil
+}
