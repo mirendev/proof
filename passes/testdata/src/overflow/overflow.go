@@ -299,3 +299,63 @@ func Trusted(a, b int) int {
 	constrain.Trusted("callers keep a and b small")
 	return a + b
 }
+
+// Quotient bounds propagate through multiplication and addition.
+func ChunkOffset(b []byte) int {
+	constrain.NoOverflow()
+	ks := make([][32]byte, len(b)/32)
+	var sum int
+	for i := range ks {
+		sum = i * 32
+	}
+	return sum
+}
+
+func ChunkOffsetTooWide(b []byte) int {
+	constrain.NoOverflow()
+	ks := make([][32]byte, len(b)/32)
+	var sum int
+	for i := range ks {
+		sum = i * 33 // want `multiplication doesn't overflow int`
+	}
+	return sum
+}
+
+func CeilBlocks(p, bs int64) int64 {
+	constrain.Requires(func() bool { return p >= 0 && bs >= 1 })
+	constrain.NoOverflow()
+	if p == 0 {
+		return 1
+	}
+	return (p-1)/bs + 1
+}
+
+// Addition bounded by an existing difference p - off does not overflow and stays <= p.
+func ClampedSpan(p, off, length int64) (int64, int64) {
+	constrain.Requires(func() bool { return 0 <= off && off <= p && length >= 0 })
+	constrain.NoOverflow()
+	constrain.Ensures(func(start, end int64) bool { return 0 <= start && start <= end && end <= p })
+	return off, off + min(length, p-off)
+}
+
+func UnclampedSpan(p, off, length int64) int64 {
+	constrain.Requires(func() bool { return 0 <= off && off <= p && length >= 0 })
+	constrain.NoOverflow()
+	return off + length // want `addition doesn't overflow int64`
+}
+
+func ClampedStringLen(s string) uint8 {
+	constrain.NoOverflow()
+	if len(s) > 255 {
+		s = s[:255]
+	}
+	return uint8(len(s))
+}
+
+func ClampedStringLenTooWide(s string) uint8 {
+	constrain.NoOverflow()
+	if len(s) > 256 {
+		s = s[:256]
+	}
+	return uint8(len(s)) // want `conversion to uint8 keeps its value`
+}

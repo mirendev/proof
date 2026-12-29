@@ -1008,6 +1008,11 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 			} else {
 				a.cannot(i, "the slice is long enough to convert")
 			}
+			// Per the Go spec, (*[N]T)(s) returns nil only when s == nil, which
+			// has len(s) == 0 and therefore panics for every N > 0.
+			if n > 0 {
+				local.nonNil = append(local.nonNil, ref{v: i})
+			}
 		case *ssa.MakeSlice:
 			a.makeSlice(ctx(), i, &local)
 		case *ssa.MakeChan:
@@ -1208,6 +1213,80 @@ func (a *analyzer) minus(ctx facts, v *ssa.BinOp) {
 	}
 }
 
+// plus bounds v = x + y when x >= 0 and y >= 0 and a difference p - z in the
+// facts shows x + y <= p (as in off + min(n, len(b)-off)).
+func (a *analyzer) plus(ctx facts, v *ssa.BinOp) {
+	x, ok1 := a.lin(v.X)
+	y, ok2 := a.lin(v.Y)
+	if !ok1 || !ok2 || !isInteger(v.Type()) {
+		return
+	}
+	var common map[lin]bool
+	ok := a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+		bs := a.sumBounds(s, v, x, y)
+		if len(bs) == 0 {
+			return false
+		}
+		if common == nil {
+			common = make(map[lin]bool, len(bs))
+			for _, p := range bs {
+				common[p] = true
+			}
+		} else {
+			keep := make(map[lin]bool, len(common))
+			for _, p := range bs {
+				if common[p] {
+					keep[p] = true
+				}
+			}
+			common = keep
+		}
+		return true
+	})
+	if !ok {
+		return
+	}
+	r := lin{term{contract.Value, a.canon(v)}, 0}
+	f := a.at(v.Block())
+	f.le(x, r, 0)
+	f.le(y, r, 0)
+	for p := range common {
+		f.le(r, p, 0)
+	}
+}
+
+// sumBounds returns every p such that the facts in s contain a non-wrapping
+// difference d = p - z of v's type with 0 <= z <= p, 0 <= x, 0 <= y, and either
+// (x <= z && y <= d) or (y <= z && x <= d), so mathematically 0 <= x + y <= p.
+func (a *analyzer) sumBounds(s *solved, v *ssa.BinOp, x, y lin) []lin {
+	if !s.holds(lin{zero, 0}, x, 0) || !s.holds(lin{zero, 0}, y, 0) {
+		return nil
+	}
+	var out []lin
+	for t := range s.idx {
+		if t.kind != contract.Value || t.r.m != nil {
+			continue
+		}
+		sub, ok := t.r.v.(*ssa.BinOp)
+		if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
+			continue
+		}
+		pl, ok1 := a.lin(sub.X)
+		zl, ok2 := a.lin(sub.Y)
+		if !ok1 || !ok2 {
+			continue
+		}
+		if !s.holds(lin{zero, 0}, zl, 0) || !s.holds(zl, pl, 0) {
+			continue
+		}
+		dl := lin{t, 0}
+		if s.holds(x, zl, 0) && s.holds(y, dl, 0) || s.holds(y, zl, 0) && s.holds(x, dl, 0) {
+			out = append(out, pl)
+		}
+	}
+	return out
+}
+
 // arith records v = x + k when the sum provably doesn't wrap.
 func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
 	x, k := v.X, a.constOf(v.Y)
@@ -1217,6 +1296,8 @@ func (a *analyzer) arith(ctx facts, v *ssa.BinOp) {
 	if k == nil {
 		if v.Op == token.SUB {
 			a.minus(ctx, v)
+		} else if v.Op == token.ADD {
+			a.plus(ctx, v)
 		}
 		return
 	}
@@ -1448,13 +1529,29 @@ func (a *analyzer) ret(ctx facts, r *ssa.Return) {
 // some predecessors haven't been analyzed yet, which happens at a loop header,
 // the bound from the other edges becomes a hypothesis that validate checks
 // against the rest.
+func phiKind(t types.Type) (contract.AtomKind, bool) {
+	if isInteger(t) {
+		return contract.Value, true
+	}
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		return contract.Len, true
+	case *types.Basic:
+		if u.Info()&types.IsString != 0 {
+			return contract.Len, true
+		}
+	}
+	return 0, false
+}
+
 func (a *analyzer) phis(b *ssa.BasicBlock) {
 	for _, instr := range b.Instrs {
 		phi, ok := instr.(*ssa.Phi)
 		if !ok {
 			break
 		}
-		if !isInteger(phi.Type()) {
+		kind, ok := phiKind(phi.Type())
+		if !ok {
 			continue
 		}
 		var entries, backs []int
@@ -1468,7 +1565,7 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 		if len(entries) == 0 {
 			continue
 		}
-		p := lin{term{contract.Value, ref{v: phi}}, 0}
+		p := lin{term{kind, ref{v: phi}}, 0}
 		var sides []side
 		for _, y := range a.candidates(b, phi, entries) {
 			for _, upper := range []bool{true, false} {
@@ -1512,12 +1609,19 @@ type side struct {
 // phi's incoming values along the given edges, and whether there is one. It
 // solves each case of an edge once for all the sides.
 func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, sides []side) ([]int64, []bool) {
+	kind, _ := phiKind(phi.Type())
 	worst := make([]int64, len(sides))
 	found := make([]bool, len(sides))
 	failed := make([]bool, len(sides))
 	for _, i := range edges {
 		pred := b.Preds[i]
-		v, ok := a.lin(phi.Edges[i])
+		var v lin
+		var ok bool
+		if kind == contract.Value {
+			v, ok = a.lin(phi.Edges[i])
+		} else {
+			v, ok = a.lenOf(phi.Edges[i], kind)
+		}
 		if !ok {
 			return worst, make([]bool, len(sides))
 		}

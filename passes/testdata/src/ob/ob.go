@@ -495,3 +495,22 @@ func TwoBackEdges() int {
 	}
 	return s
 }
+
+func SliceToArrayOK(b []byte) [4]byte {
+	constrain.NoPanic()
+	if len(b) < 4 {
+		return [4]byte{}
+	}
+	return [4]byte(b[:4])
+}
+
+func SliceToArrayTooShort(b []byte) [4]byte { // want "the slice is long enough to convert"
+	constrain.NoPanic()
+	return [4]byte(b)
+}
+
+func SliceToZeroArrayPtr(b []byte) [0]byte {
+	constrain.NoPanic()
+	p := (*[0]byte)(b)
+	return *p // want "pointer is not nil"
+}

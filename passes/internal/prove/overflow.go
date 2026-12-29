@@ -41,7 +41,7 @@ func (a *analyzer) overflow(ctx func() facts, instr ssa.Instruction) {
 			return
 		}
 		a.fits(ctx(), v, name, []lin{x, y}, func(s *solved, b []span) (span, bool) {
-			return combine(s, v, x, y, b[0], b[1])
+			return a.combine(s, v, x, y, b[0], b[1])
 		})
 	case *ssa.UnOp:
 		if v.Op != token.SUB {
@@ -102,18 +102,22 @@ func (b span) within(lo, hi *big.Int) bool {
 	return b.lo != nil && b.hi != nil && b.lo.Cmp(lo) >= 0 && b.hi.Cmp(hi) <= 0
 }
 
-// spanOf returns the constant bounds that s gives l, a value of type t. An
-// unsigned value is at least 0 even where the facts don't say so.
+// spanOf returns the constant bounds that s gives l, a value of type t,
+// clamped to t's own range.
 func (a *analyzer) spanOf(s *solved, l lin, t types.Type) span {
-	var b span
+	lo, hi := a.typeRange(t)
+	b := span{lo, hi}
 	if c, ok := s.bound(l.t, zero); ok {
-		b.hi = new(big.Int).Add(big.NewInt(c), big.NewInt(l.k))
+		v := new(big.Int).Add(big.NewInt(c), big.NewInt(l.k))
+		if v.Cmp(b.hi) < 0 {
+			b.hi = v
+		}
 	}
 	if c, ok := s.bound(zero, l.t); ok {
-		b.lo = new(big.Int).Sub(big.NewInt(l.k), big.NewInt(c))
-	}
-	if lo, _ := a.typeRange(t); lo.Sign() == 0 && (b.lo == nil || b.lo.Sign() < 0) {
-		b.lo = lo
+		v := new(big.Int).Sub(big.NewInt(l.k), big.NewInt(c))
+		if v.Cmp(b.lo) > 0 {
+			b.lo = v
+		}
 	}
 	return b
 }
@@ -181,34 +185,23 @@ func (a *analyzer) fits(ctx facts, v ssa.Value, name string, ops []lin, result f
 	if !ok || !bounded || all.lo == nil {
 		return
 	}
-	f := a.at(instr.Block())
-	if all.lo.IsInt64() && all.lo.Int64() > math.MinInt64 {
-		f.le(lin{zero, all.lo.Int64()}, r, 0)
+	a.recordSpan(instr.Block(), r, all)
+}
+
+func (a *analyzer) recordSpan(b *ssa.BasicBlock, r lin, s span) {
+	f := a.at(b)
+	if s.lo.IsInt64() && s.lo.Int64() > math.MinInt64 {
+		f.le(lin{zero, s.lo.Int64()}, r, 0)
 	}
-	if all.hi.IsInt64() {
-		f.le(r, lin{zero, all.hi.Int64()}, 0)
+	if s.hi.IsInt64() {
+		f.le(r, lin{zero, s.hi.Int64()}, 0)
 	}
 }
 
 // combine returns the bounds of v = x op y given theirs, or a nil span with
-// true when the signs or order of x and y show it can't wrap.
-func combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span, bool) {
-	signed := v.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0
-	nonneg := func(l lin) bool { return s.holds(lin{zero, 0}, l, 0) }
-	nonpos := func(l lin, c int64) bool { return s.holds(l, lin{zero, c}, 0) }
-	switch v.Op {
-	case token.ADD:
-		// Operands of opposite signs move toward each other.
-		if signed && (nonneg(x) && nonpos(y, 0) || nonpos(x, 0) && nonneg(y)) {
-			return span{}, true
-		}
-	case token.SUB:
-		// Operands of the same sign leave a difference within the type,
-		// and an unsigned one needs y <= x.
-		if signed && (nonneg(x) && nonneg(y) || nonpos(x, -1) && nonpos(y, 0)) || !signed && s.holds(y, x, 0) {
-			return span{}, true
-		}
-	}
+// true when the operands' order shows it can't wrap without tighter constant
+// bounds.
+func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span, bool) {
 	if bx.lo == nil || bx.hi == nil || by.lo == nil || by.hi == nil {
 		return span{}, false
 	}
@@ -216,8 +209,18 @@ func combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span, bool) {
 	switch v.Op {
 	case token.ADD:
 		r = span{new(big.Int).Add(bx.lo, by.lo), new(big.Int).Add(bx.hi, by.hi)}
+		lo, hi := a.typeRange(v.Type())
+		if !r.within(lo, hi) && len(a.sumBounds(s, v, x, y)) > 0 {
+			return span{}, true
+		}
 	case token.SUB:
 		r = span{new(big.Int).Sub(bx.lo, by.hi), new(big.Int).Sub(bx.hi, by.lo)}
+		if s.holds(y, x, 0) && r.lo.Sign() < 0 {
+			r.lo = new(big.Int)
+		}
+		if s.holds(x, y, 0) && r.hi.Sign() > 0 {
+			r.hi = new(big.Int)
+		}
 	case token.MUL:
 		r = corners(bx, by, func(p, q *big.Int) *big.Int { return new(big.Int).Mul(p, q) })
 	case token.SHL:
@@ -245,7 +248,7 @@ func combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span, bool) {
 }
 
 // corners returns the bounds of op over the boxes' corners, which bound it
-// when op is monotone in each operand on either side of 0, as * and << are.
+// when op is monotone in each operand on either side of 0, as *, <<, and / are.
 func corners(x, y span, op func(p, q *big.Int) *big.Int) span {
 	var r span
 	for _, p := range []*big.Int{x.lo, x.hi} {
@@ -263,19 +266,45 @@ func corners(x, y span, op func(p, q *big.Int) *big.Int) span {
 }
 
 // quotient proves that a signed x / y isn't the one division that wraps, the
-// type's minimum divided by -1.
+// type's minimum divided by -1, and records the quotient's constant bounds
+// when the divisor is provably non-zero of one sign.
 func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y lin) {
-	if v.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned != 0 {
+	if v.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0 {
+		lo, _ := a.typeRange(v.Type())
+		if lo.IsInt64() {
+			min := lo.Int64()
+			if !a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+				return s.holds(lin{zero, 0}, y, 0) || s.holds(y, lin{zero, -2}, 0) || s.holds(lin{zero, min + 1}, x, 0)
+			}) {
+				a.report(v, "NoOverflow: cannot prove this division isn't the minimum %s divided by -1", v.Type())
+				return
+			}
+		}
+	}
+	r, ok := a.lin(v)
+	if !ok {
 		return
 	}
-	lo, _ := a.typeRange(v.Type())
-	if !lo.IsInt64() {
+	var all span
+	bounded := true
+	a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
+		bx := a.spanOf(s, x, v.Type())
+		by := a.spanOf(s, y, v.Type())
+		if bx.lo.Cmp(bx.hi) > 0 || by.lo.Cmp(by.hi) > 0 || by.lo.Sign() <= 0 && by.hi.Sign() >= 0 {
+			bounded = false
+			return true
+		}
+		q := corners(bx, by, func(p, q *big.Int) *big.Int { return new(big.Int).Quo(p, q) })
+		if all.lo == nil || q.lo.Cmp(all.lo) < 0 {
+			all.lo = q.lo
+		}
+		if all.hi == nil || q.hi.Cmp(all.hi) > 0 {
+			all.hi = q.hi
+		}
+		return true
+	})
+	if !bounded || all.lo == nil {
 		return
 	}
-	min := lo.Int64()
-	if !a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
-		return s.holds(lin{zero, 0}, y, 0) || s.holds(y, lin{zero, -2}, 0) || s.holds(lin{zero, min + 1}, x, 0)
-	}) {
-		a.report(v, "NoOverflow: cannot prove this division isn't the minimum %s divided by -1", v.Type())
-	}
+	a.recordSpan(v.Block(), r, all)
 }
