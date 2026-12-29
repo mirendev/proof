@@ -260,9 +260,13 @@ func (r *Inferences) Ensures(callee *ssa.Function) []contract.Pred {
 	return nil
 }
 
-// NoWrite reports whether fn keeps NoWrite, by its contract or its body.
+// NoWrite reports whether fn keeps NoWrite, by its contract, its body, or the
+// standard library tables.
 func (r *Inferences) NoWrite(fn *types.Func) bool {
-	return r.Effects(fn)&contract.NoWrite != 0
+	if r.Effects(fn)&contract.NoWrite != 0 {
+		return true
+	}
+	return fn.Pkg() != nil && (trusted[contract.NoWrite][fn.Pkg().Path()] || contract.StdEffects(fn)&contract.NoWrite != 0)
 }
 
 // declared returns the function that callee's body comes from, when its
