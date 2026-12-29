@@ -457,6 +457,36 @@ func (ca *Cache) AfterRelease() {
 	ca.mu.RLock()
 }
 
+// SearchHeld keeps ca.mu held while calling f, so a Scoped closure inherits it.
+func (ca *Cache) SearchHeld(f func()) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	constrain.Func(f, constrain.Scoped)
+	f()
+}
+
+// SearchRelock drops and retakes ca.mu around f, so a Scoped closure must not inherit it.
+func (ca *Cache) SearchRelock(f func()) {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	constrain.Func(f, constrain.Scoped)
+	ca.mu.RUnlock()
+	f()
+	ca.mu.RLock()
+}
+
+func (ca *Cache) UnderHeld() {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	ca.SearchHeld(func() {
+		_ = ca.m["a"]
+	})
+}
+
+func (ca *Cache) UnderRelock() {
+	constrain.HoldsRead(func() *sync.RWMutex { return &ca.mu })
+	ca.SearchRelock(func() {
+		_ = ca.m["a"] // want `reads ca.m without holding`
+	})
+}
+
 func (k *Bank) Each(f func()) {
 	constrain.Func(f, constrain.Scoped)
 	f()

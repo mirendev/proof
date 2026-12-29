@@ -1153,7 +1153,12 @@ func (c *checker) passClosures(common *ssa.CallCommon, s state) {
 	}
 	named := map[lock]bool{}
 	if ct := c.contractOf(common); ct != nil {
+		callee := common.StaticCallee()
+		keeps := callee != nil && len(callee.Blocks) > 0 && c.neverUnlocks(callee, map[*ssa.Function]bool{})
 		for _, h := range ct.Holds {
+			if h.Kind == contract.LockHolds && keeps {
+				continue
+			}
 			if h.Slot.Index < len(common.Args) {
 				named[c.lockAt(c.canon(common.Args[h.Slot.Index]), h.Path)] = true
 			}
@@ -1207,6 +1212,34 @@ func (c *checker) passClosures(common *ssa.CallCommon, s state) {
 		}
 		c.inherit[fn] = got
 	}
+}
+
+// neverUnlocks reports whether fn, a function in this package, releases no
+// lock directly or through a callee that names a lock in its contract.
+func (c *checker) neverUnlocks(fn *ssa.Function, seen map[*ssa.Function]bool) bool {
+	if seen[fn] {
+		return true
+	}
+	seen[fn] = true
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			common := call.Common()
+			if op, _ := lockOp(common); op == "Unlock" || op == "RUnlock" {
+				return false
+			}
+			if ct := c.contractOf(common); ct != nil && len(ct.Holds) > 0 {
+				sub := common.StaticCallee()
+				if sub == nil || len(sub.Blocks) == 0 || !c.neverUnlocks(sub, seen) {
+					return false
+				}
+			}
+		}
+	}
+	return true
 }
 
 // captured returns the value inside mc's closure that names base, a value of

@@ -213,3 +213,30 @@ func RangeInt(n int) int {
 	}
 	return s
 }
+
+func RangeString(s string) int {
+	constrain.Terminates()
+	n := 0
+	for _, r := range s {
+		if r == 'a' {
+			n++
+		}
+	}
+	return n
+}
+
+func RangeMapReadOnly(m map[string]int) int {
+	constrain.Terminates()
+	sum := 0
+	for _, v := range m {
+		sum += v
+	}
+	return sum
+}
+
+func RangeMapMutates(m map[string]int) {
+	constrain.Terminates()
+	for k := range m { // want `cannot prove this loop ends`
+		m[k+"x"] = 1
+	}
+}

@@ -3,6 +3,7 @@ package overflow
 import (
 	"bytes"
 	"math"
+	"strings"
 	"unicode/utf8"
 
 	"miren.dev/proof/constrain"
@@ -490,4 +491,83 @@ func BloomProbeNoOverflow(filter []uint64, h uint64) bool {
 	n := uint64(len(filter)) * 64
 	b := h % n
 	return filter[b/64]&(1<<(b%64)) != 0
+}
+
+// String inequality with "" proves len(s) >= 1, and len(map) >= 0 proves uint64(len(m)).
+func NonEmptyAndMapLen(s string, m map[string]uint64) uint64 {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if s == "" {
+		return uint64(len(m))
+	}
+	if s[0] == '-' || s[len(s)-1] == '-' {
+		return 0
+	}
+	return uint64(len(m))
+}
+
+// Split non-empty separator and Index+len(p) sum bound prove glob matching.
+func GlobMatch(pattern, s string) bool {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	parts := strings.Split(pattern, "*")
+	if len(parts) == 1 {
+		return pattern == s
+	}
+	rest, ok := strings.CutPrefix(s, parts[0])
+	if !ok {
+		return false
+	}
+	for _, p := range parts[1 : len(parts)-1] {
+		i := strings.Index(rest, p)
+		if i < 0 {
+			return false
+		}
+		rest = rest[i+len(p):]
+	}
+	return strings.HasSuffix(rest, parts[len(parts)-1])
+}
+
+// Decimal uint64 parsing guarded by (math.MaxUint64-d)/10 proves NoOverflow.
+func ParseUint64(s string) (uint64, bool) {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if s == "" {
+		return 0, false
+	}
+	var n uint64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if n > (math.MaxUint64-d)/10 {
+			return 0, false
+		}
+		n = n*10 + d
+	}
+	return n, true
+}
+
+// Dividing math.MaxUint64 alone misses the + d carry on the last digit.
+func ParseUint64Bad(s string) (uint64, bool) {
+	constrain.NoPanic()
+	constrain.NoOverflow()
+	if s == "" {
+		return 0, false
+	}
+	var n uint64
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c < '0' || c > '9' {
+			return 0, false
+		}
+		d := uint64(c - '0')
+		if n > math.MaxUint64/10 {
+			return 0, false
+		}
+		n = n*10 + d // want `^NoOverflow: cannot prove this addition doesn't overflow uint64$`
+	}
+	return n, true
 }

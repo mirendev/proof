@@ -30,8 +30,8 @@ func (a *analyzer) overflow(ctx func() facts, instr ssa.Instruction) {
 			}
 			return
 		}
-		x, ok1 := a.lin(v.X)
-		y, ok2 := a.lin(v.Y)
+		x, ok1 := a.ovOpOf(v.X)
+		y, ok2 := a.ovOpOf(v.Y)
 		if !ok1 || !ok2 {
 			a.report(v, "NoOverflow: cannot prove this %s doesn't overflow %s", name, v.Type())
 			return
@@ -40,9 +40,28 @@ func (a *analyzer) overflow(ctx func() facts, instr ssa.Instruction) {
 			a.quotient(ctx(), v, x, y)
 			return
 		}
-		a.fits(ctx(), v, name, []lin{x, y}, func(s *solved, b []span) (span, bool) {
+		var mulCap lin
+		mulCapValid := v.Op == token.MUL && x.big == nil && y.big == nil
+		mulCapSet := false
+		a.fits(ctx(), v, name, []ovOp{x, y}, func(s *solved, b []span) (span, bool) {
+			if mulCapValid {
+				if cap, ok := a.mulUpper(s, v, x.l, y.l, b[0], b[1]); ok {
+					if !mulCapSet {
+						mulCap, mulCapSet = cap, true
+					} else if mulCap != cap {
+						mulCapValid = false
+					}
+				} else {
+					mulCapValid = false
+				}
+			}
 			return a.combine(s, v, x, y, b[0], b[1])
 		})
+		if mulCapValid && mulCapSet {
+			if r, ok := a.lin(v); ok {
+				a.at(v.Block()).le(r, mulCap, 0)
+			}
+		}
 	case *ssa.UnOp:
 		if v.Op != token.SUB {
 			return
@@ -53,12 +72,12 @@ func (a *analyzer) overflow(ctx func() facts, instr ssa.Instruction) {
 			}
 			return
 		}
-		x, ok := a.lin(v.X)
+		x, ok := a.ovOpOf(v.X)
 		if !ok {
 			a.report(v, "NoOverflow: cannot prove this negation doesn't overflow %s", v.Type())
 			return
 		}
-		a.fits(ctx(), v, "negation", []lin{x}, func(_ *solved, b []span) (span, bool) {
+		a.fits(ctx(), v, "negation", []ovOp{x}, func(_ *solved, b []span) (span, bool) {
 			if b[0].lo == nil || b[0].hi == nil {
 				return span{}, false
 			}
@@ -98,6 +117,30 @@ func (a *analyzer) overflow(ctx func() facts, instr ssa.Instruction) {
 // A span is the constant bounds of a value; nil when there is none.
 type span struct{ lo, hi *big.Int }
 
+// ovOp is an integer operand to an overflow check: either a linear term or a
+// constant outside int64 (such as math.MaxUint64).
+type ovOp struct {
+	l   lin
+	big *big.Int
+}
+
+func (a *analyzer) ovOpOf(v ssa.Value) (ovOp, bool) {
+	if l, ok := a.lin(v); ok {
+		return ovOp{l: l}, true
+	}
+	if c, ok := a.constBig(v); ok {
+		return ovOp{big: c}, true
+	}
+	return ovOp{}, false
+}
+
+func (a *analyzer) spanOfOp(s *solved, op ovOp, t types.Type) span {
+	if op.big != nil {
+		return span{op.big, op.big}
+	}
+	return a.spanOf(s, op.l, t)
+}
+
 func (b span) within(lo, hi *big.Int) bool {
 	return b.lo != nil && b.hi != nil && b.lo.Cmp(lo) >= 0 && b.hi.Cmp(hi) <= 0
 }
@@ -107,6 +150,16 @@ func (b span) within(lo, hi *big.Int) bool {
 func (a *analyzer) spanOf(s *solved, l lin, t types.Type) span {
 	lo, hi := a.typeRange(t)
 	b := span{lo, hi}
+	if bs, ok := a.bigSpans[l.t]; ok {
+		lo2 := new(big.Int).Add(bs.lo, big.NewInt(l.k))
+		hi2 := new(big.Int).Add(bs.hi, big.NewInt(l.k))
+		if lo2.Cmp(b.lo) > 0 {
+			b.lo = lo2
+		}
+		if hi2.Cmp(b.hi) < 0 {
+			b.hi = hi2
+		}
+	}
 	if c, ok := s.bound(l.t, zero); ok {
 		v := new(big.Int).Add(big.NewInt(c), big.NewInt(l.k))
 		if v.Cmp(b.hi) < 0 {
@@ -138,11 +191,13 @@ func (a *analyzer) typeRange(t types.Type) (lo, hi *big.Int) {
 // given its operands' bounds, lies within v's type, and records the loosest
 // bounds over the cases as facts. result returns a nil span with true when
 // the operands' signs or order settle it without bounds.
-func (a *analyzer) fits(ctx facts, v ssa.Value, name string, ops []lin, result func(*solved, []span) (span, bool)) {
+func (a *analyzer) fits(ctx facts, v ssa.Value, name string, ops []ovOp, result func(*solved, []span) (span, bool)) {
 	lo, hi := a.typeRange(v.Type())
-	terms := make([]term, len(ops))
-	for i, op := range ops {
-		terms[i] = op.t
+	var terms []term
+	for _, op := range ops {
+		if op.big == nil {
+			terms = append(terms, op.l.t)
+		}
 	}
 	var all span
 	bounded := true
@@ -157,7 +212,7 @@ func (a *analyzer) fits(ctx facts, v ssa.Value, name string, ops []lin, result f
 	if !a.everyCase(ctx, terms, func(_ facts, s *solved) bool {
 		bs := make([]span, len(ops))
 		for i, op := range ops {
-			bs[i] = a.spanOf(s, op, opTypes[i])
+			bs[i] = a.spanOfOp(s, op, opTypes[i])
 		}
 		r, ok := result(s, bs)
 		if !ok {
@@ -196,12 +251,15 @@ func (a *analyzer) recordSpan(b *ssa.BasicBlock, r lin, s span) {
 	if s.hi.IsInt64() {
 		f.le(r, lin{zero, s.hi.Int64()}, 0)
 	}
+	if r.k == 0 && r.t.kind == contract.Value && (!s.lo.IsInt64() || !s.hi.IsInt64()) {
+		a.bigSpans[r.t] = s
+	}
 }
 
 // combine returns the bounds of v = x op y given theirs, or a nil span with
 // true when the operands' order shows it can't wrap without tighter constant
 // bounds.
-func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span, bool) {
+func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y ovOp, bx, by span) (span, bool) {
 	if bx.lo == nil || bx.hi == nil || by.lo == nil || by.hi == nil {
 		return span{}, false
 	}
@@ -210,25 +268,27 @@ func (a *analyzer) combine(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (span
 	case token.ADD:
 		r = span{new(big.Int).Add(bx.lo, by.lo), new(big.Int).Add(bx.hi, by.hi)}
 		lo, hi := a.typeRange(v.Type())
-		if !r.within(lo, hi) && (len(a.sumBounds(s, v, x, y)) > 0 || a.addBounds(s, v, x, y, bx, by)) {
+		if !r.within(lo, hi) && x.big == nil && y.big == nil && (len(a.sumBounds(s, v, x.l, y.l)) > 0 || a.addBounds(s, v, x.l, y.l, bx, by)) {
 			return span{}, true
 		}
 	case token.SUB:
 		r = span{new(big.Int).Sub(bx.lo, by.hi), new(big.Int).Sub(bx.hi, by.lo)}
-		if s.holds(y, x, 0) && r.lo.Sign() < 0 {
-			r.lo = new(big.Int)
-		}
-		if s.holds(x, y, 0) && r.hi.Sign() > 0 {
-			r.hi = new(big.Int)
+		if x.big == nil && y.big == nil {
+			if s.holds(y.l, x.l, 0) && r.lo.Sign() < 0 {
+				r.lo = new(big.Int)
+			}
+			if s.holds(x.l, y.l, 0) && r.hi.Sign() > 0 {
+				r.hi = new(big.Int)
+			}
 		}
 		lo, hi := a.typeRange(v.Type())
-		if !r.within(lo, hi) && a.diffBounds(s, v, x, y, bx, by) {
+		if !r.within(lo, hi) && x.big == nil && y.big == nil && a.diffBounds(s, v, x.l, y.l, bx, by) {
 			return span{}, true
 		}
 	case token.MUL:
 		r = corners(bx, by, func(p, q *big.Int) *big.Int { return new(big.Int).Mul(p, q) })
 		lo, hi := a.typeRange(v.Type())
-		if !r.within(lo, hi) && a.mulBounds(s, v, x, y, bx, by) {
+		if !r.within(lo, hi) && x.big == nil && y.big == nil && a.mulBounds(s, v, x.l, y.l, bx, by) {
 			return span{}, true
 		}
 	case token.SHL:
@@ -276,13 +336,20 @@ func corners(x, y span, op func(p, q *big.Int) *big.Int) span {
 // quotient proves that a signed x / y isn't the one division that wraps, the
 // type's minimum divided by -1, and records the quotient's constant bounds
 // when the divisor is provably non-zero of one sign.
-func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y lin) {
+func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y ovOp) {
+	var terms []term
+	if x.big == nil {
+		terms = append(terms, x.l.t)
+	}
+	if y.big == nil {
+		terms = append(terms, y.l.t)
+	}
 	if v.Type().Underlying().(*types.Basic).Info()&types.IsUnsigned == 0 {
 		lo, _ := a.typeRange(v.Type())
 		negTwo := big.NewInt(-2)
-		if !a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
-			bx := a.spanOf(s, x, v.Type())
-			by := a.spanOf(s, y, v.Type())
+		if !a.everyCase(ctx, terms, func(_ facts, s *solved) bool {
+			bx := a.spanOfOp(s, x, v.Type())
+			by := a.spanOfOp(s, y, v.Type())
 			return by.lo.Sign() >= 0 || by.hi.Cmp(negTwo) <= 0 || bx.lo.Cmp(lo) > 0
 		}) {
 			a.report(v, "NoOverflow: cannot prove this division isn't the minimum %s divided by -1", v.Type())
@@ -295,9 +362,9 @@ func (a *analyzer) quotient(ctx facts, v *ssa.BinOp, x, y lin) {
 	}
 	var all span
 	bounded := true
-	a.everyCase(ctx, []term{x.t, y.t}, func(_ facts, s *solved) bool {
-		bx := a.spanOf(s, x, v.Type())
-		by := a.spanOf(s, y, v.Type())
+	a.everyCase(ctx, terms, func(_ facts, s *solved) bool {
+		bx := a.spanOfOp(s, x, v.Type())
+		by := a.spanOfOp(s, y, v.Type())
 		if bx.lo.Cmp(bx.hi) > 0 || by.lo.Cmp(by.hi) > 0 || by.lo.Sign() <= 0 && by.hi.Sign() >= 0 {
 			bounded = false
 			return true
@@ -331,23 +398,23 @@ func (a *analyzer) addBounds(s *solved, v *ssa.BinOp, x, y lin, bx, by span) boo
 		if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
 			continue
 		}
-		pl, ok1 := a.lin(sub.X)
+		pl, ok1 := a.ovOpOf(sub.X)
 		zl, ok2 := a.lin(sub.Y)
 		if !ok1 || !ok2 {
 			continue
 		}
-		bp := a.spanOf(s, pl, v.Type())
+		bp := a.spanOfOp(s, pl, v.Type())
 		bz := a.spanOf(s, zl, v.Type())
 		dl := lin{t, 0}
 		// Positive guard: 0 <= z <= p <= hi. If 0 <= u <= z and w <= p - z, then lo <= w + u <= p <= hi.
-		if bz.lo.Sign() >= 0 && bp.hi.Cmp(hi) <= 0 && (bz.hi.Cmp(bp.lo) <= 0 || s.holds(zl, pl, 0)) {
+		if bz.lo.Sign() >= 0 && bp.hi.Cmp(hi) <= 0 && (bz.hi.Cmp(bp.lo) <= 0 || pl.big == nil && s.holds(zl, pl.l, 0)) {
 			if by.lo.Sign() >= 0 && s.holds(y, zl, 0) && s.holds(x, dl, 0) ||
 				bx.lo.Sign() >= 0 && s.holds(x, zl, 0) && s.holds(y, dl, 0) {
 				return true
 			}
 		}
 		// Negative guard: lo <= p <= z <= 0. If z <= u <= 0 and p - z <= w, then lo <= p <= w + u <= hi.
-		if bz.hi.Sign() <= 0 && bp.lo.Cmp(lo) >= 0 && (bp.hi.Cmp(bz.lo) <= 0 || s.holds(pl, zl, 0)) {
+		if bz.hi.Sign() <= 0 && bp.lo.Cmp(lo) >= 0 && (bp.hi.Cmp(bz.lo) <= 0 || pl.big == nil && s.holds(pl.l, zl, 0)) {
 			if by.hi.Sign() <= 0 && s.holds(zl, y, 0) && s.holds(dl, x, 0) ||
 				bx.hi.Sign() <= 0 && s.holds(zl, x, 0) && s.holds(dl, y, 0) {
 				return true
@@ -446,7 +513,50 @@ func (a *analyzer) mulBounds(s *solved, v *ssa.BinOp, x, y lin, bx, by span) boo
 		}
 		return false
 	}
-	return check(x, y, bx, by) || check(y, x, by, bx)
+	return check(x, y, bx, by) || check(y, x, by, bx) || func() bool {
+		_, ok := a.mulUpper(s, v, x, y, bx, by)
+		return ok
+	}()
+}
+
+// mulUpper finds a non-negative value num in [0, hi] such that 0 <= x*y <= num
+// via a quotient q = num / d in s (as in n <= (math.MaxUint64-d)/10).
+func (a *analyzer) mulUpper(s *solved, v *ssa.BinOp, x, y lin, bx, by span) (lin, bool) {
+	_, hi := a.typeRange(v.Type())
+	check := func(u, d lin, bu, bd span) (lin, bool) {
+		if bd.lo.Sign() <= 0 || bu.lo.Sign() < 0 {
+			return lin{}, false
+		}
+		for t := range s.idx {
+			if t.kind != contract.Value || t.r.m != nil {
+				continue
+			}
+			quo, ok := t.r.v.(*ssa.BinOp)
+			if !ok || quo.Op != token.QUO || !types.Identical(quo.Type(), v.Type()) {
+				continue
+			}
+			dl, ok := a.lin(quo.Y)
+			if !ok || !s.holds(dl, d, 0) || !s.holds(d, dl, 0) {
+				continue
+			}
+			if !s.holds(u, lin{t, 0}, 0) {
+				continue
+			}
+			nl, ok := a.lin(quo.X)
+			if !ok {
+				continue
+			}
+			bn := a.spanOf(s, nl, v.Type())
+			if bn.lo.Sign() >= 0 && bn.hi.Cmp(hi) <= 0 {
+				return nl, true
+			}
+		}
+		return lin{}, false
+	}
+	if nl, ok := check(x, y, bx, by); ok {
+		return nl, true
+	}
+	return check(y, x, by, bx)
 }
 
 func (a *analyzer) constBig(v ssa.Value) (*big.Int, bool) {

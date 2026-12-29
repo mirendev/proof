@@ -150,7 +150,10 @@ type analyzer struct {
 	// local holds the facts that each analyzed block's instructions establish
 	// for the code after them, such as an index that didn't panic.
 	local map[*ssa.BasicBlock]facts
-	hyps  []hyp
+	// bigSpans holds constant bounds proved by overflow analysis that don't
+	// fit int64, such as math.MaxUint64 - d.
+	bigSpans map[term]span
+	hyps     []hyp
 	diags []Diag
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
@@ -204,6 +207,7 @@ func (a *analyzer) analyze() []Diag {
 	for {
 		a.global = map[*ssa.BasicBlock]*facts{}
 		a.local = map[*ssa.BasicBlock]facts{}
+		a.bigSpans = map[term]span{}
 		a.hyps = nil
 		a.probes = nil
 		a.diags = nil
@@ -487,6 +491,19 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 				}
 			}
 		}
+		if b, ok := v.X.Type().Underlying().(*types.Basic); ok && b.Info()&types.IsString != 0 {
+			if lx, ok1 := a.lenOf(v.X, contract.Len); ok1 {
+				if ly, ok2 := a.lenOf(v.Y, contract.Len); ok2 {
+					if op == token.EQL {
+						f.eq(lx, ly)
+					} else if lx.t == zero && lx.k == 0 {
+						f.le(lin{zero, 1}, ly, 0)
+					} else if ly.t == zero && ly.k == 0 {
+						f.le(lin{zero, 1}, lx, 0)
+					}
+				}
+			}
+		}
 	}
 	x, ok1 := a.lin(v.X)
 	y, ok2 := a.lin(v.Y)
@@ -666,9 +683,13 @@ func (a *analyzer) linRef(r ref) (lin, bool) {
 		if b, ok := v.Call.Value.(*ssa.Builtin); ok {
 			switch b.Name() {
 			case "len":
-				return a.lenOf(v.Call.Args[0], contract.Len)
+				if l, ok := a.lenOf(v.Call.Args[0], contract.Len); ok {
+					return l, true
+				}
 			case "cap":
-				return a.lenOf(v.Call.Args[0], contract.Cap)
+				if l, ok := a.lenOf(v.Call.Args[0], contract.Cap); ok {
+					return l, true
+				}
 			}
 		}
 	}
@@ -1446,6 +1467,26 @@ func (a *analyzer) sumBounds(s *solved, v *ssa.BinOp, x, y lin) []lin {
 		var ok1, ok2 bool
 		switch t.kind {
 		case contract.Value:
+			if call, ok := t.r.v.(*ssa.Call); ok && !call.Call.IsInvoke() && types.Identical(v.Type(), types.Typ[types.Int]) {
+				if callee := call.Call.StaticCallee(); callee != nil && len(call.Call.Args) == 2 {
+					if obj, ok := callee.Object().(*types.Func); ok {
+						switch obj.FullName() {
+						case "strings.Index", "strings.LastIndex", "bytes.Index", "bytes.LastIndex":
+							dl := lin{t, 0}
+							if s.holds(lin{zero, 0}, dl, 0) {
+								if hl, ok1 := a.lenOf(call.Call.Args[0], contract.Len); ok1 {
+									if nl, ok2 := a.lenOf(call.Call.Args[1], contract.Len); ok2 {
+										if s.holds(x, nl, 0) && s.holds(y, dl, 0) || s.holds(y, nl, 0) && s.holds(x, dl, 0) {
+											out = append(out, hl)
+										}
+									}
+								}
+							}
+						}
+					}
+				}
+				continue
+			}
 			sub, ok := t.r.v.(*ssa.BinOp)
 			if !ok || sub.Op != token.SUB || !types.Identical(sub.Type(), v.Type()) {
 				continue
@@ -1539,6 +1580,12 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 	common := call.Common()
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		switch b.Name() {
+		case "len", "cap":
+			if v, ok := call.(*ssa.Call); ok {
+				if l, ok := a.lin(v); ok && l.t.kind == contract.Value {
+					a.at(v.Block()).le(lin{zero, 0}, l, 0)
+				}
+			}
 		case "close":
 			if a.noPanic {
 				a.report(call, "NoPanic: close panics if the channel is nil or closed")
@@ -2065,6 +2112,9 @@ func (a *analyzer) loopsEnd(order []*ssa.BasicBlock) {
 }
 
 func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
+	if a.rangeLoopEnds(h) {
+		return true
+	}
 	for _, instr := range h.Instrs {
 		phi, ok := instr.(*ssa.Phi)
 		if !ok {
@@ -2140,12 +2190,116 @@ func irreducible(fn *ssa.Function, order []*ssa.BasicBlock) bool {
 	return len(order) > 0 && visit(order[0])
 }
 
-// loopPos finds the statement of the loop headed by h: the innermost for or
-// range statement of fn that holds every instruction of the loop with a
-// position. Phis are skipped, since they carry their variable's position. A
-// goto loop gets the position of its first such instruction.
-func loopPos(h *ssa.BasicBlock, fn *ssa.Function) token.Pos {
-	// The loop's blocks reach a back edge into h without passing h.
+// rangeLoopEnds reports whether the loop headed by h is a range over a string
+// or an unmodified map, which always ends.
+func (a *analyzer) rangeLoopEnds(h *ssa.BasicBlock) bool {
+	if len(h.Instrs) == 0 {
+		return false
+	}
+	br, ok := h.Instrs[len(h.Instrs)-1].(*ssa.If)
+	if !ok {
+		return false
+	}
+	ext, ok := br.Cond.(*ssa.Extract)
+	if !ok || ext.Index != 0 {
+		return false
+	}
+	next, ok := ext.Tuple.(*ssa.Next)
+	if !ok || next.Block() != h {
+		return false
+	}
+	rng, ok := next.Iter.(*ssa.Range)
+	if !ok || rng.Block() == h || !rng.Block().Dominates(h) {
+		return false
+	}
+	body := loopBlocks(h)
+	if body[h.Succs[1]] {
+		return false
+	}
+	switch t := rng.X.Type().Underlying().(type) {
+	case *types.Basic:
+		return t.Info()&types.IsString != 0
+	case *types.Map:
+		return a.mapUnmodified(body, rng.X, map[*ssa.Function]bool{})
+	}
+	return false
+}
+
+func (a *analyzer) mapUnmodified(blocks map[*ssa.BasicBlock]bool, m ssa.Value, seen map[*ssa.Function]bool) bool {
+	mt := m.Type().Underlying()
+	_, mIsParam := m.(*ssa.Parameter)
+	for b := range blocks {
+		for _, instr := range b.Instrs {
+			switch i := instr.(type) {
+			case *ssa.MapUpdate:
+				if types.Identical(i.Map.Type().Underlying(), mt) {
+					_, fresh := i.Map.(*ssa.MakeMap)
+					if !fresh || !mIsParam {
+						return false
+					}
+				}
+			case ssa.CallInstruction:
+				common := i.Common()
+				if _, ok := common.Value.(*ssa.Builtin); ok {
+					continue
+				}
+				if a.mem.noWrite(common) {
+					continue
+				}
+				callee := common.StaticCallee()
+				if callee == nil {
+					return false
+				}
+				if obj, ok := callee.Object().(*types.Func); ok && contract.StdEffects(obj) != 0 && !sigTouchesMap(obj.Signature()) {
+					continue
+				}
+				if len(callee.Blocks) == 0 {
+					return false
+				}
+				if seen[callee] {
+					continue
+				}
+				seen[callee] = true
+				sub := make(map[*ssa.BasicBlock]bool, len(callee.Blocks))
+				for _, cb := range callee.Blocks {
+					sub[cb] = true
+				}
+				if !a.mapUnmodified(sub, m, seen) {
+					return false
+				}
+			}
+		}
+	}
+	return true
+}
+
+func sigTouchesMap(sig *types.Signature) bool {
+	safe := func(t types.Type) bool {
+		switch u := t.Underlying().(type) {
+		case *types.Basic:
+			return true
+		case *types.Slice:
+			_, ok := u.Elem().Underlying().(*types.Basic)
+			return ok
+		case *types.Array:
+			_, ok := u.Elem().Underlying().(*types.Basic)
+			return ok
+		}
+		return false
+	}
+	if recv := sig.Recv(); recv != nil && !safe(recv.Type()) {
+		return true
+	}
+	for i := range sig.Params().Len() {
+		if !safe(sig.Params().At(i).Type()) {
+			return true
+		}
+	}
+	return false
+}
+
+// loopBlocks returns the blocks that reach a back edge into h without passing h.
+func loopBlocks(h *ssa.BasicBlock) map[*ssa.BasicBlock]bool {
 	in := map[*ssa.BasicBlock]bool{h: true}
 	var work []*ssa.BasicBlock
 	for _, p := range h.Preds {
@@ -2164,6 +2318,15 @@ func loopPos(h *ssa.BasicBlock, fn *ssa.Function) token.Pos {
 			}
 		}
 	}
+	return in
+}
+
+// loopPos finds the statement of the loop headed by h: the innermost for or
+// range statement of fn that holds every instruction of the loop with a
+// position. Phis are skipped, since they carry their variable's position. A
+// goto loop gets the position of its first such instruction.
+func loopPos(h *ssa.BasicBlock, fn *ssa.Function) token.Pos {
+	in := loopBlocks(h)
 	var pos []token.Pos
 	for b := range in {
 		for _, instr := range b.Instrs {
