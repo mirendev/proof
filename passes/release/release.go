@@ -673,6 +673,11 @@ func (c *checker) edge(b *ssa.BasicBlock, k int, o *obligation, s state) state {
 	if !ok {
 		return s
 	}
+	if k == 0 {
+		if call, ok := ifs.Cond.(*ssa.Call); ok && errorCheck(call.Common(), o) {
+			return state{}
+		}
+	}
 	cmp, ok := ifs.Cond.(*ssa.BinOp)
 	if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ {
 		return s
@@ -696,6 +701,26 @@ func (c *checker) edge(b *ssa.BasicBlock, k int, o *obligation, s state) state {
 		return state{}
 	}
 	return s
+}
+
+// errorCheck reports whether a call returning true proves o's call error is
+// non-nil, as in errors.Is(err, os.ErrExist) or os.IsNotExist(err).
+func errorCheck(common *ssa.CallCommon, o *obligation) bool {
+	callee := common.StaticCallee()
+	if callee == nil || len(common.Args) == 0 || !o.errs[common.Args[0]] {
+		return false
+	}
+	fn, ok := callee.Object().(*types.Func)
+	if !ok {
+		return false
+	}
+	switch fn.FullName() {
+	case "errors.Is":
+		return len(common.Args) == 2 && !isNil(common.Args[1])
+	case "errors.As", "os.IsExist", "os.IsNotExist", "os.IsPermission", "os.IsTimeout":
+		return true
+	}
+	return false
 }
 
 func isNil(v ssa.Value) bool {

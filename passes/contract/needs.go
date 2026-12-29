@@ -3,7 +3,6 @@ package contract
 import (
 	"go/ast"
 	"go/constant"
-	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -48,18 +47,6 @@ func (c Caps) Declared() bool { return c&declaredCaps != 0 }
 
 // Set returns the capabilities, without the mark of a declaration.
 func (c Caps) Set() Caps { return c & AllCaps }
-
-// NeedsOf returns the capabilities that fn may reach by its own Needs or
-// the package default, and whether either declares them.
-func (r *Result) NeedsOf(fn *types.Func) (Caps, bool) {
-	if c := r.Contracts[fn]; c != nil && c.Needs.Declared() {
-		return c.Needs.Set(), true
-	}
-	if fn.Pkg() != nil && r.PackageNeeds.Declared() && fn.Pkg().Path() == r.pkg {
-		return r.PackageNeeds.Set(), true
-	}
-	return 0, false
-}
 
 // readNeeds reads constrain.Needs(caps...), whose arguments are constant
 // capabilities, and returns them marked as declared.

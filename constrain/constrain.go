@@ -176,8 +176,9 @@ const (
 // or func value counts for nothing, since its caller chose the value, and
 // that is how a simulation hands code a fake clock or file system.
 //
-// In a func _() block, Needs sets the default for every function of the
-// package and its variable initializers. A function's own Needs replaces it.
+// In a func _() block, Needs sets the default for every non-test function
+// of the package and its variable initializers. A function's own Needs
+// replaces it, including in test files.
 func Needs(caps ...Capability) {}
 
 // Cancelable states that the function stops waiting once ctx ends: every

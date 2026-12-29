@@ -178,7 +178,11 @@ func run(pass *analysis.Pass) (any, error) {
 
 	for _, b := range bodies {
 		if b.decl != nil {
-			b.n.allowed, b.n.declared = cres.NeedsOf(b.decl)
+			if c := cres.Contracts[b.decl]; c != nil && c.Needs.Declared() {
+				b.n.allowed, b.n.declared = c.Needs.Set(), true
+			} else if cres.PackageNeeds.Declared() && !inTestFile(pass, b.fn.Pos()) {
+				b.n.allowed, b.n.declared = cres.PackageNeeds.Set(), true
+			}
 		} else if cres.PackageNeeds.Declared() {
 			b.n.allowed, b.n.declared = cres.PackageNeeds.Set(), true
 		}
@@ -190,6 +194,9 @@ func run(pass *analysis.Pass) (any, error) {
 		n := b.n
 		if n.declared && (b.decl == nil || cres.Contracts[b.decl] == nil || cres.Contracts[b.decl].Trusted == "") {
 			for _, it := range n.items {
+				if b.decl == nil && inTestFile(pass, it.pos) {
+					continue
+				}
 				caps, v := it.reach()
 				if missing := caps &^ n.allowed; missing != 0 {
 					pass.Reportf(it.pos, "Needs: %s, which needs %v%s", it.desc, missing, through(it, missing, v))
@@ -561,4 +568,12 @@ func objName(obj types.Object) string {
 		return fn.Origin().FullName()
 	}
 	return obj.Pkg().Path() + "." + obj.Name()
+}
+
+func inTestFile(pass *analysis.Pass, pos token.Pos) bool {
+	if !pos.IsValid() {
+		return false
+	}
+	f := pass.Fset.File(pos)
+	return f != nil && strings.HasSuffix(f.Name(), "_test.go")
 }
