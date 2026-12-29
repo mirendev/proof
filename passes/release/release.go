@@ -146,9 +146,10 @@ var stdGives = map[string]bool{
 
 type checker struct {
 	pass      *analysis.Pass
+	ssaPkg    *ssa.Package
 	cres      *contract.Result
-	gives     map[*types.Func][]int // this package's functions
-	takes     map[*types.Func][]int
+	gives     map[*ssa.Function][]int // this package's functions and closures
+	takes     map[*ssa.Function][]int
 	report    bool
 	reporting bool // whether this run of analyze reports
 }
@@ -157,16 +158,17 @@ func run(pass *analysis.Pass) (any, error) {
 	if sealed[pass.Pkg.Path()] {
 		return &Result{}, nil
 	}
+	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	c := &checker{
-		pass:  pass,
-		cres:  pass.ResultOf[contract.Analyzer].(*contract.Result),
-		gives: map[*types.Func][]int{},
-		takes: map[*types.Func][]int{},
+		pass:   pass,
+		ssaPkg: ssaRes.Pkg,
+		cres:   pass.ResultOf[contract.Analyzer].(*contract.Result),
+		gives:  map[*ssa.Function][]int{},
+		takes:  map[*ssa.Function][]int{},
 	}
 	for _, imp := range pass.Pkg.Imports() {
 		c.report = c.report || imp.Path() == "miren.dev/proof/constrain"
 	}
-	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	var fns []*ssa.Function
 	for _, fn := range ssaRes.SrcFuncs {
 		if obj, ok := fn.Object().(*types.Func); ok && obj.Name() == "_" || len(fn.Blocks) == 0 || c.inBlank(fn) {
@@ -179,13 +181,9 @@ func run(pass *analysis.Pass) (any, error) {
 	for range 10 {
 		changed := false
 		for _, fn := range fns {
-			obj, ok := fn.Object().(*types.Func)
-			if !ok || fn.Parent() != nil {
-				continue
-			}
 			gives, takes := c.analyze(fn)
-			if !slices.Equal(gives, c.gives[obj]) || !slices.Equal(takes, c.takes[obj]) {
-				c.gives[obj], c.takes[obj], changed = gives, takes, true
+			if !slices.Equal(gives, c.gives[fn]) || !slices.Equal(takes, c.takes[fn]) {
+				c.gives[fn], c.takes[fn], changed = gives, takes, true
 			}
 		}
 		if !changed {
@@ -203,8 +201,12 @@ func run(pass *analysis.Pass) (any, error) {
 			c.analyze(fn)
 		}
 	}
-	for obj := range c.gives {
-		if g, t := c.gives[obj], c.takes[obj]; len(g) > 0 || len(t) > 0 {
+	for _, fn := range fns {
+		obj, ok := fn.Object().(*types.Func)
+		if !ok || fn.Parent() != nil {
+			continue
+		}
+		if g, t := c.gives[fn], c.takes[fn]; len(g) > 0 || len(t) > 0 {
 			pass.ExportObjectFact(obj, &Owns{Gives: g, Takes: t})
 		}
 	}
@@ -254,6 +256,12 @@ func (c *checker) gave(common *ssa.CallCommon) []int {
 	if common.IsInvoke() {
 		fn = common.Method
 	} else if callee := common.StaticCallee(); callee != nil {
+		if orig := callee.Origin(); orig != nil {
+			callee = orig
+		}
+		if callee.Pkg == c.ssaPkg {
+			return c.gives[callee]
+		}
 		fn, _ = callee.Object().(*types.Func)
 	}
 	if fn == nil {
@@ -265,9 +273,6 @@ func (c *checker) gave(common *ssa.CallCommon) []int {
 	}
 	if fn.Pkg() == nil || sealed[fn.Pkg().Path()] {
 		return nil
-	}
-	if fn.Pkg() == c.pass.Pkg {
-		return c.gives[fn]
 	}
 	var o Owns
 	if c.pass.ImportObjectFact(fn, &o) {
@@ -283,16 +288,18 @@ func (c *checker) took(common *ssa.CallCommon) []int {
 	if callee == nil {
 		return nil
 	}
+	if orig := callee.Origin(); orig != nil {
+		callee = orig
+	}
+	if callee.Pkg == c.ssaPkg {
+		return c.takes[callee]
+	}
 	fn, ok := callee.Object().(*types.Func)
 	if !ok || fn.Pkg() == nil || sealed[fn.Pkg().Path()] {
 		return nil
 	}
-	fn = fn.Origin()
-	if fn.Pkg() == c.pass.Pkg {
-		return c.takes[fn]
-	}
 	var o Owns
-	if c.pass.ImportObjectFact(fn, &o) {
+	if c.pass.ImportObjectFact(fn.Origin(), &o) {
 		return o.Takes
 	}
 	return nil
@@ -364,17 +371,15 @@ func (c *checker) analyze(fn *ssa.Function) (gives, takes []int) {
 			}
 		}
 	}
-	if fn.Parent() == nil {
-		for k, p := range fn.Params {
-			r := c.resourceOf(p.Type())
-			if r == nil && closer(p.Type()) {
-				// A parameter such as an io.Closer takes whatever a caller
-				// passes, if the body closes or hands it on.
-				r = &resource{types.TypeString(p.Type(), nil), []string{"Close"}}
-			}
-			if r != nil {
-				obs = append(obs, &obligation{val: p, res: r, param: k, desc: p.Name()})
-			}
+	for k, p := range fn.Params {
+		r := c.resourceOf(p.Type())
+		if r == nil && closer(p.Type()) {
+			// A parameter such as an io.Closer takes whatever a caller
+			// passes, if the body closes or hands it on.
+			r = &resource{types.TypeString(p.Type(), nil), []string{"Close"}}
+		}
+		if r != nil {
+			obs = append(obs, &obligation{val: p, res: r, param: k, desc: p.Name()})
 		}
 	}
 	given := map[int]bool{}
@@ -522,7 +527,7 @@ func (c *checker) closeOver(v ssa.Value, set, cells map[ssa.Value]bool, conversi
 				}
 				cells[a] = true
 				for _, rr := range *a.Referrers() {
-					if u, ok := rr.(*ssa.UnOp); ok && u.Op == token.MUL && u.Parent() == r.Parent() && reaching(u, a) == r {
+					if u, ok := rr.(*ssa.UnOp); ok && u.Op == token.MUL && u.Parent() == r.Parent() && reaches(r, u, a) {
 						add(u)
 					}
 				}
@@ -531,34 +536,43 @@ func (c *checker) closeOver(v ssa.Value, set, cells map[ssa.Value]bool, conversi
 	}
 }
 
-// reaching returns the store to the variable a that a load of it reads:
-// the last one before it in its block or, through blocks with one
-// predecessor, before that, or else the only store there is.
-func reaching(load *ssa.UnOp, a ssa.Value) *ssa.Store {
-	b := load.Block()
-	i := slices.Index(b.Instrs, ssa.Instruction(load))
-	for range 64 {
-		for j := i - 1; j >= 0; j-- {
-			if st, ok := b.Instrs[j].(*ssa.Store); ok && st.Addr == a {
-				return st
-			}
+// reaches reports whether control flow can reach load from store without
+// passing through another store to the same local variable a.
+func reaches(store *ssa.Store, load *ssa.UnOp, a ssa.Value) bool {
+	b := store.Block()
+	i := slices.Index(b.Instrs, ssa.Instruction(store))
+	for j := i + 1; j < len(b.Instrs); j++ {
+		if b.Instrs[j] == load {
+			return true
 		}
-		if len(b.Preds) != 1 {
-			break
-		}
-		b = b.Preds[0]
-		i = len(b.Instrs)
-	}
-	var only *ssa.Store
-	for _, r := range *a.Referrers() {
-		if st, ok := r.(*ssa.Store); ok && st.Addr == a {
-			if only != nil || st.Parent() != load.Parent() {
-				return nil
-			}
-			only = st
+		if st, ok := b.Instrs[j].(*ssa.Store); ok && st.Addr == a {
+			return false
 		}
 	}
-	return only
+	work := append([]*ssa.BasicBlock(nil), b.Succs...)
+	seen := map[*ssa.BasicBlock]bool{}
+	for len(work) > 0 {
+		cur := work[0]
+		work = work[1:]
+		if seen[cur] {
+			continue
+		}
+		seen[cur] = true
+		killed := false
+		for _, instr := range cur.Instrs {
+			if instr == load {
+				return true
+			}
+			if st, ok := instr.(*ssa.Store); ok && st.Addr == a {
+				killed = true
+				break
+			}
+		}
+		if !killed {
+			work = append(work, cur.Succs...)
+		}
+	}
+	return false
 }
 
 func (c *checker) isResourceAlloc(a *ssa.Alloc) bool { return c.resourceOf(a.Type()) != nil }
@@ -682,6 +696,9 @@ func (c *checker) edge(b *ssa.BasicBlock, k int, o *obligation, s state) state {
 	if !ok || cmp.Op != token.EQL && cmp.Op != token.NEQ {
 		return s
 	}
+	if selectSendEdge(cmp, k, o) {
+		return state{}
+	}
 	x, y := cmp.X, cmp.Y
 	if isNil(x) {
 		x, y = y, x
@@ -726,6 +743,40 @@ func errorCheck(common *ssa.CallCommon, o *obligation) bool {
 func isNil(v ssa.Value) bool {
 	k, ok := v.(*ssa.Const)
 	return ok && k.Value == nil
+}
+
+// selectSendEdge reports whether taking edge k out of a branch on cmp means a
+// select statement chose a send state that sent o.
+func selectSendEdge(cmp *ssa.BinOp, k int, o *obligation) bool {
+	match := 0
+	if cmp.Op == token.NEQ {
+		match = 1
+	}
+	if k != match {
+		return false
+	}
+	x, y := cmp.X, cmp.Y
+	if _, ok := x.(*ssa.Const); ok {
+		x, y = y, x
+	}
+	ext, ok := x.(*ssa.Extract)
+	if !ok || ext.Index != 0 {
+		return false
+	}
+	sel, ok := ext.Tuple.(*ssa.Select)
+	if !ok {
+		return false
+	}
+	c, ok := y.(*ssa.Const)
+	if !ok || c.Value == nil {
+		return false
+	}
+	idx := int(c.Int64())
+	if idx < 0 || idx >= len(sel.States) {
+		return false
+	}
+	st := sel.States[idx]
+	return st.Dir == types.SendOnly && o.aliases[st.Send]
 }
 
 // event reports what an instruction does with o.

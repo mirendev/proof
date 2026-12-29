@@ -184,3 +184,97 @@ func Wrap(name string, wrap func(*os.File) io.Reader) io.Reader {
 	}
 	return wrap(f)
 }
+
+// A variable captured by a later goroutine is allocated in a cell; a Close
+// after a conditional assignment still releases it.
+func CapturedConditionalClose(existing net.Listener, fail bool) error { // want CapturedConditionalClose:"owns\\(gives=\\[\\] takes=\\[0\\]\\)"
+	ln := existing
+	if ln == nil {
+		var err error
+		ln, err = net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			return err
+		}
+	}
+	if fail {
+		ln.Close()
+		return io.EOF
+	}
+	go func() {
+		ln.Close()
+	}()
+	return nil
+}
+
+// Overwriting a captured variable without closing the first value still leaks.
+func CapturedOverwriteLeak(a, b string) error {
+	f, err := os.Open(a)
+	if err != nil {
+		return err
+	}
+	f, err = os.Open(b)
+	if err != nil {
+		return err // want "returns without releasing the \\*os\\.File from os\\.Open"
+	}
+	go func() {
+		f.Close()
+	}()
+	return nil
+}
+
+// A local closure that hands on its parameter releases it for the caller,
+// while one that only inspects it does not.
+func LocalClosureHandOff(ch chan net.Listener) error {
+	handOff := func(ln net.Listener) {
+		ch <- ln
+	}
+	ln, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		return err
+	}
+	handOff(ln)
+	return nil
+}
+
+func LocalClosureNoRelease(name string) error {
+	peek := func(f *os.File) {
+		_ = f.Name()
+	}
+	f, err := os.Open(name)
+	if err != nil {
+		return err
+	}
+	peek(f)
+	return nil // want "returns without releasing the \\*os\\.File from os\\.Open"
+}
+
+// A select send hands off the resource on the send branch, while other cases
+// must still release it.
+func SelectSendOK(ln net.Listener, ch chan net.Conn, done <-chan struct{}) error { // want SelectSendOK:"owns\\(gives=\\[\\] takes=\\[0\\]\\)"
+	defer ln.Close()
+	c, err := ln.Accept()
+	if err != nil {
+		return err
+	}
+	select {
+	case ch <- c:
+		return nil
+	case <-done:
+		c.Close()
+		return io.EOF
+	}
+}
+
+func SelectSendLeak(ln net.Listener, ch chan net.Conn, done <-chan struct{}) error { // want SelectSendLeak:"owns\\(gives=\\[\\] takes=\\[0\\]\\)"
+	defer ln.Close()
+	c, err := ln.Accept()
+	if err != nil {
+		return err
+	}
+	select {
+	case ch <- c:
+		return nil
+	case <-done:
+		return io.EOF // want "returns without releasing the net\\.Conn from \\(net\\.Listener\\)\\.Accept"
+	}
+}
