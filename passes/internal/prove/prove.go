@@ -154,7 +154,7 @@ type analyzer struct {
 	// fit int64, such as math.MaxUint64 - d.
 	bigSpans map[term]span
 	hyps     []hyp
-	diags []Diag
+	diags    []Diag
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
 }
