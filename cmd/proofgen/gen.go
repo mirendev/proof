@@ -375,7 +375,8 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	g.declare(b, "\t\t", args, exprs, "proofT.Skip()")
 	if recv != nil {
 		g.construct(b, recv, recvName, exprs)
-		g.script(b, steps, recvName, exprs)
+		_, recvPtr := types.Unalias(sig.Recv().Type()).(*types.Pointer)
+		g.script(b, steps, recvName, recvPtr, exprs)
 	}
 	for _, lit := range c.requires {
 		fmt.Fprintf(b, "\t\tif !(%s) {\n\t\t\tproofT.Skip()\n\t\t}\n", exprs[lit])
@@ -507,6 +508,13 @@ func (g *gen) arg(name, in string, t types.Type) (arg, bool) {
 			a.decl = fmt.Sprintf("\t\t%s := make(%s, len(%s))\n\t\tfor proofI, proofC := range %s {\n\t\t\t%s[proofI] = %s(%s)\n\t\t}\n",
 				name, ts, in, in, name, e.Name(), conv)
 		}
+	case *types.Array:
+		e, ok := types.Unalias(u.Elem()).(*types.Basic)
+		if !ok || e.Kind() != types.Uint8 || u.Len() > 64 {
+			return a, false
+		}
+		a.fuzz, a.slice = "[]byte", true
+		a.decl = fmt.Sprintf("\t\tvar %s %s\n\t\tcopy(%s[:], %s)\n", name, ts, name, in)
 	default:
 		return a, false
 	}
@@ -680,12 +688,58 @@ func intRange(k types.BasicKind) (int64, int64) {
 func (g *gen) declare(b *bytes.Buffer, indent string, args []arg, exprs map[*ast.FuncLit]string, reject string) {
 	for _, a := range args {
 		if a.where != nil {
-			fmt.Fprintf(b, "%sif %s := %s; !(%s) {\n%s\t%s\n%s}\n", indent, g.paramName(a.where, 0), a.in, exprs[a.where], indent, reject, indent)
+			fmt.Fprintf(b, "%sif %s := %s; !(%s) {\n%s\t%s\n%s}\n", indent, g.paramName(a.where, 0), a.in, g.whereExpr(a.where, a.fuzz), indent, reject, indent)
 		}
 	}
 	for _, a := range args {
 		b.WriteString(strings.ReplaceAll(a.decl, "\t\t", indent))
 	}
+}
+
+// whereExpr returns the return expression of a Where predicate with any typed
+// constant of its parameter's named type converted to fuzz, so the predicate
+// type-checks on the raw fuzz input before converting to the refined type.
+func (g *gen) whereExpr(lit *ast.FuncLit, fuzz string) string {
+	r := lit.Body.List[0].(*ast.ReturnStmt).Results[0]
+	named := g.pkg.TypesInfo.TypeOf(lit.Type.Params.List[0].Type)
+	src := g.text(r)
+	base := r.Pos()
+	type repl struct {
+		start, end int
+		text       string
+	}
+	var reps []repl
+	ast.Inspect(r, func(n ast.Node) bool {
+		e, ok := n.(ast.Expr)
+		if !ok {
+			return true
+		}
+		if _, isLit := e.(*ast.BasicLit); isLit {
+			return false
+		}
+		tv, ok := g.pkg.TypesInfo.Types[e]
+		if ok && tv.Value != nil && types.Identical(tv.Type, named) {
+			reps = append(reps, repl{
+				start: int(e.Pos() - base),
+				end:   int(e.End() - base),
+				text:  fuzz + "(" + g.text(e) + ")",
+			})
+			return false
+		}
+		return true
+	})
+	if len(reps) == 0 {
+		return src
+	}
+	var out strings.Builder
+	cur := 0
+	for _, rp := range reps {
+		out.WriteString(src[cur:rp.start])
+		out.WriteString(rp.text)
+		cur = rp.end
+	}
+	out.WriteString(src[cur:])
+	return out.String()
 }
 
 // A ctor is a constructor that builds a receiver from fuzz inputs.
@@ -941,20 +995,25 @@ func (g *gen) decode(fuzz string) string {
 // 64, each a byte that picks a step and the arguments read after it. A
 // call whose Requires or argument Where fails is left out, and a panic in
 // one skips the input, since only the call under test is on trial.
-func (g *gen) script(b *bytes.Buffer, steps []step, recv string, exprs map[*ast.FuncLit]string) {
+func (g *gen) script(b *bytes.Buffer, steps []step, recv string, recvPtr bool, exprs map[*ast.FuncLit]string) {
 	if len(steps) == 0 {
 		return
 	}
+	ptrExpr := recv
+	if !recvPtr {
+		ptrExpr = "&" + recv
+	}
 	b.WriteString("\t\tfunc() {\n")
 	b.WriteString("\t\t\tdefer func() {\n\t\t\t\tif proofE := recover(); proofE != nil {\n\t\t\t\t\tproofT.Skip(\"a call before the one under test panicked:\", proofE)\n\t\t\t\t}\n\t\t\t}()\n")
+	fmt.Fprintf(b, "\t\t\tproofRecv := %s\n", ptrExpr)
 	b.WriteString("\t\t\tproofS := &proofScript{b: proofScriptIn}\n")
 	b.WriteString("\t\t\tfor proofN := 0; proofN < 64 && len(proofS.b) > 0; proofN++ {\n")
 	fmt.Fprintf(b, "\t\t\t\tswitch proofS.byte() %% %d {\n", len(steps))
 	for i, st := range steps {
 		fmt.Fprintf(b, "\t\t\t\tcase %d:\n", i)
-		name := recv
-		if st.recv != "" && st.recv != recv {
-			fmt.Fprintf(b, "\t\t\t\t\t%s := %s\n", st.recv, recv)
+		name := "proofRecv"
+		if st.recv != "" {
+			fmt.Fprintf(b, "\t\t\t\t\t%s := proofRecv\n", st.recv)
 			name = st.recv
 		}
 		var callArgs []string
@@ -1065,7 +1124,11 @@ func (g *gen) failArg(e ast.Expr) (failKind, bool) {
 		}
 		return failKind{sentinel: v, expr: expr, text: g.text(u)}, true
 	case *ast.CallExpr:
-		if tv := g.pkg.TypesInfo.Types[u.Fun]; !tv.IsType() || len(u.Args) != 1 || !g.pkg.TypesInfo.Types[u.Args[0]].IsNil() {
+		if tv := g.pkg.TypesInfo.Types[u.Fun]; !tv.IsType() || len(u.Args) != 1 {
+			return failKind{}, false
+		}
+		av := g.pkg.TypesInfo.Types[u.Args[0]]
+		if !av.IsNil() && av.Value == nil {
 			return failKind{}, false
 		}
 		return g.failTypeArg(u, ast.Unparen(u.Fun))

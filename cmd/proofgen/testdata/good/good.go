@@ -219,3 +219,43 @@ func AlwaysOK(x int) error {
 	constrain.Fails()
 	return nil
 }
+
+// Mode has a Where with typed constants of Mode itself.
+type Mode uint8
+
+const (
+	ModeA Mode = iota
+	ModeB
+)
+
+func _() {
+	constrain.Where(func(m Mode) bool { return ModeA <= m && m <= ModeB })
+}
+
+type Key [16]byte
+
+func NewKey(b []byte) Key {
+	var k Key
+	copy(k[:], b)
+	return k
+}
+
+func (k *Key) Set(b []byte) {
+	constrain.Requires(func() bool { return k != nil })
+	copy(k[:], b)
+}
+
+type strErr string
+
+func (e strErr) Error() string { return string(e) }
+
+// ValueMethod has a value receiver while Key also has a pointer method with
+// a nil check, takes a Mode with typed-constant Where and a [16]byte Key,
+// and declares a string error type in Fails.
+func (k Key) Check(m Mode, other Key) error {
+	constrain.Fails(strErr(""))
+	if m == ModeB && k == other {
+		return strErr("same")
+	}
+	return nil
+}

@@ -41,7 +41,7 @@ func Test(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"wrote good/proof_fuzz_test.go: 14 fuzz tests",
+		"wrote good/proof_fuzz_test.go: 15 fuzz tests",
 		"wrote bad/proof_fuzz_test.go: 10 fuzz tests",
 		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box: no function in its package returns one",
 		"skipped gen/good.Drain: can't fuzz ch of type chan int",
