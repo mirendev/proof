@@ -62,96 +62,117 @@ type Report struct {
 	Problems     []Item // checks of the trusted base that failed
 }
 
-// Collect builds the report from a graph that ran contract.Analyzer and
-// effects.Analyzer over the root packages.
+// Collect builds the report from a graph that ran contract.Analyzer,
+// effects.Analyzer and needs.Analyzer over the root packages.
 func Collect(g *checker.Graph) *Report {
-	r := &Report{}
-	seen := map[string]bool{}
+	var c collector
 	for _, act := range g.Roots {
-		fset := act.Package.Fset
-		switch res := act.Result.(type) {
-		case *contract.Result:
-			// Contracts include every dependency's, read from facts.
-			for fn, c := range res.Contracts {
-				if c.Trusted == "" || seen[fn.FullName()] {
-					continue
+		c.add(act.Package, act.Result)
+	}
+	c.r.Problems = checkConstrain(rootPackages(g))
+	return c.finish()
+}
+
+type collector struct {
+	r    Report
+	seen map[string]bool
+}
+
+func (c *collector) add(pkg *packages.Package, result any) {
+	if c.seen == nil {
+		c.seen = map[string]bool{}
+	}
+	fset := pkg.Fset
+	switch res := result.(type) {
+	case *contract.Result:
+		// Contracts include every dependency's, read from facts.
+		for fn, ct := range res.Contracts {
+			if ct.Trusted == "" || c.seen[fn.FullName()] {
+				continue
+			}
+			c.seen[fn.FullName()] = true
+			c.r.Trusted = append(c.r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)})
+		}
+		// The first use of each standard library function with Ensures.
+		first := map[*types.Func]token.Pos{}
+		for id, obj := range pkg.TypesInfo.Uses {
+			if fn, ok := obj.(*types.Func); ok && (res.Std[fn.Origin()] != nil || contract.IsStdIterator(fn)) {
+				if p, seen := first[fn.Origin()]; !seen || id.Pos() < p {
+					first[fn.Origin()] = id.Pos()
 				}
-				seen[fn.FullName()] = true
-				r.Trusted = append(r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), c.Trusted)})
-			}
-			// The first use of each standard library function with Ensures.
-			first := map[*types.Func]token.Pos{}
-			for id, obj := range act.Package.TypesInfo.Uses {
-				if fn, ok := obj.(*types.Func); ok && (res.Std[fn.Origin()] != nil || contract.IsStdIterator(fn)) {
-					if p, seen := first[fn.Origin()]; !seen || id.Pos() < p {
-						first[fn.Origin()] = id.Pos()
-					}
-				}
-			}
-			for fn, pos := range first {
-				var claims []string
-				if contract.IsStdIterator(fn) {
-					claims = append(claims, "returns an iterator that only reads and calls yield only during the call")
-				}
-				if std := res.Std[fn]; std != nil && len(std.Ensures) > 0 {
-					var srcs []string
-					for _, p := range std.Ensures {
-						srcs = append(srcs, p.Src)
-					}
-					claims = append(claims, "ensures "+strings.Join(srcs, "; "))
-				}
-				sig := fn.Type().(*types.Signature)
-				for i := range sig.Params().Len() {
-					k := i
-					if sig.Recv() != nil {
-						k++
-					}
-					if std := res.Std[fn]; std != nil && std.Funcs[k]&contract.Scoped != 0 {
-						claims = append(claims, "calls "+sig.Params().At(i).Name()+" only during the call")
-					}
-				}
-				r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
-			}
-			// Types include every dependency's, read from facts.
-			for tn, tc := range res.Types {
-				name := tn.Pkg().Path() + "." + tn.Name()
-				if tc.Where == nil || seen[name] {
-					continue
-				}
-				seen[name] = true
-				r.Refinements = append(r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
-			}
-			for call, a := range res.Assumes {
-				r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
-			}
-		case *needs.Result:
-			for _, site := range res.Sites {
-				r.Capabilities = append(r.Capabilities, Item{fset.Position(site.Pos), site.String()})
-			}
-		case *effects.Result:
-			for _, tc := range res.TrustedCalls {
-				r.TrustedCalls = append(r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
-			}
-			for _, ic := range res.InferredCalls {
-				r.Inferred = append(r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
-			}
-			for _, rc := range res.Recursive {
-				text := rc.Fn.FullName() + " can call itself"
-				if len(rc.Via) > 0 {
-					var names []string
-					for _, f := range rc.Via {
-						names = append(names, f.FullName())
-					}
-					text += " through " + strings.Join(names, ", ")
-				}
-				r.Recursive = append(r.Recursive, Item{fset.Position(rc.Pos), text})
 			}
 		}
+		for fn, pos := range first {
+			var claims []string
+			if contract.IsStdIterator(fn) {
+				claims = append(claims, "returns an iterator that only reads and calls yield only during the call")
+			}
+			if std := res.Std[fn]; std != nil && len(std.Ensures) > 0 {
+				var srcs []string
+				for _, p := range std.Ensures {
+					srcs = append(srcs, p.Src)
+				}
+				claims = append(claims, "ensures "+strings.Join(srcs, "; "))
+			}
+			sig := fn.Type().(*types.Signature)
+			for i := range sig.Params().Len() {
+				k := i
+				if sig.Recv() != nil {
+					k++
+				}
+				if std := res.Std[fn]; std != nil && std.Funcs[k]&contract.Scoped != 0 {
+					claims = append(claims, "calls "+sig.Params().At(i).Name()+" only during the call")
+				}
+			}
+			c.r.StdEnsures = append(c.r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
+		}
+		// Types include every dependency's, read from facts.
+		for tn, tc := range res.Types {
+			name := tn.Pkg().Path() + "." + tn.Name()
+			if tc.Where == nil || c.seen[name] {
+				continue
+			}
+			c.seen[name] = true
+			c.r.Refinements = append(c.r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
+		}
+		for call, a := range res.Assumes {
+			c.r.Assumes = append(c.r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
+		}
+	case *needs.Result:
+		for _, site := range res.Sites {
+			c.r.Capabilities = append(c.r.Capabilities, Item{fset.Position(site.Pos), site.String()})
+		}
+	case *effects.Result:
+		for _, tc := range res.TrustedCalls {
+			c.r.TrustedCalls = append(c.r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
+		}
+		for _, ic := range res.InferredCalls {
+			c.r.Inferred = append(c.r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
+		}
+		for _, rc := range res.Recursive {
+			text := rc.Fn.FullName() + " can call itself"
+			if len(rc.Via) > 0 {
+				var names []string
+				for _, f := range rc.Via {
+					names = append(names, f.FullName())
+				}
+				text += " through " + strings.Join(names, ", ")
+			}
+			c.r.Recursive = append(c.r.Recursive, Item{fset.Position(rc.Pos), text})
+		}
 	}
-	r.Problems = checkConstrain(rootPackages(g))
+}
+
+func (c *collector) finish() *Report {
+	r := &c.r
 	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Capabilities, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
-			return cmp.Or(cmp.Compare(a.Pos.Filename, b.Pos.Filename), cmp.Compare(a.Pos.Line, b.Pos.Line), cmp.Compare(a.Pos.Column, b.Pos.Column))
+			return cmp.Or(
+				cmp.Compare(a.Pos.Filename, b.Pos.Filename),
+				cmp.Compare(a.Pos.Line, b.Pos.Line),
+				cmp.Compare(a.Pos.Column, b.Pos.Column),
+				cmp.Compare(a.Text, b.Text),
+			)
 		})
 	}
 	return r

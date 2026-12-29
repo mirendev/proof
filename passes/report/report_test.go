@@ -140,3 +140,59 @@ func TestConstrainMustBeEmpty(t *testing.T) {
 		t.Errorf("want one problem for Requires:\n%s", out)
 	}
 }
+
+func TestRunMatchesCollect(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	srcDir := filepath.Join(testdata, "src")
+	load := func(patterns ...string) []*packages.Package {
+		t.Helper()
+		cfg := &packages.Config{
+			Mode: packages.LoadAllSyntax,
+			Dir:  srcDir,
+			Env:  append(os.Environ(), "GOPATH="+testdata, "GO111MODULE=off", "GOPROXY=off"),
+		}
+		pkgs, err := packages.Load(cfg, patterns...)
+		if err != nil || packages.PrintErrors(pkgs) > 0 {
+			t.Fatalf("load %v: %v", patterns, err)
+		}
+		return pkgs
+	}
+	patterns := []string{"a", "ob", "cb", "rec", "refineuse", "needspkg"}
+	_, want := run(t, testdata, patterns...)
+	r, err := report.Run(load(patterns...))
+	if err != nil {
+		t.Fatalf("Run(%v): %v", patterns, err)
+	}
+	var got strings.Builder
+	r.Write(&got, srcDir)
+	if got.String() != want {
+		t.Errorf("Run(%v) differed from Collect:\ngot:\n%s\nwant:\n%s", patterns, got.String(), want)
+	}
+
+	// Verify constrain body check still fires when Run releases Syntax.
+	gopath := t.TempDir()
+	write := func(path, src string) {
+		path = filepath.Join(gopath, "src", path)
+		os.MkdirAll(filepath.Dir(path), 0o755)
+		if err := os.WriteFile(path, []byte(src), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write("miren.dev/proof/constrain/c.go", "package constrain\n\nfunc Requires(f func() bool) { _ = f() }\n\nfunc NoBlock() {}\n")
+	write("p/p.go", "package p\n\nimport \"miren.dev/proof/constrain\"\n\nfunc F() { constrain.NoBlock() }\n")
+	pkgs, err := packages.Load(&packages.Config{
+		Mode: packages.LoadAllSyntax,
+		Dir:  filepath.Join(gopath, "src"),
+		Env:  append(os.Environ(), "GOPATH="+gopath, "GO111MODULE=off", "GOPROXY=off"),
+	}, "p")
+	if err != nil || packages.PrintErrors(pkgs) > 0 {
+		t.Fatalf("load p: %v", err)
+	}
+	r, err = report.Run(pkgs)
+	if err != nil {
+		t.Fatalf("Run(p): %v", err)
+	}
+	if len(r.Problems) != 1 || !strings.Contains(r.Problems[0].Text, "constrain.Requires has a body") {
+		t.Errorf("want one problem for Requires, got %v", r.Problems)
+	}
+}
