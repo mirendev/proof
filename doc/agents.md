@@ -9,6 +9,7 @@ The goal is contracts that state what the code already relies on, checked by `pr
 1. Follow the [pinned installation instructions](../README.md#install). If the project already pins Proof, use its version for both the tools and `constrain`.
 2. Run `go vet -vettool="$bin/proofvet" ./...` before writing any contract. Record existing findings separately. Even without importing `constrain`, callers can violate a dependency's preconditions. If analysis fails, resolve the failure before treating the run as a baseline.
 3. Note how long the first run takes. go vet caches every package's facts, so later runs reanalyze only what changed.
+4. To see what the package-wide checks find before you add any contract, run them with `-checked`, which checks the packages it names as if they imported `constrain`: `go vet -vettool="$bin/proofvet" -checked="$(go list -m)/..." ./...`. Add `-release`, `-locks`, `-owner` or `-fails` to run one check at a time. Resource release findings are usually real leaks, so start there. Lock findings in code without contracts are mostly lock helpers that need the contracts or shapes in [Lock helpers](#lock-helpers).
 
 ## Choose where to start
 
@@ -49,7 +50,21 @@ These shapes come up in most real code, and each one turns a finding on correct 
 - **State exported contracts with getters.** A `Requires` on an exported method that names an unexported field, such as `i < len(r.buf)`, can't be proved by callers in other packages that only see `r.Len()`. Give the getter `NoWrite`, `NoPanic`, `Terminates` and `Ensures(func(n int) bool { return n == len(r.buf) })`, and write the contract as `i < r.Len()`. Callers then prove it by checking `r.Len()`, and the method's own body still sees the field through the getter's `Ensures`.
 - **Fill guarded maps through locals.** A constructor that writes a guarded field before the value is shared is still flagged, since the checker has no notion of "not yet published". Build the map or slice in a local variable and assign it to the field once, under the lock, or take the uncontended lock in the constructor.
 - **Copy a pointer field you lock through when the function also assigns it.** `f.d.mu.Lock()` and a later `f.d.mu.Unlock()` name one lock as long as nothing in the function assigns `f.d`. If the function does, write `d := f.d` and lock through `d`.
-- **Test files are checked too.** go vet checks a package together with its `_test.go` files, so once a package imports `constrain`, its tests and test fakes get lock checking as well. Expect findings in test helpers that lock for their caller, and give them `Acquires` or `Releases`.
+- **Test files are checked too.** go vet checks a package together with its `_test.go` files, so once a package imports `constrain`, its tests and test fakes get lock checking as well. Expect findings in test helpers that lock for their caller, and see [Lock helpers](#lock-helpers).
+
+## Lock helpers
+
+In a package that imports `constrain` or matches `-checked`, every function has to leave locks as it found them unless its contract says otherwise. Existing code often has helpers that lock for their caller or unlock for it, and each one shows up as `may return holding mu` or `unlocks mu, which it doesn't hold`, along with findings in its callers. Find the helper the findings point to and give it a contract or one of these shapes, rather than suppressing the findings in every caller. Keep the program's behavior the same: these are changes to how a helper hands a lock over, not to when the lock is held.
+
+- **A helper that always returns holding a lock**, such as a `Lock` method on a type that wraps a mutex, gets `constrain.Acquires(func() *sync.Mutex { return &r.mu })`, or `AcquiresRead` for a read lock. Its partner that always releases gets `Releases` or `ReleasesRead`. Callers are then checked as if they had called `mu.Lock` and `mu.Unlock` themselves.
+- **A helper called with a lock held that releases it before it returns**, such as a function that finishes work under the lock and then unlocks, gets `Releases`. A caller that locks and then returns the helper's result checks out.
+- **A helper that acquires a lock only sometimes**, such as one that returns a bool saying whether `TryLock` succeeded, or whether it got the lock before a context ended, can't be stated with a contract. Return the unlock func instead of the bool, as in `func (r *R) tryLock() (unlock func(), ok bool)`, which returns `r.mu.Unlock, true` on success and `nil, false` otherwise. Callers write `unlock, ok := r.tryLock(); if !ok { return }; defer unlock()`. A function may return holding a lock along with a func that releases it, and a closure returned that way is checked as starting with the lock held.
+- **A constructor that returns a value whose own method releases the lock later**, such as a prepared operation with a `release` method, can't be stated either. Return the release func beside the value, as in `func (r *R) Prepare() (*Prepared, func(), error)`.
+- **A lock looked up twice**, such as `lockFor(id).Lock()` and later `lockFor(id).Unlock()`, names two locks, because the checker can't tell the two calls return the same mutex. Keep the mutex in a variable and lock and unlock through it, or return its `Unlock`.
+- **Tests that hold a lock to simulate a busy value** are checked like any other function. Release the lock in the test itself, with `defer mu.Unlock()` or an explicit `Unlock`. A lock left for `t.Cleanup` to release is reported, since the checker can't see that the cleanup runs it.
+- **A lock handed to a callback or another goroutine that releases it later**, such as a stream whose callback unlocks when it finishes, or `mu.Unlock` passed as an argument, can't be followed. If the function that locks can't also unlock, mark it `Trusted` with the reason and list it in your summary.
+
+These shapes already check out, so leave them alone: `TryLock` in an `if`, unlocking in a deferred closure, a closure such as `abort := func() { mu.Unlock(); ... }` called on early returns, returning `mu.Unlock` or a closure that unlocks, and locking through a package-level pointer.
 
 ## Assume and Trusted need a human
 
@@ -84,7 +99,7 @@ The messages say what failed; these are the common ones and what usually fixes t
 - `calls F without holding mu`: F's `Holds` isn't met at this call.
 - `locks a (level 2) while holding b (level 1); take locks from the highest level to the lowest`, and `calls F, which may acquire a lock of level N, while holding ...`: locks taken out of order. This is usually a real deadlock risk; report it, unless the levels you assigned are wrong.
 - `calls through an unknown target while holding mu (level N), which may acquire any lock`: an interface or func-value call under a leveled lock. Give the target a `Method` or `Func` contract with `NoLock`, which lets it block but not take a leveled lock (`NoBlock` also works when it never waits), or move the call outside the lock.
-- `may return holding mu` and `unlocks mu, which it doesn't hold`: lock balance. Lock wrappers need `Acquires` or `Releases`.
+- `may return holding mu` and `unlocks mu, which it doesn't hold`: lock balance. Usually a lock helper that needs a contract or one of the shapes in [Lock helpers](#lock-helpers); otherwise a real leak or double unlock.
 
 ## Known limits that cause findings on correct code
 
@@ -96,7 +111,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
 - A function with `Ensures` can't use `defer`.
 - A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` and convert inside the loop, as in `for i := range numSlots { use(Slot(i)) }`, where the bound proves the conversion.
-- Locks passed as `sync.Locker` are refused in packages that import `constrain`. A function that locks and returns a func that unlocks passes, but nothing checks that its caller calls that func.
+- Locks passed as `sync.Locker` are refused in packages that import `constrain`. A function that locks and returns a func that unlocks passes, but nothing checks that its caller calls that func. A lock handed to a callback, a goroutine or a value's method to release later can't be followed.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
 - `Cancelable` takes calls through interfaces and func values not to wait, and follows a context only through local values, so a context kept in a struct field doesn't count as the parameter even when it is the same one. Pass it as a parameter instead.
 - A value to release that is stored anywhere, captured by a closure that isn't a deferred one, or passed through a func value or interface method counts as handed on, so nothing checks it after that.
