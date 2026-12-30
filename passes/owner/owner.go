@@ -22,6 +22,7 @@ package owner
 import (
 	"cmp"
 	"fmt"
+	"go/ast"
 	"go/token"
 	"go/types"
 	"slices"
@@ -75,6 +76,8 @@ type checker struct {
 type finding struct {
 	pos token.Pos
 	msg string
+	// clone is the call whose view a fix would copy, or NoPos.
+	clone token.Pos
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -90,17 +93,82 @@ func run(pass *analysis.Pass) (any, error) {
 		c.function(fn)
 	}
 	slices.SortFunc(c.out, func(a, b finding) int { return cmp.Compare(a.pos, b.pos) })
+	fixed := map[token.Pos]bool{}
 	for i, f := range c.out {
 		if i > 0 && f == c.out[i-1] {
 			continue
 		}
-		pass.Reportf(f.pos, "%s", f.msg)
+		d := analysis.Diagnostic{Pos: f.pos, Message: f.msg}
+		if f.clone.IsValid() && !fixed[f.clone] {
+			fixed[f.clone] = true // one fix per view, on its first finding
+			d.SuggestedFixes = c.cloneFix(f.clone)
+		}
+		pass.Report(d)
 	}
 	return nil, nil
 }
 
 func (c *checker) reportf(pos token.Pos, format string, args ...any) {
-	c.out = append(c.out, finding{pos, fmt.Sprintf(format, args...)})
+	c.out = append(c.out, finding{pos, fmt.Sprintf(format, args...), token.NoPos})
+}
+
+// cloneFix suggests copying the view that the call at lparen returns, as in
+// bytes.Clone(sc.Bytes()), which is right whether or not the finding is: a
+// copy stays valid. It adds the bytes import when the file lacks it.
+func (c *checker) cloneFix(lparen token.Pos) []analysis.SuggestedFix {
+	var file *ast.File
+	for _, f := range c.pass.Files {
+		if f.FileStart <= lparen && lparen < f.FileEnd {
+			file = f
+		}
+	}
+	if file == nil {
+		return nil
+	}
+	var call *ast.CallExpr
+	ast.Inspect(file, func(n ast.Node) bool {
+		if x, ok := n.(*ast.CallExpr); ok && x.Lparen == lparen {
+			call = x
+		}
+		return call == nil
+	})
+	if call == nil {
+		return nil
+	}
+	edits := []analysis.TextEdit{
+		{Pos: call.Pos(), End: call.Pos(), NewText: []byte("bytes.Clone(")},
+		{Pos: call.End(), End: call.End(), NewText: []byte(")")},
+	}
+	// bytes must name the bytes package at the call, or nothing, in which
+	// case the fix imports it.
+	imported := false
+	if scope := c.pass.Pkg.Scope().Innermost(lparen); scope != nil {
+		if _, obj := scope.LookupParent("bytes", lparen); obj != nil {
+			pn, ok := obj.(*types.PkgName)
+			if !ok || pn.Imported().Path() != "bytes" {
+				return nil
+			}
+			imported = true
+		}
+	}
+	if !imported {
+		var decl *ast.GenDecl
+		for _, d := range file.Decls {
+			if g, ok := d.(*ast.GenDecl); ok && g.Tok == token.IMPORT {
+				decl = g
+				break
+			}
+		}
+		switch {
+		case decl == nil:
+			edits = append(edits, analysis.TextEdit{Pos: file.Name.End(), End: file.Name.End(), NewText: []byte("\n\nimport \"bytes\"")})
+		case decl.Lparen.IsValid():
+			edits = append(edits, analysis.TextEdit{Pos: decl.Lparen + 1, End: decl.Lparen + 1, NewText: []byte("\n\t\"bytes\"")})
+		default:
+			edits = append(edits, analysis.TextEdit{Pos: decl.Pos(), End: decl.Pos(), NewText: []byte("import \"bytes\"\n")})
+		}
+	}
+	return []analysis.SuggestedFix{{Message: "Copy the view with bytes.Clone", TextEdits: edits}}
 }
 
 // callee returns the function a call reaches, statically or through an
@@ -430,6 +498,10 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 	}
 	lender := key(arg(&call.Call, 0))
 	set := aliases(views...)
+	clone := token.NoPos
+	if len(views) == 1 && views[0] == ssa.Value(call) && types.Identical(call.Type(), types.NewSlice(types.Typ[types.Byte])) {
+		clone = call.Pos()
+	}
 	ownBorrowed := false
 	if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
 		ownBorrowed = c.borrowed(obj)
@@ -466,7 +538,7 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 			if _, ret := r.(*ssa.Return); ret && fn.Signature.Recv() == nil {
 				what = "returns" // only a method can declare Borrowed
 			}
-			c.reportf(at(r, call.Pos()), "%s a view from %s, which is valid only until %s changes; copy what it keeps, as with bytes.Clone", what, f.Name(), recvName(call))
+			c.out = append(c.out, finding{at(r, call.Pos()), fmt.Sprintf("%s a view from %s, which is valid only until %s changes; copy what it keeps, as with bytes.Clone", what, f.Name(), recvName(call)), clone})
 		}
 	}
 	first := token.NoPos
@@ -484,7 +556,7 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 		return changed || c.changesAny(instr, lenders)
 	})
 	if first.IsValid() {
-		c.reportf(first, "uses a view from %s at line %d after a call that may change %s", f.Name(), line(c.pass, call.Pos()), recvName(call))
+		c.out = append(c.out, finding{first, fmt.Sprintf("uses a view from %s at line %d after a call that may change %s", f.Name(), line(c.pass, call.Pos()), recvName(call)), clone})
 	}
 }
 

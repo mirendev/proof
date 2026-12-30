@@ -95,6 +95,12 @@ go vet -vettool="$bin/proofvet" -checked="$(go list -m)/..." ./...
 
 Add `-release`, `-locks`, `-owner` or `-fails` to run only that check, as in `go vet -vettool="$bin/proofvet" -release -checked=example.com/first/... ./...`. Your module doesn't need to require Proof for this.
 
+Some findings carry a fix that is safe to apply even when the finding is wrong: a leaked file, `database/sql` handle or network connection gets `defer x.Close()` after its error check, and a kept view gets copied with `bytes.Clone`. `go fix` applies them, and `-diff` shows them first:
+
+```sh
+go fix -fixtool="$bin/proofvet" -release -owner -checked="$(go list -m)/..." -diff ./...
+```
+
 ## Use Proof with a coding agent
 
 Proof ships with an agent workflow guide in [`doc/agents.md`](doc/agents.md) that covers how to choose contracts, handle findings, avoid common prover pitfalls, and surface real bugs instead of suppressing them.

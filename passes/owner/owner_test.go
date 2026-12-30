@@ -12,3 +12,7 @@ import (
 func Test(t *testing.T) {
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), owner.Analyzer, "ownerdep", "owner")
 }
+
+func TestCloneFix(t *testing.T) {
+	analysistest.RunWithSuggestedFixes(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), owner.Analyzer, "ownerfix")
+}
