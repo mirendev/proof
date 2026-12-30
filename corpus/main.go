@@ -15,11 +15,11 @@
 //
 // The corpus can't catch a false proof, which shows up as a missing finding.
 // With -mutate it looks for them: it runs the probe, takes functions that
-// prove, makes edits that must break a proof, such as indexing one past the
+// prove, makes edits that may break a proof, such as indexing one past the
 // checked bound or disabling a guard, and checks that each edit, a mutant,
-// gets a finding in its function. A mutant that survives is either
-// equivalent to the original, as when the code has slack, or a false proof,
-// and a person decides which. The baseline lists the survivors.
+// gets a finding in its function. Review survivors for false proofs. An edit
+// can stay in bounds or expose a panic in a callee whose own probe contract
+// already fails. The baseline lists the survivors.
 //
 // It exits 1 when a package fails to analyze, such as on a panic, or when the
 // findings differ from the baseline.

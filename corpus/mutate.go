@@ -81,9 +81,12 @@ func runMutants(tool string, mods []string) {
 	failed := false
 	for _, mod := range selected {
 		start := time.Now()
-		pkgs, _, err := packages(mod)
+		pkgs, skipped, err := packages(mod)
 		if err != nil {
 			fail(err)
+		}
+		if skipped > 0 {
+			fmt.Printf("    %s: %d packages skipped loading tests\n", mod, skipped)
 		}
 		r := vet(tool, pkgs)
 		for _, f := range r.failures {
@@ -158,17 +161,21 @@ func workspace(work string, mods []string) (map[string]string, error) {
 			roots[mod] = filepath.Join(strings.TrimSpace(string(out)), "src")
 			continue
 		}
-		out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}", mod).Output()
+		out, err := exec.Command("go", "list", "-m", "-f", "{{.Dir}}\n{{.GoMod}}", mod).Output()
 		if err != nil {
 			return nil, fmt.Errorf("go list -m %s: %v", mod, err)
 		}
+		src, manifest, _ := strings.Cut(strings.TrimSpace(string(out)), "\n")
 		dst := filepath.Join(work, "m", strconv.Itoa(i))
 		if err := os.MkdirAll(filepath.Dir(dst), 0o755); err != nil {
 			return nil, err
 		}
 		for _, args := range [][]string{
-			{"cp", "-r", strings.TrimSpace(string(out)), dst},
+			{"cp", "-r", src, dst},
 			{"chmod", "-R", "u+w", dst},
+			// For pre-module releases Go synthesizes go.mod in its cache.
+			// A local replacement needs that file in the source tree.
+			{"cp", manifest, filepath.Join(dst, "go.mod")},
 		} {
 			if out, err := exec.Command(args[0], args[1:]...).CombinedOutput(); err != nil {
 				return nil, fmt.Errorf("%s: %v: %s", strings.Join(args, " "), err, out)
