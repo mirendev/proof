@@ -16,11 +16,12 @@
 // The pass infers, for every function in every package, which results hand
 // the caller a value to release and which parameters it releases, and
 // exports them as facts. It reports only in packages that import
-// constrain, as lock balance does.
+// constrain or match -checked, as lock balance does.
 package release
 
 import (
 	"fmt"
+	"go/ast"
 	"go/token"
 	"go/types"
 	"reflect"
@@ -29,6 +30,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
@@ -641,8 +643,17 @@ func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bo
 				if s.held && !s.deferred {
 					leaked = true
 					if report && !reported[ret.Pos()] {
+						// One fix per value, on its first leak.
+						var fixes []analysis.SuggestedFix
+						if len(reported) == 0 {
+							fixes = c.deferFix(o)
+						}
 						reported[ret.Pos()] = true
-						c.pass.Reportf(c.pos(ret, fn), "Release: returns without releasing %s; call %s, or defer it", o.desc, methodsText(o.res))
+						c.pass.Report(analysis.Diagnostic{
+							Pos:            c.pos(ret, fn),
+							Message:        fmt.Sprintf("Release: returns without releasing %s; call %s, or defer it", o.desc, methodsText(o.res)),
+							SuggestedFixes: fixes,
+						})
 					}
 				}
 				continue
@@ -929,6 +940,110 @@ func methodsText(r *resource) string {
 }
 
 // pos finds a position for an instruction, falling back to fn's.
+// deferFix suggests deferring Close right after o is made: after the
+// if err != nil { return ... } that follows the call, after the call when it
+// returns no error, or first in the body of if x, err := f(); err == nil.
+// It suggests one only for standard library values whose release is Close,
+// which a second Close leaves alone, so the fix is safe where the code also
+// closes it on some paths. It suggests none inside a loop, where a defer
+// would hold every value until the function returns.
+func (c *checker) deferFix(o *obligation) []analysis.SuggestedFix {
+	if o.site == nil || !slices.Equal(stdReleases[o.res.name], []string{"Close"}) {
+		return nil
+	}
+	idx := 0
+	if e, ok := o.val.(*ssa.Extract); ok {
+		idx = e.Index
+	}
+	pos := o.site.Pos()
+	var file *ast.File
+	for _, f := range c.pass.Files {
+		if f.FileStart <= pos && pos < f.FileEnd {
+			file = f
+		}
+	}
+	if file == nil || !pos.IsValid() {
+		return nil
+	}
+	path, _ := astutil.PathEnclosingInterval(file, pos, pos)
+	var assign *ast.AssignStmt
+	var parent ast.Node
+scan:
+	for i, n := range path {
+		switch n := n.(type) {
+		case *ast.ForStmt, *ast.RangeStmt:
+			return nil
+		case *ast.FuncDecl, *ast.FuncLit:
+			break scan
+		case *ast.AssignStmt:
+			if assign == nil && i+1 < len(path) {
+				assign, parent = n, path[i+1]
+			}
+		}
+	}
+	if assign == nil || len(assign.Rhs) != 1 || idx >= len(assign.Lhs) || ast.Unparen(assign.Rhs[0]).Pos() > pos || pos >= assign.Rhs[0].End() {
+		return nil
+	}
+	name, ok := assign.Lhs[idx].(*ast.Ident)
+	if !ok || name.Name == "_" {
+		return nil
+	}
+	errName := ""
+	for i, l := range assign.Lhs {
+		if id, ok := l.(*ast.Ident); ok && i != idx && c.pass.TypesInfo.TypeOf(l) != nil && types.Identical(c.pass.TypesInfo.TypeOf(l), types.Universe.Lookup("error").Type()) {
+			errName = id.Name
+		}
+	}
+	text := "defer " + name.Name + ".Close()"
+	indent := func(n ast.Node) string {
+		return strings.Repeat("\t", c.pass.Fset.Position(n.Pos()).Column-1)
+	}
+	isErrTest := func(e ast.Expr, op token.Token) bool {
+		b, ok := ast.Unparen(e).(*ast.BinaryExpr)
+		if !ok || b.Op != op {
+			return false
+		}
+		x, ok1 := b.X.(*ast.Ident)
+		y, ok2 := b.Y.(*ast.Ident)
+		return ok1 && ok2 && x.Name == errName && y.Name == "nil"
+	}
+	fix := func(at token.Pos, newText string) []analysis.SuggestedFix {
+		return []analysis.SuggestedFix{{
+			Message:   "Defer " + name.Name + ".Close()",
+			TextEdits: []analysis.TextEdit{{Pos: at, End: at, NewText: []byte(newText)}},
+		}}
+	}
+	if ifs, ok := parent.(*ast.IfStmt); ok && ifs.Init == assign {
+		if errName == "" || !isErrTest(ifs.Cond, token.EQL) || len(ifs.Body.List) == 0 {
+			return nil
+		}
+		return fix(ifs.Body.Lbrace+1, "\n"+indent(ifs.Body.List[0])+text)
+	}
+	block, ok := parent.(*ast.BlockStmt)
+	if !ok {
+		return nil
+	}
+	i := slices.Index(block.List, ast.Stmt(assign))
+	if i < 0 {
+		return nil
+	}
+	after := ast.Stmt(assign)
+	if errName != "" {
+		if i+1 >= len(block.List) {
+			return nil
+		}
+		ifs, ok := block.List[i+1].(*ast.IfStmt)
+		if !ok || ifs.Init != nil || ifs.Else != nil || !isErrTest(ifs.Cond, token.NEQ) || len(ifs.Body.List) == 0 {
+			return nil
+		}
+		if _, ret := ifs.Body.List[len(ifs.Body.List)-1].(*ast.ReturnStmt); !ret {
+			return nil
+		}
+		after = ifs
+	}
+	return fix(after.End(), "\n"+indent(assign)+text)
+}
+
 func (c *checker) pos(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	if p := instr.Pos(); p.IsValid() {
 		return p

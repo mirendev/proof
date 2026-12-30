@@ -20,3 +20,7 @@ func TestChecked(t *testing.T) {
 	t.Cleanup(func() { contract.Checked = "" })
 	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), release.Analyzer, "optin", "optin/sub", "optout")
 }
+
+func TestDeferFix(t *testing.T) {
+	analysistest.RunWithSuggestedFixes(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), release.Analyzer, "releasefix")
+}
