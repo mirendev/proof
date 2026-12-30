@@ -993,3 +993,53 @@ func (ca *Cache) lockSometimes(x bool) func() {
 	ca.mu.Lock()
 	return unlock
 }
+
+// A deferred closure that unlocks releases the lock on every return, and
+// starts holding it.
+func (ca *Cache) DeferClosure(x bool) int {
+	ca.mu.Lock()
+	changed := false
+	defer func() {
+		if changed {
+			ca.m = nil
+		}
+		ca.mu.Unlock()
+	}()
+	if x {
+		return 0
+	}
+	changed = true
+	return len(ca.m)
+}
+
+func DeferGlobalClosure(x bool) {
+	global.Lock()
+	defer func() { global.Unlock() }()
+	if x {
+		return
+	}
+}
+
+func (ca *Cache) DeferClosureNoUnlock(x bool) {
+	ca.mu.Lock()
+	defer func() {}()
+	if x {
+		return // want `may return holding ca.mu`
+	}
+	ca.mu.Unlock()
+}
+
+func (ca *Cache) DeferClosureSomePaths(x bool) {
+	ca.mu.Lock()
+	defer func() {
+		if x {
+			ca.mu.Unlock()
+		}
+	}() // want `may return holding ca.mu`
+}
+
+func (ca *Cache) DeferClosureUnheld() {
+	defer func() {
+		ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
+	}()
+}

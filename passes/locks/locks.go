@@ -118,9 +118,9 @@ type checker struct {
 	// inherit holds, for a closure passed only to a Scoped parameter, the
 	// locks its creator holds at that call, in the closure's own terms.
 	inherit map[*ssa.Function]map[lock]mode
-	// releases holds, for a closure that its creator returns to hand off
-	// locks it holds, those locks in the closure's own terms. The closure
-	// starts holding them and must release them.
+	// releases holds, for a closure that its creator returns or defers to
+	// hand off locks it holds, those locks in the closure's own terms. The
+	// closure starts holding them and must release them.
 	releases map[*ssa.Function]map[lock]mode
 	// contracts is whether the package imports constrain. Without it there
 	// is no way to state a lock handoff, such as a helper that locks for
@@ -1034,6 +1034,13 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		if op == "Unlock" {
 			s.deferred[l] = true
 		}
+		// A deferred closure that unlocks, as in defer func() { mu.Unlock() }().
+		// The closure is checked as starting with the lock held.
+		if len(common.Args) == 0 && !common.IsInvoke() {
+			for l := range c.releasedBy(common.Value, *s, report != nil) {
+				s.deferred[l] = true
+			}
+		}
 		for _, h := range reqs {
 			if l, ok := reqLock(h); ok && h.Kind == contract.LockReleases {
 				s.deferred[l] = true
@@ -1189,9 +1196,7 @@ func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report 
 }
 
 // handOff returns the locks that a return hands to its caller along with a
-// func that releases them: a method value such as mu.Unlock, or of a method
-// whose contract Releases the lock, or a closure that unlocks a lock it
-// captures or a package variable, as in
+// func that releases them, as in
 //
 //	mu.Lock()
 //	return func() { mu.Unlock() }
@@ -1208,55 +1213,70 @@ func (c *checker) handOff(r *ssa.Return, s state) map[lock]bool {
 			}
 			v = ct.X
 		}
-		// A func literal that captures nothing is its function.
-		mc, ok := v.(*ssa.MakeClosure)
-		if !ok {
-			fn, ok := v.(*ssa.Function)
-			if !ok || fn.Parent() == nil {
-				continue
-			}
-			mc = &ssa.MakeClosure{Fn: fn}
-		}
-		fn := mc.Fn.(*ssa.Function)
-		if strings.HasSuffix(fn.Name(), "$bound") && len(mc.Bindings) == 1 {
-			// The wrapper's object is the method it binds.
-			for _, l := range c.released(&ssa.CallCommon{Value: fn, Args: mc.Bindings}) {
-				if s.must[l] != 0 {
-					out[l] = true
-				}
-			}
-			continue
-		}
-		got := map[lock]mode{}
-		for l, m := range s.must {
-			base, ok := l.base, false
-			if _, global := base.(*ssa.Global); !global {
-				if base, ok = c.captured(mc, l.base); !ok {
-					continue
-				}
-			}
-			cl := lock{base, l.path}
-			if !c.unlocks(fn, cl) {
-				continue
-			}
-			if _, ok := c.info[cl]; !ok {
-				c.info[cl] = c.info[l]
-			}
-			got[cl] = m
+		for l := range c.releasedBy(v, s, true) {
 			out[l] = true
 		}
-		// The closure holds what every return that hands it on held.
-		if old, seen := c.releases[fn]; seen {
-			for l, m := range got {
-				if n, ok := old[l]; ok {
-					got[l] = min(m, n)
-				} else {
-					delete(got, l)
-				}
+	}
+	return out
+}
+
+// releasedBy returns the locks held in s that the func value v releases when
+// called: a method value such as mu.Unlock, or of a method whose contract
+// Releases the lock, or a closure that unlocks a lock it captures or a
+// package variable. When record is set, a closure is noted to start holding
+// those locks, and to start holding only what every such use handed it.
+func (c *checker) releasedBy(v ssa.Value, s state, record bool) map[lock]bool {
+	out := map[lock]bool{}
+	// A func literal that captures nothing is its function.
+	mc, ok := v.(*ssa.MakeClosure)
+	if !ok {
+		fn, ok := v.(*ssa.Function)
+		if !ok || fn.Parent() == nil {
+			return out
+		}
+		mc = &ssa.MakeClosure{Fn: fn}
+	}
+	fn := mc.Fn.(*ssa.Function)
+	if strings.HasSuffix(fn.Name(), "$bound") && len(mc.Bindings) == 1 {
+		// The wrapper's object is the method it binds.
+		for _, l := range c.released(&ssa.CallCommon{Value: fn, Args: mc.Bindings}) {
+			if s.must[l] != 0 {
+				out[l] = true
 			}
 		}
-		c.releases[fn] = got
+		return out
 	}
+	got := map[lock]mode{}
+	for l, m := range s.must {
+		base, ok := l.base, false
+		if _, global := base.(*ssa.Global); !global {
+			if base, ok = c.captured(mc, l.base); !ok {
+				continue
+			}
+		}
+		cl := lock{base, l.path}
+		if !c.unlocks(fn, cl) {
+			continue
+		}
+		if _, ok := c.info[cl]; !ok {
+			c.info[cl] = c.info[l]
+		}
+		got[cl] = m
+		out[l] = true
+	}
+	if !record {
+		return out
+	}
+	if old, seen := c.releases[fn]; seen {
+		for l, m := range got {
+			if n, ok := old[l]; ok {
+				got[l] = min(m, n)
+			} else {
+				delete(got, l)
+			}
+		}
+	}
+	c.releases[fn] = got
 	return out
 }
 

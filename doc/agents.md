@@ -96,7 +96,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 - Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
 - A function with `Ensures` can't use `defer`.
 - A loop counter of a refined type is checked after its last increment too, so `for i := Slot(0); i < numSlots; i++` is flagged when `numSlots` is just past the range. Count in `int` and convert inside the loop, as in `for i := range numSlots { use(Slot(i)) }`, where the bound proves the conversion.
-- Locks passed as `sync.Locker` and `defer func() { mu.Unlock() }()` are refused in packages that import `constrain`. A function that locks and returns a func that unlocks passes, but nothing checks that its caller calls that func.
+- Locks passed as `sync.Locker` are refused in packages that import `constrain`. A function that locks and returns a func that unlocks passes, but nothing checks that its caller calls that func.
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model.
 - `Cancelable` takes calls through interfaces and func values not to wait, and follows a context only through local values, so a context kept in a struct field doesn't count as the parameter even when it is the same one. Pass it as a parameter instead.
 - A value to release that is stored anywhere, captured by a closure that isn't a deferred one, or passed through a func value or interface method counts as handed on, so nothing checks it after that.
