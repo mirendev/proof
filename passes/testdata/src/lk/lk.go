@@ -1043,3 +1043,35 @@ func (ca *Cache) DeferClosureUnheld() {
 		ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
 	}()
 }
+
+// A lock reached through a value without a source name is named by the
+// receiver of its first Lock or Unlock, not by the SSA value.
+func findCache(m map[string]*Cache, k string) (*Cache, bool) {
+	ca, ok := m[k]
+	return ca, ok
+}
+
+func NameExtract(m map[string]*Cache) {
+	ca, _ := findCache(m, "a")
+	ca.mu.Lock()
+} // want `may return holding ca.mu`
+
+func NameAssert(v any) {
+	mu := v.(*sync.Mutex)
+	mu.Lock()
+} // want `may return holding mu`
+
+func NameIndex(m map[string]*Cache, k string) {
+	m[k].mu.Lock()
+} // want `may return holding m\[k\].mu`
+
+func NameCall(m map[string]*Cache) {
+	firstCache(m).mu.Unlock() // want `unlocks firstCache\(m\).mu, which it doesn't hold`
+}
+
+func firstCache(m map[string]*Cache) *Cache { return m["a"] }
+
+func NameLiteral() {
+	ca := &Cache{}
+	ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
+}

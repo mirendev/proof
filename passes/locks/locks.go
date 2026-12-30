@@ -22,6 +22,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ast/astutil"
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
@@ -67,6 +68,9 @@ type lock struct {
 type lockInfo struct {
 	level int // -1 if unleveled
 	name  string
+	// named is whether name comes from the source. When it doesn't, the
+	// first Lock or Unlock call on the lock names it by its receiver.
+	named bool
 }
 
 type state struct {
@@ -542,7 +546,7 @@ func (c *checker) lockAt(base ssa.Value, path []int) lock {
 	if _, ok := c.info[l]; ok {
 		return l
 	}
-	info := lockInfo{level: -1, name: describe(base, path)}
+	info := lockInfo{level: -1, name: describe(base, path), named: sourceName(base) != ""}
 	ts := structs(base, path)
 	for k := range path {
 		if k >= len(ts) {
@@ -558,6 +562,41 @@ func (c *checker) lockAt(base ssa.Value, path []int) lock {
 	}
 	c.info[l] = info
 	return l
+}
+
+// nameAt names l, when its name doesn't come from the source, by the receiver
+// of the Lock, Unlock or TryLock call at pos, such as rt.mu in rt.mu.Unlock(),
+// instead of the SSA value it was reached through.
+func (c *checker) nameAt(l lock, pos token.Pos) {
+	info := c.info[l]
+	if info.named || !pos.IsValid() {
+		return
+	}
+	for _, f := range c.pass.Files {
+		if pos < f.FileStart || pos >= f.FileEnd {
+			continue
+		}
+		path, _ := astutil.PathEnclosingInterval(f, pos, pos)
+		for _, n := range path {
+			var call *ast.CallExpr
+			switch n := n.(type) {
+			case *ast.CallExpr:
+				call = n
+			case *ast.DeferStmt:
+				call = n.Call
+			case *ast.GoStmt:
+				call = n.Call
+			}
+			if call == nil {
+				continue
+			}
+			if sel, ok := ast.Unparen(call.Fun).(*ast.SelectorExpr); ok {
+				info.name, info.named = types.ExprString(sel.X), true
+				c.info[l] = info
+			}
+			return
+		}
+	}
 }
 
 func describe(base ssa.Value, path []int) string {
@@ -588,6 +627,9 @@ func sourceName(v ssa.Value) string {
 	case *ssa.Phi:
 		return x.Comment
 	case *ssa.Alloc:
+		if x.Comment == "complit" {
+			return "" // a composite literal, not a variable
+		}
 		return x.Comment
 	case *ssa.UnOp:
 		if x.Op != token.MUL {
@@ -981,6 +1023,7 @@ func (c *checker) tried(p, b *ssa.BasicBlock, s state) state {
 		return s
 	}
 	l := c.lockAt(c.fieldPath(arg))
+	c.nameAt(l, call.Pos())
 	s = s.clone()
 	s.must[l] = write
 	if op == "TryRLock" {
@@ -1017,6 +1060,7 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 	if op != "" {
 		base, path := c.fieldPath(arg)
 		l = c.lockAt(base, path)
+		c.nameAt(l, call.Pos())
 	}
 	ct := c.contractOf(common)
 	var reqs []contract.LockReq
