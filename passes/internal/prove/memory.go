@@ -93,7 +93,10 @@ func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 	if len(seg) == 0 && ver == immutable {
 		return base
 	}
-	if b := base.m; b != nil {
+	// Keep an indexed element as the base: its index is part of its
+	// identity, not a field in seg. Flattening it would equate a[i].x
+	// and a[j].x even when i and j differ.
+	if b := base.m; b != nil && b.path != "[]" {
 		if _, ok := b.typ.Underlying().(*types.Struct); ok {
 			// A field of a struct that was read from memory is a longer
 			// path in the same read.

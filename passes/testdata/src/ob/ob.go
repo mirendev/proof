@@ -527,6 +527,16 @@ func RepeatedIndexRead(b []byte, i int) byte {
 	return b[i] + 1
 }
 
+// Distinct elements can have different fields. The comparison can succeed
+// even when j is the last index, as in an insertion sort of [2, 1].
+func AdjacentFields(t []struct{ next int }, j int) int {
+	constrain.NoPanic()
+	if j > 0 && j < len(t) && t[j-1].next > t[j].next {
+		return t[j+1].next // want "cannot prove the index is in range"
+	}
+	return 0
+}
+
 // Remainder-quotient bounds prove filter[b/64] when len(filter)*64 cannot wrap.
 func BloomProbe(filter []uint64, h uint64) bool {
 	constrain.NoPanic()
