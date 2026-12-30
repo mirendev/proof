@@ -856,3 +856,140 @@ func BadFsync(c *Counter, h Hook, ca *Cache) { // want BadFsync:`max=2 unknown=t
 	h.Fire() // want `NoLock: calls \(lk.Hook\).Fire, which may acquire any lock`
 	go c.Inc()
 }
+
+// TryLock holds the lock only where it returned true.
+func (ca *Cache) TryWrite() bool {
+	if !ca.mu.TryLock() {
+		return false
+	}
+	ca.m = nil
+	ca.mu.Unlock()
+	return true
+}
+
+func (ca *Cache) TryStored() {
+	ok := ca.mu.TryLock()
+	if ok {
+		ca.m = nil
+		ca.mu.Unlock()
+	}
+}
+
+func (ca *Cache) TryAnd(x bool) {
+	if x && ca.mu.TryLock() {
+		defer ca.mu.Unlock()
+		ca.m = nil
+	}
+}
+
+func (ca *Cache) TryRead() int {
+	if !ca.mu.TryRLock() {
+		return 0
+	}
+	defer ca.mu.RUnlock()
+	ca.m = nil // want `writes ca.m holding only a read lock on ca.mu`
+	return len(ca.m)
+}
+
+func (ca *Cache) TryFailed() {
+	if !ca.mu.TryLock() {
+		ca.m = nil     // want `writes ca.m without holding ca.mu`
+		ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
+	}
+} // want `may return holding ca.mu`
+
+func (ca *Cache) TryLeak() {
+	if ca.mu.TryLock() {
+		return // want `may return holding ca.mu`
+	}
+}
+
+// A TryLock never waits, so taking one out of level order can't deadlock.
+func TryOrder(k *Bank, c *Counter) { // want TryOrder:`max=2`
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if k.mu.TryLock() {
+		k.total++
+		k.mu.Unlock()
+	}
+}
+
+// A function may return holding a lock along with a func that releases it.
+func (ca *Cache) lockClosure() func() {
+	ca.mu.Lock()
+	return func() {
+		ca.m = nil // the closure starts holding ca.mu
+		ca.mu.Unlock()
+	}
+}
+
+func (ca *Cache) lockMethodValue() func() {
+	ca.mu.Lock()
+	return ca.mu.Unlock
+}
+
+func (ca *Cache) rlockMethodValue() func() {
+	ca.mu.RLock()
+	return ca.mu.RUnlock
+}
+
+func (ca *Cache) lockWrapperValue() func() {
+	ca.RLock()
+	return ca.RUnlock
+}
+
+func (ca *Cache) lockDeferred(x bool) (func(), error) {
+	ca.mu.Lock()
+	if x {
+		ca.mu.Unlock()
+		return nil, nil
+	}
+	return func() {
+		defer ca.mu.Unlock()
+		ca.m = nil
+	}, nil
+}
+
+func lockGlobal() func() {
+	global.Lock()
+	return func() { global.Unlock() }
+}
+
+func (ca *Cache) UseLockHelpers() { // want UseLockHelpers:`unknown=true`
+	unlock := ca.lockClosure()
+	unlock()
+	ca.lockMethodValue()()
+	defer lockGlobal()()
+}
+
+func (ca *Cache) lockNoRelease() func() {
+	ca.mu.Lock()
+	return func() {} // want `may return holding ca.mu`
+}
+
+func (ca *Cache) lockSomePaths() func(bool) {
+	ca.mu.Lock()
+	return func(x bool) {
+		if x {
+			ca.mu.Unlock()
+		}
+	} // want `may return holding ca.mu`
+}
+
+func (ca *Cache) lockMaybe(x bool) func() {
+	if x {
+		ca.mu.Lock()
+	}
+	return ca.mu.Unlock // want `may return holding ca.mu`
+}
+
+func (ca *Cache) lockSometimes(x bool) func() {
+	unlock := func() {
+		ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
+	}
+	if x {
+		return unlock
+	}
+	ca.mu.Lock()
+	return unlock
+}

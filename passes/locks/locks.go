@@ -118,6 +118,10 @@ type checker struct {
 	// inherit holds, for a closure passed only to a Scoped parameter, the
 	// locks its creator holds at that call, in the closure's own terms.
 	inherit map[*ssa.Function]map[lock]mode
+	// releases holds, for a closure that its creator returns to hand off
+	// locks it holds, those locks in the closure's own terms. The closure
+	// starts holding them and must release them.
+	releases map[*ssa.Function]map[lock]mode
 	// contracts is whether the package imports constrain. Without it there
 	// is no way to state a lock handoff, such as a helper that locks for
 	// its caller, so lock balance isn't checked.
@@ -145,6 +149,7 @@ func run(pass *analysis.Pass) (any, error) {
 		info:      map[lock]lockInfo{},
 		summaries: map[*ssa.Function]*Acquires{},
 		inherit:   map[*ssa.Function]map[lock]mode{},
+		releases:  map[*ssa.Function]map[lock]mode{},
 		loads:     map[loadKey]ssa.Value{},
 		stored:    map[*ssa.Function]map[*types.Var]bool{},
 	}
@@ -619,6 +624,10 @@ func lockOp(common *ssa.CallCommon) (op string, l ssa.Value) {
 		return "Lock", common.Args[0]
 	case "(*sync.RWMutex).RLock":
 		return "RLock", common.Args[0]
+	case "(*sync.Mutex).TryLock", "(*sync.RWMutex).TryLock":
+		return "TryLock", common.Args[0]
+	case "(*sync.RWMutex).TryRLock":
+		return "TryRLock", common.Args[0]
 	case "(*sync.Mutex).Unlock", "(*sync.RWMutex).Unlock", "(*sync.RWMutex).RUnlock":
 		return "Unlock", common.Args[0]
 	}
@@ -856,6 +865,10 @@ func (c *checker) check(fn *ssa.Function) {
 		entry.may[l] = true
 		exit[l] = reqInfo{m, contract.LockHolds}
 	}
+	for l, m := range c.releases[fn] {
+		entry.must[l] = m
+		entry.may[l] = true
+	}
 	if own != nil {
 		for _, h := range own.Holds {
 			if h.Slot.Index >= len(fn.Params) {
@@ -936,6 +949,9 @@ func (c *checker) blockIn(fn *ssa.Function, b *ssa.BasicBlock, entry state, out 
 	found := false
 	for _, p := range b.Preds {
 		o, ok := out[p]
+		if ok {
+			o = c.tried(p, b, o)
+		}
 		switch {
 		case !ok:
 		case !found:
@@ -945,6 +961,33 @@ func (c *checker) blockIn(fn *ssa.Function, b *ssa.BasicBlock, entry state, out 
 		}
 	}
 	return s, found
+}
+
+// tried returns s, the state at the end of p, as it reaches b. When p ends by
+// branching on a TryLock or TryRLock and b is where it succeeded, the lock is
+// held there. A TryLock never waits, so it can't break the lock order, and
+// on the other branch nothing was taken.
+func (c *checker) tried(p, b *ssa.BasicBlock, s state) state {
+	br, ok := p.Instrs[len(p.Instrs)-1].(*ssa.If)
+	if !ok || p.Succs[0] != b || p.Succs[1] == b {
+		return s
+	}
+	call, ok := br.Cond.(*ssa.Call)
+	if !ok {
+		return s
+	}
+	op, arg := lockOp(&call.Call)
+	if op != "TryLock" && op != "TryRLock" {
+		return s
+	}
+	l := c.lockAt(c.fieldPath(arg))
+	s = s.clone()
+	s.must[l] = write
+	if op == "TryRLock" {
+		s.must[l] = read
+	}
+	s.may[l] = true
+	return s
 }
 
 type reporter func(pos token.Pos, format string, args ...any)
@@ -1014,6 +1057,8 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 		}
 		s.may[l] = true
 		return
+	case "TryLock", "TryRLock":
+		return // tried adds the lock where the call returned true
 	case "Unlock":
 		if report != nil && c.contracts && !s.may[l] {
 			report(instr.Pos(), "unlocks %s, which it doesn't hold", c.info[l].name)
@@ -1126,8 +1171,9 @@ func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report 
 		// user code, as go/token's FileSet.Iterate does.
 		return
 	}
+	handed := c.handOff(r, s)
 	for l := range s.may {
-		if _, ok := exit[l]; !ok && !s.deferred[l] {
+		if _, ok := exit[l]; !ok && !s.deferred[l] && !handed[l] {
 			report(r.Pos(), "may return holding %s", c.info[l].name)
 		}
 	}
@@ -1140,6 +1186,108 @@ func (c *checker) balance(r *ssa.Return, s state, exit map[lock]reqInfo, report 
 			report(r.Pos(), "may return without %s, %s", c.info[l].name, why)
 		}
 	}
+}
+
+// handOff returns the locks that a return hands to its caller along with a
+// func that releases them: a method value such as mu.Unlock, or of a method
+// whose contract Releases the lock, or a closure that unlocks a lock it
+// captures or a package variable, as in
+//
+//	mu.Lock()
+//	return func() { mu.Unlock() }
+//
+// The closure is then checked as starting with the lock held, so it must
+// release it on every path. Whether the caller calls the func isn't checked.
+func (c *checker) handOff(r *ssa.Return, s state) map[lock]bool {
+	out := map[lock]bool{}
+	for _, v := range r.Results {
+		for {
+			ct, ok := v.(*ssa.ChangeType)
+			if !ok {
+				break
+			}
+			v = ct.X
+		}
+		// A func literal that captures nothing is its function.
+		mc, ok := v.(*ssa.MakeClosure)
+		if !ok {
+			fn, ok := v.(*ssa.Function)
+			if !ok || fn.Parent() == nil {
+				continue
+			}
+			mc = &ssa.MakeClosure{Fn: fn}
+		}
+		fn := mc.Fn.(*ssa.Function)
+		if strings.HasSuffix(fn.Name(), "$bound") && len(mc.Bindings) == 1 {
+			// The wrapper's object is the method it binds.
+			for _, l := range c.released(&ssa.CallCommon{Value: fn, Args: mc.Bindings}) {
+				if s.must[l] != 0 {
+					out[l] = true
+				}
+			}
+			continue
+		}
+		got := map[lock]mode{}
+		for l, m := range s.must {
+			base, ok := l.base, false
+			if _, global := base.(*ssa.Global); !global {
+				if base, ok = c.captured(mc, l.base); !ok {
+					continue
+				}
+			}
+			cl := lock{base, l.path}
+			if !c.unlocks(fn, cl) {
+				continue
+			}
+			if _, ok := c.info[cl]; !ok {
+				c.info[cl] = c.info[l]
+			}
+			got[cl] = m
+			out[l] = true
+		}
+		// The closure holds what every return that hands it on held.
+		if old, seen := c.releases[fn]; seen {
+			for l, m := range got {
+				if n, ok := old[l]; ok {
+					got[l] = min(m, n)
+				} else {
+					delete(got, l)
+				}
+			}
+		}
+		c.releases[fn] = got
+	}
+	return out
+}
+
+// released returns the locks a call releases: an Unlock, or a call to a
+// function whose contract Releases a lock.
+func (c *checker) released(common *ssa.CallCommon) []lock {
+	if op, arg := lockOp(common); op == "Unlock" {
+		base, path := c.fieldPath(arg)
+		return []lock{{base, key(path)}}
+	}
+	var out []lock
+	if ct := c.contractOf(common); ct != nil {
+		for _, h := range ct.Holds {
+			if h.Kind == contract.LockReleases && h.Slot.Index < len(common.Args) {
+				out = append(out, lock{c.canon(common.Args[h.Slot.Index]), key(h.Path)})
+			}
+		}
+	}
+	return out
+}
+
+// unlocks reports whether fn releases l itself, directly or by a defer.
+func (c *checker) unlocks(fn *ssa.Function, l lock) bool {
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if call, ok := instr.(ssa.CallInstruction); ok && slices.Contains(c.released(call.Common()), l) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // passClosures records the locks that a closure inherits when it is passed to
