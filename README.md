@@ -24,10 +24,10 @@ func Last(xs []int) int {
 
 ## Install
 
-Use Go 1.27.5 or newer. In your module, pin the tools and `constrain` together. To try this in an empty directory, run `go mod init example.com/first` first. These commands use a published pre-1.0 version.
+Use Go 1.27.5 or newer. In your module, pin the tools and `constrain` together. To try this in an empty directory, run `go mod init example.com/first` first.
 
 ```sh
-version=v0.0.0-20261229223356-a4b5d653cf05
+version=v1.0.0
 go install miren.dev/proof/cmd/...@"$version"
 go get miren.dev/proof/constrain@"$version"
 bin=$(go env GOBIN)
