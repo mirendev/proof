@@ -1,6 +1,6 @@
 # proof
 
-proof is a prototype proof system for Go. You state contracts at the top of a function with calls to the `constrain` package: what callers must establish, what the function guarantees, which locks it needs, and effects it never has, such as panicking or blocking. Then `proofvet` checks them under `go vet`. The contract calls have empty bodies, so they cost nothing at run time, and the analyzers read them from the source.
+Proof checks contracts in Go programs. You state contracts at the top of a function with calls to the `constrain` package: what callers must establish, what the function guarantees, which locks it needs, and effects it never has, such as panicking or blocking. Then `proofvet` checks them under `go vet`. In ordinary builds the contract functions have empty bodies. The analyzers read the calls from the source.
 
 ```go
 func At(xs []int, i int) int {
@@ -18,30 +18,80 @@ func Last(xs []int) int {
 }
 ```
 
-Each function is checked once, against its own contract and the contracts of what it calls. go vet passes contracts between packages as facts and caches them, so a check covers your dependencies without a whole-program step.
+`go vet` passes contracts and inferred facts between packages and caches them. Check all the packages you own: using a dependency's facts doesn't mean you've checked every caller or every build of that dependency.
 
-**This is a research prototype.** It finds real bugs and states invariants precisely, but don't treat a clean run as certification yet. Its soundness rests on the assumptions that `proofreport` prints, listed under [Limits](#limits), and new holes still turn up and get fixed.
+**A clean run means `proofvet` found no violations of the enabled checks in the selected build.** It doesn't certify the program. A package can have no contracts, a proof can rely on a false assumption, and the checker can miss bugs. Review [what the proofs trust](#what-a-proof-rests-on) and the [limits](#limits).
 
 ## Install
 
-proof needs Go 1.27.5 or newer.
+Use Go 1.27.5 or newer. In your module, pin the tools and `constrain` together. To try this in an empty directory, run `go mod init example.com/first` first. These commands use a published pre-1.0 version.
 
 ```sh
-go install miren.dev/proof/cmd/proofvet@latest
-go install miren.dev/proof/cmd/proofreport@latest
-go install miren.dev/proof/cmd/proofgen@latest
-go get miren.dev/proof/constrain
+version=v0.0.0-20261229223356-a4b5d653cf05
+go install miren.dev/proof/cmd/...@"$version"
+go get miren.dev/proof/constrain@"$version"
+bin=$(go env GOBIN)
+bin=${bin:-$(go env GOPATH)/bin}
+export PATH="$bin:$PATH"
 ```
 
-Then, in your module:
+## Check your first contract
+
+In the new module, save this as `first.go`:
+
+```go
+package first
+
+func First(xs []int) int { return xs[0] }
+```
+
+Run the checker. It exits 0 even though `First(nil)` would panic: nothing asks it to check this index yet.
 
 ```sh
-go vet -vettool=$(which proofvet) ./...
+go vet -vettool="$bin/proofvet" ./...
 ```
 
-A package that doesn't import `constrain` gets no findings, so you can add contracts one package at a time. Across the standard library and 47 popular modules, `proofvet` reports nothing for code without contracts.
+Replace `first.go` with this version:
 
-go vet caches each package's results, including what proofvet infers about your dependencies. The first run over a large dependency tree takes a minute or two; later runs reanalyze only the packages that changed. Rebuilding `proofvet` invalidates that cache, so pin one version in CI.
+```go
+package first
+
+import "miren.dev/proof/constrain"
+
+func First(xs []int) int {
+	constrain.NoPanic()
+	return xs[0]
+}
+```
+
+Run the same command again. It exits 1 with `NoPanic: cannot prove the index is in range`. Even now, `proofreport ./...` exits 0: it audits the trusted base and doesn't check the promise.
+
+If an empty slice should give zero, insert this guard after `constrain.NoPanic()`:
+
+```go
+if len(xs) == 0 {
+	return 0
+}
+```
+
+Both commands now exit 0. Keep both in CI and review the report, including `Trusted` functions and `Assume` facts.
+
+```sh
+go vet -vettool="$bin/proofvet" ./...
+proofreport ./...
+```
+
+The first `constrain` import enables lock balance, resource release, ownership and impossible error checks throughout the package, including same-package tests under `go vet`. Other packages can still have obligations without importing `constrain`: for example, a caller must meet `At`'s `Requires` above.
+
+## Compatibility in v1
+
+Starting with v1.0.0, v1 preserves the exported `miren.dev/proof/constrain` API, the documented contract forms and predicate meanings, and the `proofcheck` build tag. For example, the static checker interprets predicate arithmetic mathematically, while a predicate executed under `proofcheck` uses Go arithmetic. Removing a supported form or changing what it promises requires a new major version.
+
+The supported commands take Go package patterns. `go vet -vettool=…` fails on findings or analysis errors. `proofreport` fails on loading, analysis or trusted-base errors; listing assumptions is a success. `proofgen` writes or refreshes fuzz tests, reports skips and fails on loading or generation errors. Diagnostic wording, report layout, inferred facts, generated source and the Go APIs under `passes/` are implementation details and may change.
+
+Patch releases may correct missed violations, so a previously clean build can fail. Minor releases may also add checks or raise the minimum Go version. Release notes will explain new findings, changes to the Go requirement and how to migrate. CI tests Linux/amd64 with the Go version in [go.mod](go.mod), currently 1.27.5. Check other targets and build tags separately.
+
+When upgrading, update the tools and dependency together, rerun both checks and compare the assumptions before accepting the new results. Changes to Go or your dependencies can also change what Proof infers. Keep ordinary `go vet` and tests in CI alongside Proof.
 
 ## Try the example
 
@@ -49,7 +99,7 @@ go vet caches each package's results, including what proofvet infers about your 
 
 ```sh
 cd example
-go vet -vettool=$(which proofvet) ./...
+go vet -vettool="$bin/proofvet" ./...
 ```
 
 ```text
@@ -300,9 +350,11 @@ go vet ./... && go test ./...
 
 The analyzers are in [`passes/`](passes): `contract` reads contracts, `effects` checks and infers effects, `obligations` proves preconditions, postconditions and implicit panics with the prover in `passes/internal/prove`, and `locks` checks locking. Test cases are under `passes/testdata/src`.
 
-[`corpus/`](corpus) runs `proofvet` over the standard library and popular modules and compares the findings with a committed baseline. `go run .` checks that code without contracts gets no findings. `go run . -probe NoPanic` gives every function `NoPanic`, which runs the prover on real code; its findings measure what can't be proved without contracts, not bugs.
+[`corpus/`](corpus) runs `proofvet` over the standard library and popular modules and compares the findings with a committed baseline. `go run .` checks that this corpus stays quiet. `go run . -probe NoPanic` gives every function `NoPanic`, so the findings count obligations the checker couldn't prove, not bugs. `go run . -probe NoOverflow` does the same for arithmetic.
 
-Neither run can catch a false proof, which shows up as a missing finding, so `go run . -mutate 20` looks for them. It takes 20 functions per module that prove `NoPanic`, makes an edit to each that should break the proof, and checks that the edit gets a finding. The edits index one past the checked bound (`s[i]` to `s[(i)+1]`), disable a bounds or nil check that returns early, run the body of one unconditionally, or let a loop whose counter indexes run once more. An edit that still proves, called a surviving mutant, is either equivalent to the original, because the code has slack, or a false proof. [`corpus/baseline/mutate-NoPanic.txt`](corpus/baseline/mutate-NoPanic.txt) lists the survivors, each checked by hand, so a new one means a prover change needs a look. Run it after changing the prover.
+After changing the prover, run `go run . -mutate 20` to look for missed violations. It tries up to 20 edits per module in functions with no `NoPanic` findings. Each edit increments an index or slice bound, changes a guard or lets a loop run once more.
+
+An edit [survives](corpus/baseline/mutate-NoPanic.txt) if the edited function gets no finding. Review new survivors by hand. For example, `s[len(s):]` is legal, but a helper that reads the first byte of that empty slice can panic. The probe gives the helper its own `NoPanic` contract, so check for a finding there too. A missed panic under valid assumptions blocks release.
 
 ## License
 

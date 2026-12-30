@@ -6,8 +6,8 @@ The goal is contracts that state what the code already relies on, checked by `pr
 
 ## Set up
 
-1. Install the tools and add the dependency: `go install miren.dev/proof/cmd/proofvet@latest`, `go install miren.dev/proof/cmd/proofreport@latest`, and `go get miren.dev/proof/constrain`. The module needs Go 1.27.5 or newer.
-2. Run `go vet -vettool=$(which proofvet) ./...` before writing any contract. It should report nothing, because packages that don't import `constrain` get no findings. If it reports something, or fails to analyze a package, stop and tell the user; that is a proofvet bug, not a problem in their code.
+1. Follow the [pinned installation instructions](../README.md#install). If the project already pins Proof, use its version for both the tools and `constrain`.
+2. Run `go vet -vettool="$bin/proofvet" ./...` before writing any contract. Record existing findings separately. Even without importing `constrain`, callers can violate a dependency's preconditions. If analysis fails, resolve the failure before treating the run as a baseline.
 3. Note how long the first run takes. go vet caches every package's facts, so later runs reanalyze only what changed.
 
 ## Choose where to start
@@ -33,7 +33,7 @@ Don't write contracts for dependencies or for every function. proofvet infers ef
 
 ## Work in small steps
 
-Add the contracts for one rule or one function at a time, then run `go vet -vettool=$(which proofvet) ./path/to/pkg`. Read every finding before adding more. A contract goes in the leading run of `constrain` calls, before any other statement; a later `constrain` call is an error, except `Assume`.
+Add the contracts for one rule or one function at a time, then run `go vet -vettool="$bin/proofvet" ./path/to/pkg`. Read every finding before adding more. A contract goes in the leading run of `constrain` calls, before any other statement; a later `constrain` call is an error, except `Assume`.
 
 Each finding is one of three kinds, and each kind has its own response:
 
@@ -108,7 +108,7 @@ These are limits of the checker, not of the code. When a finding comes from one 
 
 Before you report the work as done:
 
-1. Run `go vet -vettool=$(which proofvet) ./...` over the whole module, and `go build ./... && go test ./...`, since contracts are code and must compile.
+1. Run `go vet -vettool="$bin/proofvet" ./...` over the whole module, and `go build ./... && go test ./...`, since contracts are code and must compile.
 2. Run `proofreport ./...` and read it. Every `Trusted` function and `Assume` in it should be one you can explain.
 3. In your summary, list the packages you covered, the real bugs you found, every `Assume` and `Trusted` you added with its reason, the findings you left open and why, and the limits above that you ran into.
-4. Suggest a CI step that runs proofvet at a pinned version, such as `go install miren.dev/proof/cmd/proofvet@vX.Y.Z` followed by the vet command. Rebuilding proofvet invalidates go vet's cache, so an unpinned install makes CI slow and its results drift.
+4. Suggest running both the vet command and `proofreport` in CI with the project's pinned Proof version. A successful report alone says nothing about whether the contracts passed.
