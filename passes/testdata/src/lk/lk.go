@@ -1181,3 +1181,15 @@ func (ca *Cache) lockRepicked(alt *Cache) func() {
 	c = alt
 	return unlock // want `may return holding c.mu`
 }
+
+// A Trusted function's closures are trusted with it.
+func stream(f func()) func() { return f }
+
+func (ca *Cache) TrustedStream() func() {
+	constrain.Trusted("the stream's callback releases ca.mu")
+	ca.mu.Lock()
+	return stream(func() {
+		ca.m = nil
+		ca.mu.Unlock()
+	})
+}

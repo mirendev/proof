@@ -936,8 +936,16 @@ func (c *checker) check(fn *ssa.Function) {
 	if obj, ok := fn.Object().(*types.Func); ok && fn.Parent() == nil {
 		own = c.cres.Contracts[obj]
 	}
-	if own != nil && own.Trusted != "" {
-		return
+	// A Trusted function's closures are trusted with it, such as a
+	// callback that releases a lock the function took.
+	top := fn
+	for top.Parent() != nil {
+		top = top.Parent()
+	}
+	if obj, ok := top.Object().(*types.Func); ok {
+		if ct := c.cres.Contracts[obj]; ct != nil && ct.Trusted != "" {
+			return
+		}
 	}
 	// entry is what the caller holds; exit is what it must hold on return,
 	// and nothing else.
