@@ -114,9 +114,7 @@ func run(pass *analysis.Pass) (any, error) {
 		inits:     map[*ssa.Store]bool{},
 		solving:   map[*types.Func]bool{},
 	}
-	for _, imp := range pass.Pkg.Imports() {
-		c.report = c.report || imp.Path() == "miren.dev/proof/constrain"
-	}
+	c.report = c.cres.Checked
 	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	init := ssaRes.Pkg.Func("init")
 	var fns, all []*ssa.Function

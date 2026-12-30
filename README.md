@@ -87,6 +87,14 @@ proofreport ./...
 
 The first `constrain` import enables lock balance, resource release, ownership and impossible error checks throughout the package, including same-package tests under `go vet`. Other packages can still have obligations without importing `constrain`: for example, a caller must meet `At`'s `Requires` above.
 
+To run those checks on code that doesn't import `constrain` yet, such as an existing codebase you want to scan for leaks, name its packages with `-checked`. It takes comma-separated import path patterns, where `...` matches anything, so the module's own packages are checked and its dependencies aren't:
+
+```sh
+go vet -vettool="$bin/proofvet" -checked="$(go list -m)/..." ./...
+```
+
+Add `-release`, `-locks`, `-owner` or `-fails` to run only that check, as in `go vet -vettool="$bin/proofvet" -release -checked=example.com/first/... ./...`. Your module doesn't need to require Proof for this.
+
 ## Use Proof with a coding agent
 
 Proof ships with an agent workflow guide in [`doc/agents.md`](doc/agents.md) that covers how to choose contracts, handle findings, avoid common prover pitfalls, and surface real bugs instead of suppressing them.
@@ -369,7 +377,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 - What is known about a field ends at any write that might reach it, since there is no alias analysis. Slice elements and map contents aren't tracked.
 - Facts relate at most two values (`x - y <= c`), so some true bounds can't be stated.
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.
-- Lock levels rule out deadlock only among leveled locks. In packages that import `constrain`, every function must leave locks as its contract says, so locks passed around as `sync.Locker` are refused. A `TryLock` holds its lock only where it returned true. A deferred closure that unlocks, as in `defer func() { mu.Unlock() }()`, releases the lock like `defer mu.Unlock()`. A function may return holding a lock along with a func that releases it, such as `mu.Unlock` or a closure that unlocks it, but nothing checks that the caller calls that func. Such a closure is checked as starting with the lock held.
+- Lock levels rule out deadlock only among leveled locks. In packages that import `constrain` or match `-checked`, every function must leave locks as its contract says, so locks passed around as `sync.Locker` are refused. A `TryLock` holds its lock only where it returned true. A deferred closure that unlocks, as in `defer func() { mu.Unlock() }()`, releases the lock like `defer mu.Unlock()`. A function may return holding a lock along with a func that releases it, such as `mu.Unlock` or a closure that unlocks it, but nothing checks that the caller calls that func. Such a closure is checked as starting with the lock held.
 - A `Where` is checked where checked code makes a value. Values that `reflect`, `unsafe` or a decoder such as `encoding/json` builds skip the check, so `proofreport` lists every refined type.
 - `Takes` and `Borrowed` follow values through SSA registers: a variable a closure captures, or a view stored in a field and read back, isn't followed. A view of a value a call returned, as from `bufio.NewScanner`, counts as the caller's own, so a getter that returns a shared buffer is missed.
 - `Fails` sets follow errors through SSA registers and local variables. An error read from a field, a parameter, a captured variable or a call through an interface or func value is of unknown kind, and `Method` can't give an interface method a `Fails`. A sentinel counts as an alias of another only when its package initializer sets it to that one, as `os.ErrNotExist` is set to `fs.ErrNotExist`; a sentinel set anywhere else may be any error.

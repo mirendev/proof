@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"reflect"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -171,6 +172,10 @@ type Result struct {
 	// PackageNeeds holds the capabilities that a Needs in a func _() block
 	// allows every function of this package, if there is one.
 	PackageNeeds Caps
+	// Checked is whether the package-wide checks, such as lock balance and
+	// resource release, run in this package: it imports constrain, or its
+	// path matches the -checked flag.
+	Checked bool
 
 	methods []*types.Func // interface methods given contracts in this package
 	// calls lists the methods that predicates call, checked once every
@@ -193,6 +198,38 @@ var Analyzer = &analysis.Analyzer{
 // corpus uses it to exercise the passes on real modules; its findings measure
 // how much the prover can show, not bugs.
 var probe string
+
+// Checked holds comma-separated import path patterns, such as
+// example.com/m/..., whose packages are checked as if they imported
+// constrain. proofvet sets it from its -checked flag. A pattern matches as
+// go list's do: ... matches any string, and a trailing /... also matches the
+// path before it.
+var Checked string
+
+func checkedPath(path string) (bool, error) {
+	if Checked == "" {
+		return false, nil
+	}
+	path = strings.TrimSuffix(path, "_test") // an external test package
+	for _, pat := range strings.Split(Checked, ",") {
+		pat = strings.TrimSpace(pat)
+		if pat == "" {
+			continue
+		}
+		if strings.HasPrefix(pat, ".") || strings.HasPrefix(pat, "/") {
+			return false, fmt.Errorf("-checked takes import path patterns, such as example.com/m/..., not %q", pat)
+		}
+		re := regexp.QuoteMeta(pat)
+		if strings.HasSuffix(re, `/\.\.\.`) {
+			re = strings.TrimSuffix(re, `/\.\.\.`) + `(/.*)?`
+		}
+		re = strings.ReplaceAll(re, `\.\.\.`, `.*`)
+		if regexp.MustCompile("^" + re + "$").MatchString(path) {
+			return true, nil
+		}
+	}
+	return false, nil
+}
 
 func init() {
 	Analyzer.Flags.StringVar(&probe, "probe", "", "comma-separated effects, such as NoPanic, to add to every function that isn't Trusted")
@@ -245,6 +282,12 @@ func run(pass *analysis.Pass) (any, error) {
 	probed, err := probeEffects()
 	if err != nil {
 		return nil, err
+	}
+	if res.Checked, err = checkedPath(pass.Pkg.Path()); err != nil {
+		return nil, err
+	}
+	for _, imp := range pass.Pkg.Imports() {
+		res.Checked = res.Checked || imp.Path() == constrainPath
 	}
 
 	ins.Preorder([]ast.Node{(*ast.FuncDecl)(nil)}, func(n ast.Node) {

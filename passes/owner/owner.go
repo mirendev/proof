@@ -78,11 +78,7 @@ type finding struct {
 }
 
 func run(pass *analysis.Pass) (any, error) {
-	report := false
-	for _, imp := range pass.Pkg.Imports() {
-		report = report || imp.Path() == "miren.dev/proof/constrain"
-	}
-	if !report {
+	if !pass.ResultOf[contract.Analyzer].(*contract.Result).Checked {
 		return nil, nil
 	}
 	c := &checker{

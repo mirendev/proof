@@ -166,9 +166,7 @@ func run(pass *analysis.Pass) (any, error) {
 		gives:  map[*ssa.Function][]int{},
 		takes:  map[*ssa.Function][]int{},
 	}
-	for _, imp := range pass.Pkg.Imports() {
-		c.report = c.report || imp.Path() == "miren.dev/proof/constrain"
-	}
+	c.report = c.cres.Checked
 	var fns []*ssa.Function
 	for _, fn := range ssaRes.SrcFuncs {
 		if obj, ok := fn.Object().(*types.Func); ok && obj.Name() == "_" || len(fn.Blocks) == 0 || c.inBlank(fn) {

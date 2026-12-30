@@ -126,7 +126,8 @@ type checker struct {
 	// hand off locks it holds, those locks in the closure's own terms. The
 	// closure starts holding them and must release them.
 	releases map[*ssa.Function]map[lock]mode
-	// contracts is whether the package imports constrain. Without it there
+	// contracts is whether the package is checked: it imports constrain or
+	// matches -checked. Without it there
 	// is no way to state a lock handoff, such as a helper that locks for
 	// its caller, so lock balance isn't checked.
 	contracts bool
@@ -157,9 +158,7 @@ func run(pass *analysis.Pass) (any, error) {
 		loads:     map[loadKey]ssa.Value{},
 		stored:    map[*ssa.Function]map[*types.Var]bool{},
 	}
-	for _, imp := range pass.Pkg.Imports() {
-		c.contracts = c.contracts || imp.Path() == "miren.dev/proof/constrain"
-	}
+	c.contracts = c.cres.Checked
 	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	c.prog = ssaRes.Pkg.Prog
 	var funcs []*ssa.Function

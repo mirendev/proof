@@ -3,6 +3,8 @@
 package main
 
 import (
+	"flag"
+
 	"golang.org/x/tools/go/analysis/multichecker"
 
 	"miren.dev/proof/passes/cancel"
@@ -17,5 +19,6 @@ import (
 )
 
 func main() {
+	flag.StringVar(&contract.Checked, "checked", "", "comma-separated import path patterns, such as example.com/m/..., whose packages are checked as if they imported constrain")
 	multichecker.Main(cancel.Analyzer, contract.Analyzer, effects.Analyzer, fails.Analyzer, locks.Analyzer, needs.Analyzer, obligations.Analyzer, owner.Analyzer, release.Analyzer)
 }
