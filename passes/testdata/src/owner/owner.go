@@ -234,7 +234,7 @@ func Escaped(x byte) []byte {
 	var buf bytes.Buffer
 	shared = &buf
 	buf.WriteByte(x)
-	return buf.Bytes() // want `returns, without declaring constrain.Borrowed, a view from Bytes`
+	return buf.Bytes() // want `returns a view from Bytes`
 }
 
 var ints sync.Pool

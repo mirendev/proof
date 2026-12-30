@@ -436,11 +436,22 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 	}
 	// A view of a variable this function made, or of a value a call
 	// returned, as bufio.NewScanner does, stays valid unless this function
-	// changes it later, as long as it doesn't hand the value on.
+	// changes it later, as long as it doesn't hand the value on. A buffer
+	// inside a struct variable the function made counts as made, and so
+	// does what a value a call returned points to. Storing the lender in a
+	// local value that doesn't escape, as in cmd.Stdout = &out, doesn't
+	// hand it on, but a later call on that holder may change it.
 	local := false
+	holders := map[ssa.Value]bool{}
 	switch lender.v.(type) {
-	case *ssa.Alloc, *ssa.Call:
-		local = lender.path == "" && !escapes(lender.v)
+	case *ssa.Alloc:
+		local = !strings.Contains(lender.path, "*") && !escapes(lender.v, holders)
+	case *ssa.Call, *ssa.Extract:
+		local = madeByCall(lender.v) && !escapes(lender.v, holders)
+	}
+	lenders := []lkey{lender}
+	for h := range holders {
+		lenders = append(lenders, lkey{h, ""})
 	}
 	for v := range set {
 		refs := v.Referrers()
@@ -448,9 +459,14 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 			continue
 		}
 		for _, r := range *refs {
-			if what := keeps(r, v, ownBorrowed); what != "" && (!local || c.changedAfter(r, call, lender)) {
-				c.reportf(at(r, call.Pos()), "%s a view from %s, which is valid only until %s changes; copy what it keeps, as with bytes.Clone", what, f.Name(), recvName(call))
+			what := keeps(r, v, ownBorrowed)
+			if what == "" || local && !c.changedAfter(r, call, lenders) {
+				continue
 			}
+			if _, ret := r.(*ssa.Return); ret && fn.Signature.Recv() == nil {
+				what = "returns" // only a method can declare Borrowed
+			}
+			c.reportf(at(r, call.Pos()), "%s a view from %s, which is valid only until %s changes; copy what it keeps, as with bytes.Clone", what, f.Name(), recvName(call))
 		}
 	}
 	first := token.NoPos
@@ -458,14 +474,14 @@ func (c *checker) borrow(fn *ssa.Function, own *contract.Contract, call *ssa.Cal
 		// A Borrowed method's return hands the view on; the method
 		// itself says how long it lasts.
 		if _, ret := instr.(*ssa.Return); ret && ownBorrowed {
-			return changed || c.changes(instr, lender)
+			return changed || c.changesAny(instr, lenders)
 		}
 		if changed && uses(instr, set) {
 			if p := at(instr, call.Pos()); !first.IsValid() || p < first {
 				first = p
 			}
 		}
-		return changed || c.changes(instr, lender)
+		return changed || c.changesAny(instr, lenders)
 	})
 	if first.IsValid() {
 		c.reportf(first, "uses a view from %s at line %d after a call that may change %s", f.Name(), line(c.pass, call.Pos()), recvName(call))
@@ -481,30 +497,71 @@ func recvName(call *ssa.Call) string {
 	return "its receiver"
 }
 
-// changedAfter reports whether a change to lender can run after r, before
-// call runs again.
-func (c *checker) changedAfter(r, call ssa.Instruction, lender lkey) bool {
+// changedAfter reports whether a change to lenders[0], or through a value
+// that holds it, can run after r, before call runs again. A path that makes
+// the lender's variable again, as a loop body that declares it does, leaves
+// the kept view's instance alone.
+func (c *checker) changedAfter(r, call ssa.Instruction, lenders []lkey) bool {
+	def := defOf(lenders[0].v)
 	changed := false
-	walk(r, call, nil, func(instr ssa.Instruction, _ map[ssa.Value]bool, _ bool) bool {
-		changed = changed || c.changes(instr, lender)
-		return false
+	walk(r, call, nil, func(instr ssa.Instruction, _ map[ssa.Value]bool, fresh bool) bool {
+		if instr == def {
+			return true
+		}
+		changed = changed || !fresh && c.changesAny(instr, lenders)
+		return fresh
 	})
 	return changed
 }
 
+// changesAny reports whether instr may change any of lenders.
+func (c *checker) changesAny(instr ssa.Instruction, lenders []lkey) bool {
+	for _, l := range lenders {
+		if c.changes(instr, l) {
+			return true
+		}
+	}
+	return false
+}
+
+// madeByCall reports whether v is a result of a call, which counts as the
+// caller's own.
+func madeByCall(v ssa.Value) bool {
+	if e, ok := v.(*ssa.Extract); ok {
+		v = e.Tuple
+	}
+	_, ok := v.(*ssa.Call)
+	return ok
+}
+
 // escapes reports whether a variable's address leaves the function, where
 // other code could change it later: stored, sent, captured, returned or
-// handed to a goroutine.
-func escapes(lender ssa.Value) bool {
+// handed to a goroutine. A store into a field of a local value that doesn't
+// escape itself, as in cmd.Stdout = &out or &limitWriter{w: &out}, keeps it
+// in the function; such holders are added to holders.
+func escapes(lender ssa.Value, holders map[ssa.Value]bool) bool {
 	for v := range aliases(lender) {
 		refs := v.Referrers()
 		if refs == nil {
 			continue
 		}
 		for _, r := range *refs {
-			if keeps(r, v, false) != "" {
-				return true
+			if keeps(r, v, false) == "" {
+				continue
 			}
+			if st, ok := r.(*ssa.Store); ok && st.Val == v {
+				k := key(st.Addr)
+				if _, alloc := k.v.(*ssa.Alloc); (alloc || madeByCall(k.v)) && k.path != "" && !strings.Contains(k.path, "*") {
+					if holders[k.v] || k.v == lender {
+						continue
+					}
+					holders[k.v] = true
+					if !escapes(k.v, holders) {
+						continue
+					}
+				}
+			}
+			return true
 		}
 	}
 	return false

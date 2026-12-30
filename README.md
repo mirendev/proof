@@ -284,7 +284,7 @@ func Lines(r io.Reader) (out [][]byte) {
 }
 ```
 
-A view of a buffer the function made itself stays valid until the function changes it again, so `return buf.Bytes()` at the end of an encoder is fine. A loop that reads a fresh view into the same variable lets the old one go. A call counts as changing the lender unless it promises or is inferred `NoWrite`, and a call handed the struct that holds the lender counts too.
+A view of a buffer the function made itself stays valid until the function changes it again, so `return buf.Bytes()` at the end of an encoder is fine. That holds for a buffer inside a struct the function made, for what a value a call returned points to, as in `rec.Body.Bytes()`, and for a buffer whose address the function stores only in a local value that doesn't escape, as in `cmd.Stdout = &out`; a call on that value, such as `cmd.Wait()`, counts as changing the buffer. A buffer declared in a loop body is a new one on each pass. A loop that reads a fresh view into the same variable lets the old one go. A call counts as changing the lender unless it promises or is inferred `NoWrite`, and a call handed the struct that holds the lender counts too.
 
 A function's `Fails` clause is checked against the errors its returns can hold. proofvet infers that set for every function in every package: a sentinel such as `io.EOF`, an error type such as `*fs.PathError`, what `%w` and `errors.Join` wrap, and a plain error from `errors.New` or `fmt.Errorf` without `%w`, which no test can match. An error from a call through an interface or func value, a parameter or a field is of unknown kind, so wrap it in one the function lists:
 
