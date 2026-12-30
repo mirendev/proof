@@ -1,4 +1,8 @@
-# proof
+<picture>
+  <source media="(prefers-color-scheme: dark)" srcset="doc/logo-dark.png">
+  <source media="(prefers-color-scheme: light)" srcset="doc/logo-light.png">
+  <img alt="Proof — Pinky promises, enforced by math." src="doc/logo-light.png" width="480">
+</picture>
 
 Proof checks contracts in Go programs. You state contracts at the top of a function with calls to the `constrain` package: what callers must establish, what the function guarantees, which locks it needs, and effects it never has, such as panicking or blocking. Then `proofvet` checks them under `go vet`. In ordinary builds the contract functions have empty bodies. The analyzers read the calls from the source.
 
