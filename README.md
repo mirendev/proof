@@ -87,6 +87,35 @@ proofreport ./...
 
 The first `constrain` import enables lock balance, resource release, ownership and impossible error checks throughout the package, including same-package tests under `go vet`. Other packages can still have obligations without importing `constrain`: for example, a caller must meet `At`'s `Requires` above.
 
+## Use Proof with a coding agent
+
+Proof ships with an agent workflow guide in [`doc/agents.md`](doc/agents.md) that covers how to choose contracts, handle findings, avoid common prover pitfalls, and surface real bugs instead of suppressing them.
+
+To have a coding agent add Proof to one package in your module, point it at the guide with a prompt like this:
+
+```text
+Read https://github.com/mirendev/proof/blob/main/doc/agents.md (and the README for contract forms), then add Proof contracts to ./path/to/pkg. Start from invariants already stated in comments or names, report any real bugs you find separately, and list every Assume or Trusted you add with its reason. Run proofvet, proofreport, go test ./..., and go test -tags proofcheck ./... before reporting done.
+```
+
+Once `miren.dev/proof` is in your `go.mod`, an agent can also read the guide directly from the local Go module cache without web access:
+
+```sh
+cat "$(go list -m -f '{{.Dir}}' miren.dev/proof)/doc/agents.md"
+```
+
+To keep contracts passing on future changes, add a short section to your repository's `AGENTS.md` (or `CLAUDE.md`):
+
+```markdown
+## Proof contracts
+
+- Read Proof's agent guide (`$(go list -m -f '{{.Dir}}' miren.dev/proof)/doc/agents.md`) before adding or changing `constrain` contracts.
+- Run `go vet -vettool="$(command -v proofvet)" ./...` and `go test ./...` after Go changes, using the pinned Proof version from `go.mod`.
+- Run `proofreport ./...` when adding or changing contracts. Add `constrain.Assume` or `constrain.Trusted` only when a fact cannot be proved, explain why in the code, and call out every new entry for human review.
+- Run `go test -tags proofcheck ./...` after adding `Assume`, `Trusted`, or lock contracts, and rerun `proofgen ./...` after changing `Ensures`, `Fails`, or `Trusted` `NoPanic` contracts.
+```
+
+When reviewing an agent's changes, read `proofreport ./...` alongside the diff. Every `Trusted` function and `Assume` is an unproved assumption you are accepting by hand, and a contract weakened just to silence a finding hides the invariant you wanted checked.
+
 ## Compatibility in v1
 
 Starting with v1.0.0, v1 preserves the exported `miren.dev/proof/constrain` API, the documented contract forms and predicate meanings, and the `proofcheck` build tag. For example, the static checker interprets predicate arithmetic mathematically, while a predicate executed under `proofcheck` uses Go arithmetic. Removing a supported form or changing what it promises requires a new major version.
