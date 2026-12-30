@@ -414,6 +414,13 @@ func (c *checker) canon(v ssa.Value) ssa.Value {
 					v = s
 					continue
 				}
+			case *ssa.Global:
+				// Every read of a package variable that the function
+				// doesn't assign sees one value, as a field's does, so
+				// the first read names them all.
+				if first := c.globalLoad(x.Parent(), addr); first != nil {
+					return first
+				}
 			case *ssa.FreeVar:
 				// Every read of a frozen captured variable sees one value,
 				// so the first read names them all.
@@ -428,6 +435,41 @@ func (c *checker) canon(v ssa.Value) ssa.Value {
 		}
 		return v
 	}
+}
+
+// globalLoad returns the first load of g in fn, or nil when the top-level
+// function around fn, or a closure in it, assigns g.
+func (c *checker) globalLoad(fn *ssa.Function, g *ssa.Global) ssa.Value {
+	top := fn
+	for top.Parent() != nil {
+		top = top.Parent()
+	}
+	assigned := false
+	var walk func(f *ssa.Function)
+	walk = func(f *ssa.Function) {
+		for _, b := range f.Blocks {
+			for _, instr := range b.Instrs {
+				if st, ok := instr.(*ssa.Store); ok && st.Addr == g {
+					assigned = true
+				}
+			}
+		}
+		for _, anon := range f.AnonFuncs {
+			walk(anon)
+		}
+	}
+	walk(top)
+	if assigned {
+		return nil
+	}
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			if u, ok := instr.(*ssa.UnOp); ok && u.Op == token.MUL && u.X == g {
+				return u
+			}
+		}
+	}
+	return nil
 }
 
 // field returns the struct field that fa addresses.
@@ -1090,6 +1132,16 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 			}
 		}
 		return
+	case *ssa.Call:
+		// A closure or method value called here that unlocks, as in
+		// abort := func() { mu.Unlock() } or func() { defer mu.Unlock() }().
+		// The closure is checked as starting with the lock held.
+		if op == "" && ct == nil && !common.IsInvoke() {
+			for l := range c.releasedBy(common.Value, *s, report != nil) {
+				delete(s.must, l)
+				delete(s.may, l)
+			}
+		}
 	case *ssa.Go:
 		if report != nil && len(reqs) > 0 {
 			report(instr.Pos(), "a goroutine doesn't share its creator's locks, but %s has a lock clause about %s", common.StaticCallee().Name(), reqs[0].Src)
@@ -1292,7 +1344,22 @@ func (c *checker) releasedBy(v ssa.Value, s state, record bool) map[lock]bool {
 	got := map[lock]mode{}
 	for l, m := range s.must {
 		base, ok := l.base, false
-		if _, global := base.(*ssa.Global); !global {
+		switch x := base.(type) {
+		case *ssa.Global:
+		case *ssa.UnOp:
+			// A pointer loaded from a package variable: the closure's
+			// own load of it.
+			g, isGlobal := x.X.(*ssa.Global)
+			if !isGlobal {
+				if base, ok = c.captured(mc, l.base); !ok {
+					continue
+				}
+				break
+			}
+			if base = c.globalLoad(fn, g); base == nil {
+				continue
+			}
+		default:
 			if base, ok = c.captured(mc, l.base); !ok {
 				continue
 			}
@@ -1467,7 +1534,12 @@ func (c *checker) captured(mc *ssa.MakeClosure, base ssa.Value) (ssa.Value, bool
 			continue
 		}
 		if v := ssavars.Frozen(alloc, c.isPred); v == nil || c.canon(v) != base {
-			continue
+			// A variable stored more than once, but never after base was
+			// loaded from it or the closure was made, holds base there.
+			u, ok := base.(*ssa.UnOp)
+			if !ok || u.X != alloc || !ssavars.Settled(alloc, u, c.isPred) || !ssavars.Settled(alloc, mc, c.isPred) {
+				continue
+			}
 		}
 		for _, r := range *fv.Referrers() {
 			if u, ok := r.(*ssa.UnOp); ok && u.Op == token.MUL {

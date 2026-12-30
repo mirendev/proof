@@ -145,6 +145,7 @@ func FrozenFree(fv *ssa.FreeVar, ignore func(*ssa.Function) bool) bool {
 	}
 	idx := slices.Index(fn.FreeVars, fv)
 	var found ssa.Value
+	var made ssa.Instruction
 	for _, b := range parent.Blocks {
 		for _, instr := range b.Instrs {
 			mc, ok := instr.(*ssa.MakeClosure)
@@ -154,14 +155,78 @@ func FrozenFree(fv *ssa.FreeVar, ignore func(*ssa.Function) bool) bool {
 			if found != nil {
 				return false // made in more than one place
 			}
-			found = mc.Bindings[idx]
+			found, made = mc.Bindings[idx], mc
 		}
 	}
 	switch v := found.(type) {
 	case *ssa.Alloc:
-		return Frozen(v, ignore) != nil
+		return Frozen(v, ignore) != nil || Settled(v, made, ignore)
 	case *ssa.FreeVar:
 		return FrozenFree(v, ignore)
+	}
+	return false
+}
+
+// Settled reports whether a local variable holds one value from at on: it is
+// only loaded and stored, and captured by closures that ignore accepts or
+// that only read it, and no store that can run after at changes it. A store
+// of the variable's own value, as returning a named result makes, doesn't.
+func Settled(alloc *ssa.Alloc, at ssa.Instruction, ignore func(*ssa.Function) bool) bool {
+	var stores []ssa.Instruction
+	for _, r := range *alloc.Referrers() {
+		switch r := r.(type) {
+		case *ssa.Store:
+			if r.Addr != alloc {
+				return false
+			}
+			if u, ok := r.Val.(*ssa.UnOp); ok && u.Op == token.MUL && u.X == alloc {
+				continue
+			}
+			stores = append(stores, r)
+		case *ssa.DebugRef:
+		case *ssa.UnOp:
+			if r.Op != token.MUL {
+				return false
+			}
+		case *ssa.FieldAddr:
+			if !readOnly(r) {
+				return false
+			}
+		case *ssa.MakeClosure:
+			if !ignore(r.Fn.(*ssa.Function)) && !capturesToRead(r, alloc) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	for _, st := range stores {
+		if reaches(at, st) {
+			return false
+		}
+	}
+	return true
+}
+
+// reaches reports whether y can run after x.
+func reaches(x, y ssa.Instruction) bool {
+	b := x.Block()
+	if y.Block() == b && slices.Index(b.Instrs, x) < slices.Index(b.Instrs, y) {
+		return true
+	}
+	seen := map[*ssa.BasicBlock]bool{}
+	work := slices.Clone(b.Succs)
+	for len(work) > 0 {
+		c := work[len(work)-1]
+		work = work[:len(work)-1]
+		if seen[c] {
+			continue
+		}
+		seen[c] = true
+		if c == y.Block() {
+			return true
+		}
+		work = append(work, c.Succs...)
 	}
 	return false
 }

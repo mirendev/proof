@@ -1075,3 +1075,109 @@ func NameLiteral() {
 	ca := &Cache{}
 	ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
 }
+
+// Every read of a package variable the function doesn't assign names one
+// lock.
+var store = &Cache{}
+
+func GlobalPointer(k string) int {
+	store.mu.RLock()
+	defer store.mu.RUnlock()
+	if v, ok := store.m[k]; ok {
+		return v
+	}
+	return 0
+}
+
+func GlobalPointerReassigned() {
+	store.mu.Lock()
+	store = &Cache{}
+	store.mu.Unlock() // want `unlocks store.mu, which it doesn't hold`
+} // want `may return holding store.mu`
+
+func GlobalPointerDeferClosure() {
+	store.mu.Lock()
+	defer func() {
+		store.m = nil
+		store.mu.Unlock()
+	}()
+}
+
+// A closure or method value called here that unlocks releases the lock,
+// and starts holding it.
+func (ca *Cache) Abort(x, y bool) error {
+	ca.mu.Lock()
+	abort := func() error {
+		ca.m = nil
+		ca.mu.Unlock()
+		return nil
+	}
+	if x {
+		return abort()
+	}
+	if y {
+		return abort()
+	}
+	ca.mu.Unlock()
+	return nil
+}
+
+func (ca *Cache) Inline() {
+	ca.mu.Lock()
+	func() {
+		defer ca.mu.Unlock()
+		ca.m = nil
+	}()
+}
+
+func (ca *Cache) BoundCall() {
+	ca.mu.Lock()
+	unlock := ca.mu.Unlock
+	ca.m = nil
+	unlock()
+	ca.m = nil // want `writes ca.m without holding ca.mu`
+}
+
+func (ca *Cache) AbortUnheld(x bool) {
+	abort := func() {
+		ca.mu.Unlock() // want `unlocks ca.mu, which it doesn't hold`
+	}
+	if x {
+		abort()
+		return
+	}
+	ca.mu.Lock()
+	abort()
+}
+
+// A variable stored more than once, but never after a closure captures
+// it, holds one value in the closure.
+func NamedResultLock() (mu *sync.Mutex, stop func()) {
+	mu = &sync.Mutex{}
+	go func() {
+		for range 3 {
+			mu.Lock()
+			mu.Unlock()
+		}
+	}()
+	return mu, func() {}
+}
+
+func (ca *Cache) lockPicked(alt *Cache, x bool) func() {
+	c := ca
+	if x {
+		c = alt
+	}
+	c.mu.Lock()
+	return func() { c.mu.Unlock() }
+}
+
+func (ca *Cache) lockRepicked(alt *Cache) func() {
+	c := ca
+	c.mu.Lock()
+	unlock := func() {
+		c.mu.Unlock() // want `unlocks c.mu, which it doesn't hold`
+	}
+	c = alt
+	return unlock // want `may return holding c.mu`
+}
