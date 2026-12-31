@@ -587,3 +587,18 @@ func ShrinkSliceStuck(b []byte) uint64 {
 	}
 	return h
 }
+
+// Slice-constrained type parameters (S ~[]E) carry lengths like ordinary slices.
+func RangeGenericSlice[S ~[]E, E any](s S) E {
+	constrain.NoPanic()
+	var last E
+	for i := range s {
+		last = s[i]
+	}
+	return last
+}
+
+func BadGenericSlice[S ~[]E, E any](s S) E {
+	constrain.NoPanic()
+	return s[0] // want `NoPanic: cannot prove the index is in range`
+}

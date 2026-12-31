@@ -730,10 +730,44 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 		if isConst && c.IsNil() {
 			return lin{zero, 0}, true
 		}
+	case *types.Interface:
+		if _, ok := types.Unalias(r.typ()).(*types.TypeParam); !ok || !lenTypeSet(t, kind) {
+			return lin{}, false
+		}
 	default:
 		return lin{}, false
 	}
 	return lin{term{kind, r}, 0}, true
+}
+
+// lenTypeSet reports whether every type in iface's type set has a dynamic
+// length (slices, or strings for Len), as for constraints like S ~[]E.
+func lenTypeSet(iface *types.Interface, kind contract.AtomKind) bool {
+	var okType func(t types.Type) bool
+	okType = func(t types.Type) bool {
+		switch u := t.Underlying().(type) {
+		case *types.Slice:
+			return true
+		case *types.Basic:
+			return u.Info()&types.IsString != 0 && kind == contract.Len
+		case *types.Union:
+			for term := range u.Terms() {
+				if !okType(term.Type()) {
+					return false
+				}
+			}
+			return u.Len() > 0
+		case *types.Interface:
+			return lenTypeSet(u, kind)
+		}
+		return false
+	}
+	for e := range iface.EmbeddedTypes() {
+		if okType(e) {
+			return true
+		}
+	}
+	return false
 }
 
 // path returns the field at a predicate's path from cur, read in state ver.
