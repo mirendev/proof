@@ -330,9 +330,9 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	pkg := types.NewPackage("std/"+fn.Pkg().Path(), "std")
 	slots := map[*types.Var]Slot{}
 	declare := func(name string, t types.Type, s Slot) {
-		v := types.NewVar(token.NoPos, pkg, name, t)
-		pkg.Scope().Insert(v)
-		slots[v] = s
+		if v := types.NewVar(token.NoPos, pkg, name, t); name != "" && pkg.Scope().Insert(v) == nil {
+			slots[v] = s
+		}
 	}
 	for i := range sig.Params().Len() {
 		p := sig.Params().At(i)
@@ -340,15 +340,12 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	}
 	for i := range sig.Results().Len() {
 		r := sig.Results().At(i)
-		fallback := fmt.Sprintf("res%d", i)
+		slot := Slot{Result: true, Index: i}
+		declare(r.Name(), r.Type(), slot)
 		if sig.Results().Len() == 1 {
-			fallback = "res"
-		}
-		if r.Name() != "" {
-			declare(r.Name(), r.Type(), Slot{Result: true, Index: i})
-		}
-		if pkg.Scope().Lookup(fallback) == nil {
-			declare(fallback, r.Type(), Slot{Result: true, Index: i})
+			declare("res", r.Type(), slot)
+		} else {
+			declare(fmt.Sprintf("res%d", i), r.Type(), slot)
 		}
 	}
 	var preds []Pred
