@@ -372,3 +372,5 @@ func checkErrorf(ok bool) (int, error) { // want checkErrorf:`^inferred\( ensure
 	}
 	return 1, nil
 }
+
+func newErr(n int) error { return fmt.Errorf("bad: %d", n) } // want newErr:`^inferred\( ensures\(r0 != nil\)\)$`
