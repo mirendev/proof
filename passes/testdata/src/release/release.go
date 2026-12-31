@@ -278,3 +278,31 @@ func SelectSendLeak(ln net.Listener, ch chan net.Conn, done <-chan struct{}) err
 		return io.EOF // want "returns without releasing the net\\.Conn from \\(net\\.Listener\\)\\.Accept"
 	}
 }
+
+// *net.TCPConn's Close is promoted from its embedded net.conn.
+func DialDeferred(addr *net.TCPAddr) error {
+	c, err := net.DialTCP("tcp4", nil, addr)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	return c.CloseWrite()
+}
+
+func DialClosed(addr *net.TCPAddr) error {
+	c, err := net.DialTCP("tcp4", nil, addr)
+	if err != nil {
+		return err
+	}
+	c.CloseWrite()
+	return c.Close()
+}
+
+// CloseWrite only half-closes the connection.
+func DialHalfClosed(addr *net.TCPAddr) error {
+	c, err := net.DialTCP("tcp4", nil, addr)
+	if err != nil {
+		return err
+	}
+	return c.CloseWrite() // want `Release: returns without releasing the \*net.TCPConn from net.DialTCP on line \d+; call Close, or defer it`
+}

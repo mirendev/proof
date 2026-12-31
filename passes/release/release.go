@@ -867,7 +867,7 @@ func (c *checker) releases(common *ssa.CallCommon, o *obligation) bool {
 	if callee == nil {
 		return false
 	}
-	if fn, ok := callee.Object().(*types.Func); ok && fn.Signature().Recv() != nil && len(common.Args) > 0 && o.aliases[common.Args[0]] && slices.Contains(o.res.methods, fn.Name()) {
+	if fn, ok := callee.Object().(*types.Func); ok && fn.Signature().Recv() != nil && len(common.Args) > 0 && o.aliases[promotedFrom(common.Args[0])] && slices.Contains(o.res.methods, fn.Name()) {
 		return true
 	}
 	for _, k := range c.took(common) {
@@ -876,6 +876,45 @@ func (c *checker) releases(common *ssa.CallCommon, o *obligation) bool {
 		}
 	}
 	return false
+}
+
+// promotedFrom returns the value a method receiver was selected from
+// through embedded fields. A method promoted from an embedded field, such
+// as (*net.TCPConn).Close from net.conn, is called on &c.conn, and
+// releases c.
+func promotedFrom(v ssa.Value) ssa.Value {
+	for {
+		switch x := v.(type) {
+		case *ssa.FieldAddr:
+			if !embedded(x.X.Type(), x.Field) {
+				return v
+			}
+			v = x.X
+		case *ssa.Field:
+			if !embedded(x.X.Type(), x.Field) {
+				return v
+			}
+			v = x.X
+		case *ssa.UnOp:
+			// A pointer field: (*T).M on *c.T loads it first.
+			fa, ok := x.X.(*ssa.FieldAddr)
+			if x.Op != token.MUL || !ok || !embedded(fa.X.Type(), fa.Field) {
+				return v
+			}
+			v = fa.X
+		default:
+			return v
+		}
+	}
+}
+
+// embedded reports whether field i of t, or of what t points to, is embedded.
+func embedded(t types.Type, i int) bool {
+	if p, ok := t.Underlying().(*types.Pointer); ok {
+		t = p.Elem()
+	}
+	st, ok := t.Underlying().(*types.Struct)
+	return ok && i < st.NumFields() && st.Field(i).Embedded()
 }
 
 // captures reports whether a go statement hands o to the goroutine.
