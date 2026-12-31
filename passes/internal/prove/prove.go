@@ -24,6 +24,7 @@ import (
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
@@ -36,6 +37,8 @@ type Prover struct {
 	cres    *contract.Result
 	assumes map[token.Pos]*contract.Assumption
 	inf     Inferred
+	globals map[*ssa.Global]*globalVal
+	initFn  *ssa.Function
 }
 
 // Inferred is what inference says about callees, which this package can't
@@ -56,7 +59,11 @@ func New(pass *analysis.Pass, cres *contract.Result, inf Inferred) *Prover {
 	for call, a := range cres.Assumes {
 		assumes[call.Lparen] = a
 	}
-	return &Prover{pass: pass, cres: cres, assumes: assumes, inf: inf}
+	p := &Prover{pass: pass, cres: cres, assumes: assumes, inf: inf}
+	if ssaRes, ok := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA); ok {
+		p.initGlobals(ssaRes)
+	}
+	return p
 }
 
 // A Diag is an obligation that the prover couldn't prove.
@@ -539,11 +546,15 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 	}
 }
 
+func (a *analyzer) solve(f facts, extra ...term) *solved {
+	return solve(f, a.pass.TypesSizes, a.cres.Refinement, a.globalBounds, extra...)
+}
+
 // everyCase reports whether ok holds in every case of ctx that its facts
 // don't rule out.
 func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
 	for _, f := range ctx.cases() {
-		s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
+		s := a.solve(f, terms...)
 		if s.infeasible || a.nilContradiction(f, s) {
 			continue
 		}
@@ -560,6 +571,13 @@ func (a *analyzer) nilContradiction(f facts, s *solved) bool {
 	for _, r := range f.isNil {
 		if a.nonNil(f, s, r) {
 			return true
+		}
+	}
+	for _, r := range f.nonNil {
+		if r.m != nil {
+			if gv := a.globalVal(r); gv != nil && gv.isNil {
+				return true
+			}
 		}
 	}
 	return false
@@ -627,10 +645,18 @@ func (a *analyzer) read(addr ssa.Value, ver memVer, typ types.Type) (ref, bool) 
 	}
 	if ia, ok := addr.(*ssa.IndexAddr); ok {
 		elem := ia.Type().(*types.Pointer).Elem()
-		base := a.mem.index(a.canon(ia.X), a.canon(ia.Index), ver, elem)
+		baseRef := a.canon(ia.X)
+		if a.immutableIndexBase(baseRef) {
+			ver = a.mem.entry
+		}
+		base := a.mem.index(baseRef, a.canon(ia.Index), ver, elem)
 		return a.mem.loc(base, seg, immutable, typ), true
 	}
-	return a.mem.loc(a.canon(addr), seg, ver, typ), true
+	baseRef := a.canon(addr)
+	if a.immutableBase(baseRef) {
+		ver = a.mem.entry
+	}
+	return a.mem.loc(baseRef, seg, ver, typ), true
 }
 
 // frozen returns the value of a local variable that is stored exactly once,
@@ -658,12 +684,17 @@ func (a *analyzer) linRef(r ref) (lin, bool) {
 	if !isInteger(r.typ()) && !isBool(r.typ()) {
 		return lin{}, false
 	}
-	if r.m != nil && r.m.offset {
-		l, ok := a.linRef(r.m.base)
-		if !ok {
-			return lin{}, false
+	if r.m != nil {
+		if r.m.offset {
+			l, ok := a.linRef(r.m.base)
+			if !ok {
+				return lin{}, false
+			}
+			return l.plus(r.m.off)
 		}
-		return l.plus(r.m.off)
+		if gv := a.globalVal(r); gv != nil && gv.kind == gvInt {
+			return lin{zero, gv.intVal}, true
+		}
 	}
 	switch v := r.v.(type) {
 	case *ssa.Const:
@@ -714,6 +745,23 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 	if conv, ok := r.v.(*ssa.Convert); ok && kind == contract.Len && bytesOrString(conv.X.Type()) && bytesOrString(conv.Type()) {
 		// Converting between string and []byte copies the bytes.
 		return a.lenOf(conv.X, contract.Len)
+	}
+	if r.m != nil {
+		if gv := a.globalVal(r); gv != nil {
+			switch gv.kind {
+			case gvString:
+				if kind == contract.Len {
+					return lin{zero, gv.intVal}, true
+				}
+			case gvSlice:
+				if kind == contract.Len && gv.hasLen {
+					return lin{zero, gv.intVal}, true
+				}
+				if kind == contract.Cap && gv.hasCap {
+					return lin{zero, gv.capVal}, true
+				}
+			}
+		}
 	}
 	c, isConst := r.v.(*ssa.Const)
 	switch t := t.(type) {
@@ -927,7 +975,7 @@ func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) s
 			var g facts
 			g.concat(f)
 			a.callFacts(&g, c.calls)
-			gs := solve(g, a.pass.TypesSizes, a.cres.Refinement, terms...)
+			gs := a.solve(g, terms...)
 			if gs.infeasible || a.nilContradiction(g, gs) || a.holdsAll(g, gs, c.goals, c.nils) {
 				return true
 			}
@@ -950,9 +998,15 @@ func (a *analyzer) holdsAll(f facts, s *solved, goals []goal, g facts) bool {
 		}
 	}
 	for _, r := range g.isNil {
-		if c, ok := r.v.(*ssa.Const); !(ok && c.IsNil()) && !slices.Contains(f.isNil, r) {
-			return false
+		if c, ok := r.v.(*ssa.Const); (ok && c.IsNil()) || slices.Contains(f.isNil, r) {
+			continue
 		}
+		if r.m != nil {
+			if gv := a.globalVal(r); gv != nil && gv.isNil {
+				continue
+			}
+		}
+		return false
 	}
 	return true
 }
@@ -966,6 +1020,14 @@ func (a *analyzer) nonNil(ctx facts, s *solved, r ref) bool {
 		// In a function literal, a free variable is the address of a
 		// captured variable.
 		return true
+	}
+	if r.m != nil {
+		if gv := a.globalVal(r); gv != nil && gv.nonNil {
+			return true
+		}
+		if a.globalNonNil(r) {
+			return true
+		}
 	}
 	for _, n := range ctx.nonNil {
 		if n == r {
@@ -1707,7 +1769,7 @@ func (a *analyzer) appended(ctx facts, common *ssa.CallCommon) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	s := solve(ctx, a.pass.TypesSizes, a.cres.Refinement, n.t)
+	s := a.solve(ctx, n.t)
 	hi, ok1 := s.bound(n.t, zero)
 	lo, ok2 := s.bound(zero, n.t)
 	if !ok1 || !ok2 || s.infeasible || hi != -lo {
@@ -1879,7 +1941,7 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, side
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
 		for _, f := range a.edge(pred, b).cases() {
-			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
+			s := a.solve(f, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
 			}
@@ -1986,6 +2048,9 @@ func (a *analyzer) exists(r ref, b *ssa.BasicBlock) bool {
 		case m.ver.instr != nil && !strictly(m.ver.instr.Block()):
 			return false
 		case m.ver.block != nil && !strictly(m.ver.block):
+			return false
+		}
+		if m.idx != (ref{}) && !a.exists(m.idx, b) {
 			return false
 		}
 		return a.exists(m.base, b)

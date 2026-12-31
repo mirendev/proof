@@ -36,6 +36,7 @@ func (r ref) typ() types.Type {
 // a call, or a channel operation starts a new state.
 type memLoc struct {
 	base ref
+	idx  ref
 	path string // field indices, such as "0.2"
 	seg  []int
 	ver  memVer
@@ -123,7 +124,7 @@ func (m *memory) index(base, idx ref, ver memVer, typ types.Type) ref {
 	k := indexKey{base, idx, ver}
 	l := m.idxs[k]
 	if l == nil {
-		l = &memLoc{base: base, path: "[]", ver: ver, typ: typ}
+		l = &memLoc{base: base, idx: idx, path: "[]", ver: ver, typ: typ}
 		if m.idxs == nil {
 			m.idxs = map[indexKey]*memLoc{}
 		}
