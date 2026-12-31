@@ -206,12 +206,25 @@ type checker struct {
 	pass  *analysis.Pass
 	cres  *contract.Result
 	nodes map[*types.Func]*node
+	// carried gives, for a struct type of this package that keeps the
+	// context it was made with, the index of that field.
+	carried map[*types.TypeName]int
+	// dones gives, for such a type, its channel fields that the goroutine
+	// its constructor starts closes when it returns, and that constructor.
+	dones map[doneKey]*types.Func
+}
+
+type doneKey struct {
+	t     *types.TypeName
+	field int
 }
 
 func run(pass *analysis.Pass) (any, error) {
 	cres := pass.ResultOf[contract.Analyzer].(*contract.Result)
 	ssaRes := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA)
 	c := &checker{pass: pass, cres: cres, nodes: map[*types.Func]*node{}}
+	c.carried = carriedFields(pass.Pkg, ssaRes.SrcFuncs)
+	c.dones = c.doneFields(ssaRes.SrcFuncs)
 	if pass.Pkg.Path() == "runtime" || strings.HasPrefix(pass.Pkg.Path(), "runtime/") {
 		// The runtime's own goroutines, such as the garbage collector's,
 		// don't wait for the code that triggers them.
@@ -241,6 +254,14 @@ func run(pass *analysis.Pass) (any, error) {
 		if n.ctx >= 0 && n.ctx < len(fn.Params) {
 			n.ctxName = fn.Params[n.ctx].Name()
 		}
+		// A method of a type that keeps its context waits until that one
+		// ends, which counts as its receiver's.
+		if recv := fn.Signature.Recv(); n.ctx < 0 && recv != nil {
+			if f, ok := c.carriedOf(recv.Type()); ok {
+				n.ctx = 0
+				n.ctxName = fn.Params[0].Name() + "." + c.structOf(recv.Type()).Field(f).Name()
+			}
+		}
 		c.nodes[obj] = n
 		bodies = append(bodies, body{fn, n})
 	}
@@ -249,7 +270,7 @@ func run(pass *analysis.Pass) (any, error) {
 	for changed := true; changed; {
 		changed = false
 		for _, b := range bodies {
-			if b.n.derives == 0 && contextResult(b.fn.Signature) >= 0 {
+			if b.n.derives == 0 && c.contextResult(b.fn.Signature) >= 0 {
 				if k := c.derives(b.fn); k > 0 {
 					b.n.derives, changed = k, true
 				}
@@ -354,6 +375,12 @@ func (c *checker) scan(fn *ssa.Function, n *node, d *derivation) {
 				}
 			case *ssa.UnOp:
 				if i.Op == token.ARROW {
+					if x, ctor, ok := c.doneOf(i.X); ok {
+						// Closed when the worker its constructor started
+						// returns, which waits as long as the constructor.
+						n.items = append(n.items, item{pos: i.Pos(), desc: "channel receive", dep: c.nodes[ctor], derived: d.derived(x), verb: "waits for the worker of", direct: true})
+						continue
+					}
 					k := c.ends(i.X, d)
 					if k == always && fanIn(i) {
 						k = untilCtx // the goroutines it waits for wait only until ctx ends
@@ -951,21 +978,296 @@ func (c *checker) derivation(root ssa.Value) *derivation {
 	return &derivation{c: c, root: root, memo: map[ssa.Value]bool{}}
 }
 
-// contextResult returns the index of the first context.Context result, or
-// -1.
-func contextResult(sig *types.Signature) int {
+// contextResult returns the index of the first result that is a
+// context.Context, or a pointer to a type that keeps one, or -1.
+func (c *checker) contextResult(sig *types.Signature) int {
 	for i := range sig.Results().Len() {
-		if contract.IsContext(sig.Results().At(i).Type()) {
+		t := sig.Results().At(i).Type()
+		if _, ok := c.carriedOf(t); ok || contract.IsContext(t) {
 			return i
 		}
 	}
 	return -1
 }
 
+// carriedFields finds the struct types of pkg that keep the context they
+// were made with: those with one context.Context field that only stores
+// into a value its function just allocated write.
+func carriedFields(pkg *types.Package, funcs []*ssa.Function) map[*types.TypeName]int {
+	out := map[*types.TypeName]int{}
+	for _, name := range pkg.Scope().Names() {
+		tn, ok := pkg.Scope().Lookup(name).(*types.TypeName)
+		if !ok {
+			continue
+		}
+		st, ok := tn.Type().Underlying().(*types.Struct)
+		if !ok {
+			continue
+		}
+		f := -1
+		for i := range st.NumFields() {
+			if contract.IsContext(st.Field(i).Type()) {
+				if f >= 0 {
+					f = -2
+				}
+				if f == -1 {
+					f = i
+				}
+			}
+		}
+		if f >= 0 {
+			out[tn] = f
+		}
+	}
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				var addr ssa.Value
+				switch i := instr.(type) {
+				case *ssa.Store:
+					addr = i.Addr
+				default:
+					// Any other use of a context field's address, such as
+					// passing &t.ctx, may write it.
+					for _, op := range instr.Operands(nil) {
+						if fa, ok := (*op).(*ssa.FieldAddr); ok && !isLoad(instr) {
+							unmark(out, fa)
+						}
+					}
+					continue
+				}
+				fa, ok := addr.(*ssa.FieldAddr)
+				if !ok {
+					continue
+				}
+				if a, fresh := fa.X.(*ssa.Alloc); fresh && a.Parent() == fn {
+					continue
+				}
+				unmark(out, fa)
+			}
+		}
+		for _, anon := range fn.AnonFuncs {
+			visit(anon)
+		}
+	}
+	for _, fn := range funcs {
+		if fn.Parent() == nil {
+			visit(fn)
+		}
+	}
+	return out
+}
+
+// doneFields finds the channel fields of types that keep their context
+// that only their constructor makes, that nothing sends on, and that a
+// goroutine the constructor starts on every path closes on every path, as
+// in
+//
+//	w := &worker{ctx: ctx, done: make(chan struct{})}
+//	go func() { w.run(); close(w.done) }()
+func (c *checker) doneFields(funcs []*ssa.Function) map[doneKey]*types.Func {
+	makers := map[doneKey]*ssa.Function{}
+	closers := map[doneKey][]ssa.Instruction{}
+	bad := map[doneKey]bool{}
+	key := func(fa *ssa.FieldAddr) (doneKey, bool) {
+		p, ok := fa.X.Type().Underlying().(*types.Pointer)
+		if !ok {
+			return doneKey{}, false
+		}
+		n, ok := types.Unalias(p.Elem()).(*types.Named)
+		if !ok {
+			return doneKey{}, false
+		}
+		if _, carried := c.carried[n.Obj()]; !carried {
+			return doneKey{}, false
+		}
+		if _, ok := n.Underlying().(*types.Struct).Field(fa.Field).Type().Underlying().(*types.Chan); !ok {
+			return doneKey{}, false
+		}
+		return doneKey{n.Obj(), fa.Field}, true
+	}
+	// fieldOf returns the field a channel value is loaded from.
+	fieldOf := func(v ssa.Value) (doneKey, bool) {
+		if u, ok := v.(*ssa.UnOp); ok && u.Op == token.MUL {
+			if fa, ok := u.X.(*ssa.FieldAddr); ok {
+				return key(fa)
+			}
+		}
+		return doneKey{}, false
+	}
+	var visit func(fn *ssa.Function)
+	visit = func(fn *ssa.Function) {
+		for _, b := range fn.Blocks {
+			for _, instr := range b.Instrs {
+				switch i := instr.(type) {
+				case *ssa.Store:
+					fa, ok := i.Addr.(*ssa.FieldAddr)
+					if !ok {
+						continue
+					}
+					k, ok := key(fa)
+					if !ok {
+						continue
+					}
+					_, made := i.Val.(*ssa.MakeChan)
+					if a, fresh := fa.X.(*ssa.Alloc); !made || !fresh || makers[k] != nil && makers[k] != fn || a.Parent() != fn {
+						bad[k] = true
+					}
+					makers[k] = fn
+				case *ssa.Send:
+					if k, ok := fieldOf(i.Chan); ok {
+						bad[k] = true
+					}
+				case *ssa.Select:
+					for _, st := range i.States {
+						if k, ok := fieldOf(st.Chan); ok && st.Dir == types.SendOnly {
+							bad[k] = true
+						}
+					}
+				case ssa.CallInstruction:
+					common := i.Common()
+					if bi, ok := common.Value.(*ssa.Builtin); ok && bi.Name() == "close" {
+						if k, ok := fieldOf(common.Args[0]); ok {
+							closers[k] = append(closers[k], instr)
+						}
+					}
+				}
+			}
+		}
+		for _, anon := range fn.AnonFuncs {
+			visit(anon)
+		}
+	}
+	for _, fn := range funcs {
+		if fn.Parent() == nil {
+			visit(fn)
+		}
+	}
+	out := map[doneKey]*types.Func{}
+	for k, maker := range makers {
+		cs := closers[k]
+		if bad[k] || len(cs) != 1 {
+			continue
+		}
+		closer := cs[0]
+		worker := closer.Parent()
+		obj, ok := maker.Object().(*types.Func)
+		if !ok || worker.Parent() != maker || !onEveryPath(closer) || !startedOnEveryPath(maker, worker) {
+			continue
+		}
+		out[k] = obj
+	}
+	return out
+}
+
+// onEveryPath reports whether instr runs before every return of its
+// function, or is deferred.
+func onEveryPath(instr ssa.Instruction) bool {
+	if _, ok := instr.(*ssa.Defer); ok {
+		return true
+	}
+	for _, b := range instr.Parent().Blocks {
+		if _, ret := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ret && !instr.Block().Dominates(b) {
+			return false
+		}
+	}
+	return true
+}
+
+// startedOnEveryPath reports whether fn starts the closure worker with a
+// go statement that runs before every return of fn, and nowhere else.
+func startedOnEveryPath(fn, worker *ssa.Function) bool {
+	var start ssa.Instruction
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			mc, ok := instr.(*ssa.MakeClosure)
+			if !ok || mc.Fn != worker {
+				continue
+			}
+			refs := *mc.Referrers()
+			if len(refs) != 1 || start != nil {
+				return false
+			}
+			g, ok := refs[0].(*ssa.Go)
+			if !ok || g.Call.Value != mc {
+				return false
+			}
+			start = g
+		}
+	}
+	return start != nil && onEveryPath(start)
+}
+
+// doneOf returns, for a receive from such a field, the value it is a field
+// of and the constructor that starts its worker.
+func (c *checker) doneOf(ch ssa.Value) (ssa.Value, *types.Func, bool) {
+	u, ok := ch.(*ssa.UnOp)
+	if !ok || u.Op != token.MUL {
+		return nil, nil, false
+	}
+	fa, ok := u.X.(*ssa.FieldAddr)
+	if !ok {
+		return nil, nil, false
+	}
+	p, ok := fa.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return nil, nil, false
+	}
+	n, ok := types.Unalias(p.Elem()).(*types.Named)
+	if !ok {
+		return nil, nil, false
+	}
+	ctor, ok := c.dones[doneKey{n.Obj(), fa.Field}]
+	if !ok || c.nodes[ctor] == nil {
+		return nil, nil, false
+	}
+	return fa.X, ctor, true
+}
+
+func isLoad(instr ssa.Instruction) bool {
+	u, ok := instr.(*ssa.UnOp)
+	return ok && u.Op == token.MUL
+}
+
+// unmark drops fa's type from out when fa addresses its context field.
+func unmark(out map[*types.TypeName]int, fa *ssa.FieldAddr) {
+	p, ok := fa.X.Type().Underlying().(*types.Pointer)
+	if !ok {
+		return
+	}
+	n, ok := types.Unalias(p.Elem()).(*types.Named)
+	if !ok {
+		return
+	}
+	if f, ok := out[n.Obj()]; ok && f == fa.Field {
+		delete(out, n.Obj())
+	}
+}
+
+// carriedOf returns the context field of t, a pointer to a type that keeps
+// its context.
+func (c *checker) carriedOf(t types.Type) (int, bool) {
+	p, ok := t.Underlying().(*types.Pointer)
+	if !ok {
+		return 0, false
+	}
+	n, ok := types.Unalias(p.Elem()).(*types.Named)
+	if !ok {
+		return 0, false
+	}
+	f, ok := c.carried[n.Obj()]
+	return f, ok
+}
+
+func (c *checker) structOf(t types.Type) *types.Struct {
+	return t.Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct)
+}
+
 // derives returns 1 plus the context parameter that every return of fn
 // derives its first context result from, or 0.
 func (c *checker) derives(fn *ssa.Function) int {
-	r := contextResult(fn.Signature)
+	r := c.contextResult(fn.Signature)
 	for k, p := range fn.Params {
 		if !contract.IsContext(p.Type()) {
 			continue
@@ -991,7 +1293,7 @@ func (c *checker) derivesOf(fn *types.Func, r int) (int, bool) {
 	if k, ok := derivers[fn.FullName()]; ok && r == 0 {
 		return k, true
 	}
-	if contextResult(fn.Signature()) != r {
+	if c.contextResult(fn.Signature()) != r {
 		return 0, false
 	}
 	if n := c.nodes[fn]; n != nil {
@@ -1069,7 +1371,35 @@ func (d *derivation) compute(v ssa.Value) bool {
 	case *ssa.FreeVar:
 		// A closure's captured value: the binding its maker gave it.
 		return d.bound(x)
+	case *ssa.Alloc:
+		// A value of a type that keeps its context, made with a derived one.
+		f, ok := d.c.carriedOf(x.Type())
+		if !ok {
+			return false
+		}
+		stored := false
+		for _, r := range *x.Referrers() {
+			fa, ok := r.(*ssa.FieldAddr)
+			if !ok || fa.Field != f {
+				continue
+			}
+			for _, u := range *fa.Referrers() {
+				if st, ok := u.(*ssa.Store); ok && st.Addr == fa {
+					if !d.derived(st.Val) {
+						return false
+					}
+					stored = true
+				}
+			}
+		}
+		return stored
 	case *ssa.UnOp:
+		// The context a value of a type that keeps one was made with.
+		if fa, ok := x.X.(*ssa.FieldAddr); ok && x.Op == token.MUL {
+			if f, ok := d.c.carriedOf(fa.X.Type()); ok && f == fa.Field {
+				return d.derived(fa.X)
+			}
+		}
 		// A captured variable that every store sets to a derived context.
 		if x.Op != token.MUL {
 			return false

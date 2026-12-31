@@ -384,3 +384,99 @@ func UsesNamed(ctx context.Context, ch chan int) { // want UsesNamed:"waits\\(un
 	constrain.Cancelable(ctx)
 	_ = named(ch)
 }
+
+// A worker keeps the context it was made with, and its methods wait until
+// that one ends.
+type worker struct {
+	ctx    context.Context
+	cancel context.CancelFunc
+	queue  chan int
+	done   chan struct{}
+}
+
+func newWorker(ctx context.Context) *worker { // want newWorker:"waits\\(until param 0 ends, derives from param 0\\)"
+	ctx, cancel := context.WithCancel(ctx)
+	w := &worker{ctx: ctx, cancel: cancel, queue: make(chan int), done: make(chan struct{})}
+	go func() {
+		w.run()
+		close(w.done)
+	}()
+	return w
+}
+
+// done is closed once run returns, which it does once w.ctx ends.
+func (w *worker) close() { // want close:"waits\\(until param 0 ends\\)"
+	w.cancel()
+	<-w.done
+}
+
+func (w *worker) run() { // want run:"waits\\(until param 0 ends\\)"
+	for {
+		select {
+		case <-w.ctx.Done():
+			return
+		case <-w.queue:
+		}
+	}
+}
+
+func (w *worker) submit(x int) error { // want submit:"waits\\(until param 0 ends\\)"
+	select {
+	case w.queue <- x:
+		return nil
+	case <-w.ctx.Done():
+		return w.ctx.Err()
+	}
+}
+
+func UsesWorker(ctx context.Context) error { // want UsesWorker:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	w := newWorker(ctx)
+	defer w.close()
+	return w.submit(1)
+}
+
+// One made with another context can wait after ctx ends.
+func UsesOtherWorker(ctx context.Context) error { // want UsesOtherWorker:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	w := newWorker(context.Background()) // want `Cancelable: calls cancel.newWorker with a context that ctx doesn't cancel`
+	return w.submit(1)                   // want `Cancelable: calls \(\*cancel.worker\).submit with a context that ctx doesn't cancel`
+}
+
+// A type whose context field is assigned after it is made keeps nothing.
+type rebound struct {
+	ctx context.Context
+}
+
+func (r *rebound) reset() { r.ctx = context.Background() }
+
+func (r *rebound) wait() { // want wait:"waits\\(forever: channel receive in \\(\\*cancel.rebound\\).wait\\)"
+	select {
+	case <-r.ctx.Done():
+	}
+}
+
+// A worker that may return without closing done leaves its receivers
+// waiting.
+type leaky struct {
+	ctx  context.Context
+	done chan struct{}
+}
+
+func newLeaky(ctx context.Context, skip bool) *leaky { // want newLeaky:"waits\\(until param 0 ends, derives from param 0\\)"
+	l := &leaky{ctx: ctx, done: make(chan struct{})}
+	go func() {
+		<-l.ctx.Done()
+		if skip {
+			return
+		}
+		close(l.done)
+	}()
+	return l
+}
+
+func UsesLeaky(ctx context.Context) { // want UsesLeaky:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	l := newLeaky(ctx, true)
+	<-l.done // want `Cancelable: channel receive can wait after ctx ends`
+}
