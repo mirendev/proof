@@ -2,11 +2,15 @@
 package releasefix
 
 import (
+	"context"
 	"database/sql"
+	"log"
 	"os"
 
 	_ "miren.dev/proof/constrain"
 )
+
+func scan(s interface{ Scan(...any) error }, n *int) error { return s.Scan(n) }
 
 func Rows(db *sql.DB) (int, error) {
 	rows, err := db.Query("select 1")
@@ -16,7 +20,7 @@ func Rows(db *sql.DB) (int, error) {
 	defer rows.Close()
 	n := 0
 	for rows.Next() {
-		if err := rows.Scan(&n); err != nil {
+		if err := scan(rows, &n); err != nil {
 			return 0, err // want `Release: returns without releasing`
 		}
 	}
@@ -73,3 +77,48 @@ func Fallback(name string) {
 	}
 	_ = f
 } // want `Release: returns without releasing`
+
+// No fix: the logger writes to f after NewLogger returns.
+func NewLogger(name string) *log.Logger {
+	if f, err := os.Create(name); err == nil {
+		return log.New(f, "", 0) // want `Release: returns without releasing`
+	}
+	return nil
+}
+
+// No fix: a helper can keep the file without returning it.
+var output any
+
+func keep(w any) { output = w }
+
+func SetOutput() {
+	f := newFile()
+	keep(f)
+} // want `Release: returns without releasing`
+
+// No fix: the defer would close the file on the path that hands it back.
+func MaybeKeep(keep bool) *os.File { // want MaybeKeep:"owns"
+	f := newFile()
+	if keep {
+		return f
+	}
+	return nil // want `Release: returns without releasing`
+}
+
+// No fix: closing conn here would wait for the caller to close the rows.
+func Query(ctx context.Context, db *sql.DB) (*sql.Rows, error) { // want Query:"owns"
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return conn.QueryContext(ctx, "select 1") // want `Release: returns without releasing`
+}
+
+func LateDefer(early bool) {
+	f := newFile()
+	defer f.Close()
+	if early {
+		return // want `Release: returns without releasing`
+	}
+	defer f.Close()
+}

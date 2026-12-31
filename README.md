@@ -97,7 +97,7 @@ go vet -vettool="$bin/proofvet" -checked="$(go list -m)/..." ./...
 
 Add `-release`, `-locks`, `-owner` or `-fails` to run only that check, as in `go vet -vettool="$bin/proofvet" -release -checked=example.com/first/... ./...`. Your module doesn't need to require Proof for this.
 
-Some findings carry a fix that is safe to apply even when the finding is wrong: a leaked file, `database/sql` handle or network connection gets `defer x.Close()` after its error check, and a kept view gets copied with `bytes.Clone`. `go fix` applies them, and `-diff` shows them first:
+Some findings carry a fix. For example, `go fix` can insert `defer f.Close()` after a file's error check or copy a kept view with `bytes.Clone`. The release check can report a leak without suggesting a fix: `log.New` keeps its writer, so closing the file when the constructor returns would break the logger. Use `-diff` to preview the edits:
 
 ```sh
 go fix -fixtool="$bin/proofvet" -release -owner -checked="$(go list -m)/..." -diff ./...
