@@ -352,7 +352,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if c == nil || c.Effects&^elsewhere == 0 || c.Trusted != "" {
 			continue
 		}
-		check(res, cres, fn, c.Effects&^elsewhere, rep, nil)
+		(&bodyChecker{res: res, cres: cres, want: c.Effects &^ elsewhere, rep: rep}).check(fn)
 	}
 	res.Recursive = recursion(pass, res, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -527,7 +527,12 @@ func runInfer(pass *analysis.Pass) (any, error) {
 			changed := false
 			if inf.Effects != 0 {
 				var lost contract.Effect
-				check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, nil)
+				(&bodyChecker{
+					res:  res,
+					cres: cres,
+					want: inf.Effects,
+					rep:  func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l },
+				}).check(fn)
 				if lost &= inf.Effects; lost != 0 {
 					inf.Effects &^= lost
 					changed = true
@@ -544,7 +549,13 @@ func runInfer(pass *analysis.Pass) (any, error) {
 						free[c.Params[k]] = true
 					}
 					var lost contract.Effect
-					check(res, cres, c, re.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, free)
+					(&bodyChecker{
+						res:  res,
+						cres: cres,
+						want: re.Effects,
+						rep:  func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l },
+						free: free,
+					}).check(c)
 					if lost &= re.Effects; lost != 0 {
 						re.Effects &^= lost
 						changed = true
@@ -1084,7 +1095,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		return
 	}
 	if _, ok := fn.Syntax().(*ast.FuncLit); ok {
-		check(res, cres, fn, want, reportTo(pass), nil) // a closure keeps it by its body
+		(&bodyChecker{res: res, cres: cres, want: want, rep: reportTo(pass)}).check(fn) // a closure keeps it by its body
 		return
 	}
 	obj, ok := fn.Object().(*types.Func)
@@ -1149,11 +1160,20 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, have, want con
 	return have | assumed
 }
 
-// check reports what fn does that want forbids. Calls to the parameters in
-// free are left to fn's caller, as calls to an iterator's yield are.
-func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
-	for _, f := range bodies(cres, fn) {
-		checkBody(res, cres, f, want, rep, free)
+// bodyChecker checks a function and its non-returned closures for effects that
+// want forbids. Calls to the parameters in free are left to the caller, as
+// calls to an iterator's yield are.
+type bodyChecker struct {
+	res  *Result
+	cres *contract.Result
+	want contract.Effect
+	rep  reporter
+	free map[ssa.Value]bool
+}
+
+func (c *bodyChecker) check(fn *ssa.Function) {
+	for _, f := range bodies(c.cres, fn) {
+		c.body(f)
 	}
 }
 
@@ -1174,21 +1194,21 @@ func bodies(cres *contract.Result, fn *ssa.Function) []*ssa.Function {
 	return out
 }
 
-func checkBody(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
+func (c *bodyChecker) body(fn *ssa.Function) {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			pos := position(instr, fn)
-			if isPredicate(cres, instr) {
+			if isPredicate(c.cres, instr) {
 				continue // the compiler drops a closure that is never called
 			}
-			if a, ok := instr.(*ssa.Alloc); ok && stackInGc(cres, a) {
+			if a, ok := instr.(*ssa.Alloc); ok && stackInGc(c.cres, a) {
 				continue
 			}
-			if eff, why := direct(instr); eff&want != 0 {
-				rep(eff&want, pos, "%s: %s", eff&want, why)
+			if eff, why := c.direct(instr); eff&c.want != 0 {
+				c.rep(eff&c.want, pos, "%s: %s", eff&c.want, why)
 			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
-				checkCall(res, cres, call, want, pos, rep, free)
+				c.call(call, pos)
 			}
 		}
 	}
@@ -1268,7 +1288,7 @@ func position(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 }
 
 // direct reports an effect that an instruction has on its own.
-func direct(instr ssa.Instruction) (contract.Effect, string) {
+func (c *bodyChecker) direct(instr ssa.Instruction) (contract.Effect, string) {
 	switch i := instr.(type) {
 	case *ssa.Send:
 		return contract.NoBlock | contract.NoWrite, "channel send may block and synchronizes"
@@ -1548,10 +1568,11 @@ func fresh(addr ssa.Value) bool {
 	}
 }
 
-func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos, rep reporter, free map[ssa.Value]bool) {
-	if free[call.Common().Value] {
+func (c *bodyChecker) call(call ssa.CallInstruction, pos token.Pos) {
+	if c.free[call.Common().Value] {
 		return
 	}
+	want := c.want
 	if _, ok := call.(*ssa.Go); ok {
 		want &^= contract.NoBlock | contract.NoPanic | contract.Terminates // the callee runs on another goroutine
 		if want == 0 {
@@ -1561,12 +1582,12 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	common := call.Common()
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		if b.Name() == "append" && want&contract.NoAlloc != 0 {
-			rep(contract.NoAlloc, pos, "NoAlloc: append may allocate")
+			c.rep(contract.NoAlloc, pos, "NoAlloc: append may allocate")
 		}
 		switch b.Name() {
 		case "append", "copy", "clear", "close", "delete":
 			if want&contract.NoWrite != 0 {
-				rep(contract.NoWrite, pos, "NoWrite: %s may write memory that exists before the call", b.Name())
+				c.rep(contract.NoWrite, pos, "NoWrite: %s may write memory that exists before the call", b.Name())
 			}
 		}
 		return
@@ -1574,28 +1595,28 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if common.IsInvoke() {
 		// Conversions to the interface keep its methods' contracts.
 		m := common.Method.Origin()
-		if missing := want &^ contractOf(cres, m); missing != 0 {
-			rep(missing, pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
+		if missing := want &^ contractOf(c.cres, m); missing != 0 {
+			c.rep(missing, pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
 		}
 		return
 	}
-	if e, ok := cres.FuncEffects(common.Value); ok {
+	if e, ok := c.cres.FuncEffects(common.Value); ok {
 		// Callers pass only functions that keep the parameter's contract.
 		if missing := want &^ e; missing != 0 {
-			rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
+			c.rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
 		}
 		return
 	}
-	if fr, ok := res.FuncResult(common.Value); ok {
+	if fr, ok := c.res.FuncResult(common.Value); ok {
 		if missing := want &^ fr.Effects; missing != 0 {
-			rep(missing, pos, "%s: calls %s, which does not promise %s", missing, fr.Name, missing)
+			c.rep(missing, pos, "%s: calls %s, which does not promise %s", missing, fr.Name, missing)
 		}
 		if kept := want & fr.Effects; kept != 0 {
 			tc := TrustedCall{Pos: pos, Callee: fr.Name, Effects: kept}
 			if fr.Table {
-				res.TrustedCalls = append(res.TrustedCalls, tc)
+				c.res.TrustedCalls = append(c.res.TrustedCalls, tc)
 			} else {
-				res.InferredCalls = append(res.InferredCalls, tc)
+				c.res.InferredCalls = append(c.res.InferredCalls, tc)
 			}
 		}
 		// Scoped parameters run during the call. A closure of this
@@ -1603,14 +1624,14 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 		// anything else can't be.
 		for k, arg := range common.Args {
 			if fr.Funcs[k]&contract.Scoped != 0 && !nested(arg) {
-				rep(want, pos, "%s: can't show that the function passed to %s promises %s", want, fr.Name, want)
+				c.rep(want, pos, "%s: can't show that the function passed to %s promises %s", want, fr.Name, want)
 			}
 		}
 		return
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
-		rep(want, pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
+		c.rep(want, pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
 		return
 	}
 	if callee.Parent() != nil {
@@ -1624,8 +1645,8 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if obj.Pkg() != nil && obj.Pkg().Path() == "miren.dev/proof/constrain" {
 		return
 	}
-	have := promised(res, cres, obj, res.CallEffects(callee), want, pos)
+	have := promised(c.res, c.cres, obj, c.res.CallEffects(callee), want, pos)
 	if missing := want &^ have; missing != 0 {
-		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
+		c.rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
 	}
 }
