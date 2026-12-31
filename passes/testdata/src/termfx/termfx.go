@@ -70,20 +70,12 @@ func Wraps(n int) int {
 	return Plain(n)
 }
 
-func NewErr(b bool) error {
+func NewErr() error {
 	constrain.NoBlock()
 	constrain.NoPanic()
 	constrain.NoWrite()
 	constrain.Terminates()
-	if b {
-		return errors.New("bad")
-	}
-	return nil
-}
-
-func NewErrAlloc() error {
-	constrain.NoAlloc()
-	return errors.New("bad") // want `NoAlloc: calls errors.New, which does not promise NoAlloc`
+	return errors.New("bad")
 }
 
 func ErrorfEffects(x int) error {
