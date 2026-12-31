@@ -354,7 +354,11 @@ func (c *checker) scan(fn *ssa.Function, n *node, d *derivation) {
 				}
 			case *ssa.UnOp:
 				if i.Op == token.ARROW {
-					direct(i.Pos(), "channel receive", c.ends(i.X, d))
+					k := c.ends(i.X, d)
+					if k == always && fanIn(i) {
+						k = untilCtx // the goroutines it waits for wait only until ctx ends
+					}
+					direct(i.Pos(), "channel receive", k)
 				}
 			case *ssa.Select:
 				if !i.Blocking {
@@ -376,8 +380,57 @@ func (c *checker) scan(fn *ssa.Function, n *node, d *derivation) {
 		if lit, ok := anon.Syntax().(*ast.FuncLit); ok && c.cres.Predicates[lit] {
 			continue
 		}
+		if onlyReturned(fn, anon) {
+			continue // it waits when its caller calls it, through a func value
+		}
 		c.scan(anon, n, d)
 	}
+}
+
+// returnedValue reports whether v is only returned, perhaps after a
+// conversion such as to a named func type or an interface.
+func returnedValue(v ssa.Value) bool {
+	for _, r := range *v.Referrers() {
+		switch r := r.(type) {
+		case *ssa.Return:
+		case *ssa.ChangeType:
+			if !returnedValue(r) {
+				return false
+			}
+		case *ssa.MakeInterface:
+			if !returnedValue(r) {
+				return false
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
+// onlyReturned reports whether fn makes its closure anon only to return
+// it, so that anon doesn't run during a call of fn.
+func onlyReturned(fn, anon *ssa.Function) bool {
+	returned := false
+	for _, b := range fn.Blocks {
+		for _, instr := range b.Instrs {
+			for _, op := range instr.Operands(nil) {
+				v := *op
+				if mc, ok := v.(*ssa.MakeClosure); ok && mc.Fn == anon {
+					if !returnedValue(mc) {
+						return false
+					}
+					returned = true
+				} else if mc, ok := instr.(*ssa.MakeClosure); v == anon && (!ok || mc.Fn != anon) {
+					if _, ok := instr.(*ssa.Return); !ok {
+						return false
+					}
+					returned = true
+				}
+			}
+		}
+	}
+	return returned
 }
 
 // call adds what a static call, defer or go statement waits for.
@@ -454,6 +507,9 @@ func roomy(ch ssa.Value) bool {
 	if mc == nil {
 		return false
 	}
+	if f := fanOf(mc); f != nil && f.roomy {
+		return true
+	}
 	size, ok := mc.Size.(*ssa.Const)
 	if !ok || size.Value == nil || inLoop(mc.Block()) {
 		return false
@@ -520,6 +576,272 @@ func roomy(ch ssa.Value) bool {
 		return true
 	}
 	return uses(mc) && sends <= size.Int64()
+}
+
+// A fan is a channel that goroutines started once per element of a slice
+// send one value each on, as in
+//
+//	done := make(chan error, len(xs))
+//	for _, x := range xs {
+//		go func() { done <- work(ctx, x) }()
+//	}
+//	for range xs {
+//		if err := <-done; err != nil { ... }
+//	}
+type fan struct {
+	// roomy: its buffer holds len(xs), so no send waits.
+	roomy bool
+	// recv is the one receive on it, made once per element of xs after the
+	// goroutines start, each of which sends on every path. It waits only as
+	// long as they do.
+	recv *ssa.UnOp
+}
+
+// fanOf returns the fan that mc makes, or nil.
+func fanOf(mc *ssa.MakeChan) *fan {
+	if inLoop(mc.Block()) {
+		return nil
+	}
+	var sends []*ssa.Send
+	var recvs []*ssa.UnOp
+	var starts []*ssa.Go
+	seen := map[ssa.Value]bool{}
+	var uses func(v ssa.Value) bool
+	uses = func(v ssa.Value) bool {
+		if seen[v] {
+			return true
+		}
+		seen[v] = true
+		for _, r := range *v.Referrers() {
+			switch r := r.(type) {
+			case *ssa.Send:
+				if r.X == v {
+					return false
+				}
+				sends = append(sends, r)
+			case *ssa.UnOp:
+				switch {
+				case r.Op == token.ARROW:
+					recvs = append(recvs, r)
+				case r.Op != token.MUL || !uses(r):
+					return false
+				}
+			case *ssa.Store:
+				addr, ok := r.Addr.(*ssa.Alloc)
+				if r.Val != mc || !ok || !uses(addr) {
+					return false
+				}
+			case *ssa.DebugRef:
+			case *ssa.MakeClosure:
+				// Captured by a goroutine.
+				if len(*r.Referrers()) != 1 {
+					return false
+				}
+				g, ok := (*r.Referrers())[0].(*ssa.Go)
+				if !ok || g.Call.Value != r {
+					return false
+				}
+				starts = append(starts, g)
+				fn := r.Fn.(*ssa.Function)
+				for i, b := range r.Bindings {
+					if b == v && !uses(fn.FreeVars[i]) {
+						return false
+					}
+				}
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	if !uses(mc) || len(sends) != 1 || len(starts) != 1 || len(recvs) > 1 {
+		return nil
+	}
+	send, start := sends[0], starts[0]
+	// One goroutine per element, the only place that sends, once.
+	loop, ok := rangeLoopOf(start.Block())
+	if !ok || send.Parent() != start.Call.Value.(*ssa.MakeClosure).Fn || inLoop(send.Block()) {
+		return nil
+	}
+	f := &fan{}
+	if n := lenOf(mc.Size); n != nil && sameSlice(n, loop.xs) {
+		f.roomy = true
+	}
+	if len(recvs) == 1 {
+		recv := recvs[0]
+		rl, ok := rangeLoopOf(recv.Block())
+		everyPath := true
+		for _, b := range send.Parent().Blocks {
+			if _, ret := b.Instrs[len(b.Instrs)-1].(*ssa.Return); ret && !send.Block().Dominates(b) {
+				everyPath = false
+			}
+		}
+		if ok && everyPath && recv.Parent() == mc.Parent() && sameSlice(rl.xs, loop.xs) && loop.header.Dominates(rl.header) {
+			f.recv = recv
+		}
+	}
+	return f
+}
+
+// fanIn reports whether recv is the receive of a fan.
+func fanIn(recv *ssa.UnOp) bool {
+	mc := madeChan(recv.X)
+	if mc == nil {
+		return false
+	}
+	f := fanOf(mc)
+	return f != nil && f.recv == recv
+}
+
+// A rangeLoop is a loop over a slice as for range xs compiles: a header
+// that tests i+1 < len(xs), with i starting at -1, and a body block that
+// runs once on every pass.
+type rangeLoop struct {
+	header *ssa.BasicBlock
+	xs     ssa.Value
+}
+
+// rangeLoopOf returns the loop whose body block is b, when the loop itself
+// runs at most once per call of its function.
+func rangeLoopOf(b *ssa.BasicBlock) (rangeLoop, bool) {
+	if len(b.Preds) != 1 {
+		return rangeLoop{}, false
+	}
+	h := b.Preds[0]
+	ifs, ok := h.Instrs[len(h.Instrs)-1].(*ssa.If)
+	if !ok || h.Succs[0] != b {
+		return rangeLoop{}, false
+	}
+	cmp, ok := ifs.Cond.(*ssa.BinOp)
+	if !ok || cmp.Op != token.LSS {
+		return rangeLoop{}, false
+	}
+	xs := lenOf(cmp.Y)
+	inc, ok := cmp.X.(*ssa.BinOp)
+	if xs == nil || !ok || inc.Op != token.ADD || !isConst(inc.Y, 1) {
+		return rangeLoop{}, false
+	}
+	phi, ok := inc.X.(*ssa.Phi)
+	if !ok || phi.Block() != h {
+		return rangeLoop{}, false
+	}
+	entered := false
+	for k, e := range phi.Edges {
+		switch {
+		case e == inc:
+		case isConst(e, -1) && !inLoop(h.Preds[k]):
+			entered = true
+		default:
+			return rangeLoop{}, false
+		}
+	}
+	return rangeLoop{h, xs}, entered
+}
+
+func isConst(v ssa.Value, n int64) bool {
+	k, ok := v.(*ssa.Const)
+	return ok && k.Value != nil && k.Int64() == n
+}
+
+// lenOf returns xs when v is len(xs) of a slice.
+func lenOf(v ssa.Value) ssa.Value {
+	call, ok := v.(*ssa.Call)
+	if !ok || len(call.Call.Args) != 1 {
+		return nil
+	}
+	if b, ok := call.Call.Value.(*ssa.Builtin); !ok || b.Name() != "len" {
+		return nil
+	}
+	if _, ok := call.Call.Args[0].Type().Underlying().(*types.Slice); !ok {
+		return nil
+	}
+	return call.Call.Args[0]
+}
+
+// sameSlice reports whether a and b are the same slice: one value, or loads
+// of the same field of a local variable that is stored once, when it is
+// made, and whose address goes nowhere else, such as a parameter the
+// function takes the address of.
+func sameSlice(a, b ssa.Value) bool {
+	if a == b {
+		return true
+	}
+	la, ok1 := a.(*ssa.UnOp)
+	lb, ok2 := b.(*ssa.UnOp)
+	if !ok1 || !ok2 || la.Op != token.MUL || lb.Op != token.MUL {
+		return false
+	}
+	return sameAddr(la.X, lb.X)
+}
+
+func sameAddr(a, b ssa.Value) bool {
+	fa, ok1 := a.(*ssa.FieldAddr)
+	fb, ok2 := b.(*ssa.FieldAddr)
+	if ok1 && ok2 {
+		return fa.Field == fb.Field && sameAddr(fa.X, fb.X)
+	}
+	al, ok := a.(*ssa.Alloc)
+	return ok && a == b && storedOnce(al)
+}
+
+// storedOnce reports whether alloc is written only by one store of a whole
+// value and is otherwise only read, through field addresses that are only
+// loaded, here or in closures that capture it.
+func storedOnce(alloc *ssa.Alloc) bool {
+	stores := 0
+	var check func(v ssa.Value) bool
+	check = func(v ssa.Value) bool {
+		for _, r := range *v.Referrers() {
+			switch r := r.(type) {
+			case *ssa.Store:
+				if r.Addr != alloc || r.Val == v {
+					return false
+				}
+				stores++
+			case *ssa.FieldAddr:
+				if !check(r) {
+					return false
+				}
+			case *ssa.MakeClosure:
+				fn := r.Fn.(*ssa.Function)
+				for i, b := range r.Bindings {
+					if b == v && !readOnly(fn.FreeVars[i]) {
+						return false
+					}
+				}
+			case *ssa.UnOp:
+				if r.Op != token.MUL {
+					return false
+				}
+			case *ssa.DebugRef:
+			default:
+				return false
+			}
+		}
+		return true
+	}
+	return check(alloc) && stores == 1
+}
+
+// readOnly reports whether a closure only loads from the address it
+// captures, directly or through field addresses.
+func readOnly(v ssa.Value) bool {
+	for _, r := range *v.Referrers() {
+		switch r := r.(type) {
+		case *ssa.FieldAddr:
+			if !readOnly(r) {
+				return false
+			}
+		case *ssa.UnOp:
+			if r.Op != token.MUL {
+				return false
+			}
+		case *ssa.DebugRef:
+		default:
+			return false
+		}
+	}
+	return true
 }
 
 // madeChan returns the make(chan) that ch is, through the variable that
@@ -620,6 +942,9 @@ type derivation struct {
 	c    *checker
 	root ssa.Value
 	memo map[ssa.Value]bool
+	// trail lists the values memoized in order, so a failed assumption can
+	// take back what was concluded from it.
+	trail []ssa.Value
 }
 
 func (c *checker) derivation(root ssa.Value) *derivation {
@@ -702,8 +1027,20 @@ func (d *derivation) derived(v ssa.Value) bool {
 	if r, ok := d.memo[v]; ok {
 		return r
 	}
-	d.memo[v] = false // a cycle through phis derives nothing by itself
+	// A cycle, as in ctx, cancel = context.WithCancel(ctx) or a phi in a
+	// loop, derives v if every way into it does, so assume v while it is
+	// computed. A cycle can start only from a value from outside it or from
+	// a variable's nil zero value, which never waits: Done on it panics.
+	d.memo[v] = true
+	mark := len(d.trail)
+	d.trail = append(d.trail, v)
 	r := d.compute(v)
+	if !r {
+		for _, w := range d.trail[mark+1:] {
+			delete(d.memo, w)
+		}
+		d.trail = d.trail[:mark+1]
+	}
 	d.memo[v] = r
 	return r
 }

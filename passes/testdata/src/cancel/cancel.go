@@ -223,3 +223,164 @@ func Escapes(ctx context.Context) chan int { // want Escapes:"waits\\(until para
 	out <- 1 // want `Cancelable: channel send can wait after ctx ends`
 	return out
 }
+
+func work(ctx context.Context, x int) error {
+	select {
+	case <-ctx.Done():
+		return ctx.Err()
+	case <-time.After(time.Millisecond):
+		return nil
+	}
+}
+
+// One result per goroutine into a buffer with room for all of them, and one
+// receive per goroutine: neither side waits after the workers stop.
+func FanOut(ctx context.Context, xs []int) error { // want FanOut:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, len(xs))
+	for _, x := range xs {
+		go func() {
+			done <- work(ctx, x)
+		}()
+	}
+	var first error
+	for range xs {
+		if err := <-done; err != nil && first == nil {
+			first = err
+			cancel()
+		}
+	}
+	return first
+}
+
+// A goroutine that may return without sending leaves a receive waiting.
+func FanOutSkips(ctx context.Context, xs []int) { // want FanOutSkips:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	done := make(chan error, len(xs))
+	for _, x := range xs {
+		go func() {
+			if x < 0 {
+				return
+			}
+			done <- work(ctx, x)
+		}()
+	}
+	for range xs {
+		<-done // want `Cancelable: channel receive can wait after ctx ends`
+	}
+}
+
+// A goroutine started on only some passes sends fewer values than the
+// loop receives. Its send is counted only when every pass starts one.
+func FanOutSome(ctx context.Context, xs []int) { // want FanOutSome:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	done := make(chan error, len(xs))
+	for _, x := range xs {
+		if x > 0 {
+			go func() { done <- work(ctx, x) }() // want `Cancelable: channel send can wait after ctx ends`
+		}
+	}
+	for range xs {
+		<-done // want `Cancelable: channel receive can wait after ctx ends`
+	}
+}
+
+// A smaller buffer can fill before the receives start.
+func FanOutSmall(ctx context.Context, xs []int) { // want FanOutSmall:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	done := make(chan error, 1)
+	for _, x := range xs {
+		go func() {
+			done <- work(ctx, x) // want `Cancelable: channel send can wait after ctx ends`
+		}()
+	}
+	for range xs {
+		<-done
+	}
+}
+
+// Receiving over another slice counts nothing.
+func FanOutOther(ctx context.Context, xs, ys []int) { // want FanOutOther:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	done := make(chan error, len(xs))
+	for _, x := range xs {
+		go func() { done <- work(ctx, x) }()
+	}
+	for range ys {
+		<-done // want `Cancelable: channel receive can wait after ctx ends`
+	}
+}
+
+// A closure that a function only returns runs when its caller calls it, so
+// the function that makes it doesn't wait for it.
+func source(ch chan int) func(context.Context) {
+	return func(ctx context.Context) { ch <- 1 }
+}
+
+func sources() (func(), error) {
+	ch := make(chan int)
+	return func() { <-ch }, nil
+}
+
+func UsesSources(ctx context.Context, ch chan int) error { // want UsesSources:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	_ = source(ch)
+	_, err := sources()
+	return err
+}
+
+// One it calls does charge it.
+func calls(ch chan int) { // want calls:"waits\\(forever: channel send in cancel.calls\\$1\\)"
+	f := func() { ch <- 1 }
+	f()
+}
+
+type Request struct{ Items []int }
+
+// The goroutines read the request they range over, and the context they
+// share is the one derived from ctx.
+func FanOutRequest(ctx context.Context, r Request) error { // want FanOutRequest:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	ctx, cancel := context.WithCancel(ctx)
+	defer cancel()
+	done := make(chan error, len(r.Items))
+	for i := range r.Items {
+		go func() { done <- work(ctx, r.Items[i]) }()
+	}
+	var first error
+	for range r.Items {
+		if err := <-done; err != nil && first == nil {
+			first = err
+		}
+	}
+	return first
+}
+
+// One that writes the request can change what the receive loop ranges over.
+func FanOutWrites(ctx context.Context, r Request) { // want FanOutWrites:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	done := make(chan error, len(r.Items))
+	for _, x := range r.Items {
+		go func() {
+			r.Items = nil
+			done <- work(ctx, x) // want `Cancelable: channel send can wait after ctx ends`
+		}()
+	}
+	for range r.Items {
+		<-done // want `Cancelable: channel receive can wait after ctx ends`
+	}
+}
+
+type Source func(context.Context) error
+
+// A closure returned as a named func type.
+func named(ch chan int) Source {
+	return func(ctx context.Context) error { ch <- 1; return nil }
+}
+
+func UsesNamed(ctx context.Context, ch chan int) { // want UsesNamed:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	_ = named(ch)
+}
