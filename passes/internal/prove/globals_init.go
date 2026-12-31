@@ -5,7 +5,6 @@ import (
 	"go/constant"
 	"go/token"
 	"go/types"
-	"slices"
 
 	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
@@ -16,7 +15,7 @@ import (
 
 // initGlobals finds unexported package globals (and all globals in package
 // main) that are initialized once in init and never mutated or address-escaped
-// anywhere in the package, and records their constant initializer values.
+// anywhere in the package, and records their constant value initializers.
 func (p *Prover) initGlobals(ssaRes *buildssa.SSA) {
 	if ssaRes == nil || ssaRes.Pkg == nil {
 		return
@@ -42,10 +41,28 @@ func (p *Prover) initGlobals(ssaRes *buildssa.SSA) {
 		return
 	}
 
-	var allFuncs []*ssa.Function
+	b := &globalBuilder{
+		p:         p,
+		initFn:    initFn,
+		initStore: map[*ssa.Global]*ssa.Store{},
+		bad:       map[*ssa.Global]bool{},
+		visiting:  map[*ssa.Global]bool{},
+	}
+	b.scan(p.pkgFuncs(ssaRes, initFn), cands)
+
+	p.globals = map[*ssa.Global]*globalVal{}
+	for g := range cands {
+		if !b.bad[g] && b.initStore[g] != nil {
+			b.evalGlobal(g)
+		}
+	}
+}
+
+func (p *Prover) pkgFuncs(ssaRes *buildssa.SSA, initFn *ssa.Function) []*ssa.Function {
+	var out []*ssa.Function
 	seen := map[*ssa.Function]bool{}
-	var addFunc func(fn *ssa.Function)
-	addFunc = func(fn *ssa.Function) {
+	var add func(fn *ssa.Function)
+	add = func(fn *ssa.Function) {
 		if fn == nil || seen[fn] {
 			return
 		}
@@ -53,26 +70,29 @@ func (p *Prover) initGlobals(ssaRes *buildssa.SSA) {
 		if lit, ok := fn.Syntax().(*ast.FuncLit); ok && p.cres.Predicates[lit] {
 			return
 		}
-		allFuncs = append(allFuncs, fn)
+		out = append(out, fn)
 		for _, anon := range fn.AnonFuncs {
-			addFunc(anon)
+			add(anon)
 		}
 	}
-	addFunc(initFn)
+	add(initFn)
 	for _, fn := range ssaRes.SrcFuncs {
-		addFunc(fn)
+		add(fn)
 	}
+	return out
+}
 
-	b := &globalBuilder{
-		p:         p,
-		initFn:    initFn,
-		initStore: map[*ssa.Global]*ssa.Store{},
-		bad:       map[*ssa.Global]bool{},
-		loads:     map[*ssa.Global][]*ssa.UnOp{},
-		visiting:  map[*ssa.Global]bool{},
-	}
+type globalBuilder struct {
+	p         *Prover
+	initFn    *ssa.Function
+	initStore map[*ssa.Global]*ssa.Store
+	bad       map[*ssa.Global]bool
+	visiting  map[*ssa.Global]bool
+}
+
+func (b *globalBuilder) scan(funcs []*ssa.Function, cands map[*ssa.Global]bool) {
 	var opBuf [8]*ssa.Value
-	for _, fn := range allFuncs {
+	for _, fn := range funcs {
 		for _, blk := range fn.Blocks {
 			for _, instr := range blk.Instrs {
 				for _, op := range instr.Operands(opBuf[:0]) {
@@ -83,7 +103,7 @@ func (p *Prover) initGlobals(ssaRes *buildssa.SSA) {
 					if !ok || !cands[g] || b.bad[g] {
 						continue
 					}
-					if fn == initFn {
+					if fn == b.initFn {
 						if st, ok := instr.(*ssa.Store); ok && st.Addr == g && st.Val != g {
 							if b.initStore[g] != nil {
 								b.bad[g] = true
@@ -93,29 +113,13 @@ func (p *Prover) initGlobals(ssaRes *buildssa.SSA) {
 							continue
 						}
 					}
-					if !readOnlyUse(g, instr, false, func(u *ssa.UnOp) { b.loads[g] = append(b.loads[g], u) }) {
+					if !readOnlyUse(g, instr) {
 						b.bad[g] = true
 					}
 				}
 			}
 		}
 	}
-
-	p.globals = map[*ssa.Global]*globalVal{}
-	for g := range cands {
-		if !b.bad[g] && b.initStore[g] != nil {
-			b.evalGlobal(g)
-		}
-	}
-}
-
-type globalBuilder struct {
-	p         *Prover
-	initFn    *ssa.Function
-	initStore map[*ssa.Global]*ssa.Store
-	bad       map[*ssa.Global]bool
-	loads     map[*ssa.Global][]*ssa.UnOp
-	visiting  map[*ssa.Global]bool
 }
 
 func (b *globalBuilder) evalGlobal(g *ssa.Global) *globalVal {
@@ -129,19 +133,9 @@ func (b *globalBuilder) evalGlobal(g *ssa.Global) *globalVal {
 	b.visiting[g] = true
 	defer delete(b.visiting, g)
 
-	allowIndir := false
-	elemType := g.Type().Underlying().(*types.Pointer).Elem()
-	switch elemType.Underlying().(type) {
-	case *types.Slice:
-		allowIndir = !slices.ContainsFunc(b.loads[g], func(u *ssa.UnOp) bool { return !readOnlySlice(u) })
-	case *types.Pointer:
-		allowIndir = !slices.ContainsFunc(b.loads[g], func(u *ssa.UnOp) bool { return !readOnlyAddr(u, true) })
-	}
-	gv := b.evalVal(st.Val, st, allowIndir)
+	gv := b.evalVal(st.Val)
 	if gv == nil || gv.kind == gvUnknown {
-		// Keep a marker even for non-constant initializers so reads of this
-		// global stay invariant across calls.
-		gv = &globalVal{kind: gvUnknown, typ: elemType}
+		return nil
 	}
 	b.p.globals[g] = gv
 	return gv
@@ -152,68 +146,29 @@ func isLenCapCall(c *ssa.Call, v ssa.Value) bool {
 	return ok && (bi.Name() == "len" || bi.Name() == "cap") && len(c.Call.Args) == 1 && c.Call.Args[0] == v
 }
 
-func readOnlyUse(v ssa.Value, r ssa.Instruction, allowCmp bool, onLoad func(*ssa.UnOp)) bool {
+func readOnlyUse(v ssa.Value, r ssa.Instruction) bool {
 	switch r := r.(type) {
 	case *ssa.DebugRef:
 		return true
 	case *ssa.UnOp:
-		if r.Op != token.MUL || r.X != v {
-			return false
-		}
-		if onLoad != nil {
-			onLoad(r)
-		}
-		return true
+		return r.Op == token.MUL && r.X == v
 	case *ssa.FieldAddr:
-		return r.X == v && readOnlyAddr(r, false)
+		return r.X == v && readOnlyAddr(r)
 	case *ssa.IndexAddr:
-		return r.X == v && readOnlyAddr(r, false)
+		return r.X == v && readOnlyAddr(r)
 	case *ssa.Call:
 		return isLenCapCall(r, v)
-	case *ssa.BinOp:
-		return allowCmp && (r.Op == token.EQL || r.Op == token.NEQ)
 	}
 	return false
 }
 
-func readOnlyAddr(v ssa.Value, allowCmp bool) bool {
+func readOnlyAddr(v ssa.Value) bool {
 	refs := v.Referrers()
 	if refs == nil {
 		return false
 	}
 	for _, r := range *refs {
-		if !readOnlyUse(v, r, allowCmp, nil) {
-			return false
-		}
-	}
-	return true
-}
-
-func readOnlySlice(v ssa.Value) bool {
-	refs := v.Referrers()
-	if refs == nil {
-		return false
-	}
-	for _, r := range *refs {
-		switch r := r.(type) {
-		case *ssa.DebugRef:
-		case *ssa.IndexAddr:
-			if r.X != v || !readOnlyAddr(r, false) {
-				return false
-			}
-		case *ssa.Slice:
-			if r.X != v || !readOnlySlice(r) {
-				return false
-			}
-		case *ssa.Call:
-			if !isLenCapCall(r, v) {
-				return false
-			}
-		case *ssa.BinOp:
-			if r.Op != token.EQL && r.Op != token.NEQ {
-				return false
-			}
-		default:
+		if !readOnlyUse(v, r) {
 			return false
 		}
 	}
@@ -228,7 +183,7 @@ func constInt(v ssa.Value) (int64, bool) {
 	return constant.Int64Val(constant.ToInt(c.Value))
 }
 
-func (b *globalBuilder) evalVal(v ssa.Value, consumer ssa.Instruction, allowIndir bool) *globalVal {
+func (b *globalBuilder) evalVal(v ssa.Value) *globalVal {
 	switch x := v.(type) {
 	case *ssa.Const:
 		if x.Value == nil {
@@ -242,7 +197,7 @@ func (b *globalBuilder) evalVal(v ssa.Value, consumer ssa.Instruction, allowIndi
 			return &globalVal{kind: gvInt, val: n, typ: x.Type()}
 		}
 		if isInteger(x.Type()) {
-			if n, ok := constant.Int64Val(constant.ToInt(x.Value)); ok {
+			if n, ok := constInt(x); ok {
 				return &globalVal{kind: gvInt, val: n, typ: x.Type()}
 			}
 			return unknownVal
@@ -251,94 +206,20 @@ func (b *globalBuilder) evalVal(v ssa.Value, consumer ssa.Instruction, allowIndi
 			return &globalVal{kind: gvString, strVal: constant.StringVal(x.Value), typ: x.Type()}
 		}
 		return unknownVal
-
 	case *ssa.ChangeType:
-		return b.retype(b.evalVal(x.X, x, allowIndir), x.Type())
-
+		return b.retype(b.evalVal(x.X), x.Type())
 	case *ssa.Convert:
 		if contract.Lossless(x.X.Type(), x.Type(), b.p.pass.TypesSizes) {
-			return b.retype(b.evalVal(x.X, x, allowIndir), x.Type())
-		}
-		if sl, ok := x.Type().Underlying().(*types.Slice); ok {
-			if bs, ok := sl.Elem().Underlying().(*types.Basic); ok && bs.Kind() == types.Uint8 {
-				if gv := b.evalVal(x.X, x, false); gv.kind == gvString {
-					nilness := nilUnknown
-					if len(gv.strVal) > 0 {
-						nilness = nilFalse
-					}
-					return &globalVal{
-						kind:           gvSlice,
-						typ:            x.Type(),
-						val:            int64(len(gv.strVal)),
-						capVal:         -1,
-						strVal:         gv.strVal,
-						nilness:        nilness,
-						elemsImmutable: allowIndir,
-					}
-				}
-			}
+			return b.retype(b.evalVal(x.X), x.Type())
 		}
 		return unknownVal
-
 	case *ssa.UnOp:
-		if x.Op != token.MUL {
-			return unknownVal
-		}
-		if alloc, ok := x.X.(*ssa.Alloc); ok {
-			return b.evalAlloc(alloc, x)
-		}
-		if other := b.evalAddr(x.X, x); other != nil && other.kind != gvUnknown {
-			// Copying from another global aliases any slice/pointer target it
-			// holds, so keep only value-level facts on the copy.
-			cp := *other
-			cp.elemsImmutable = false
-			cp.pointee = nil
-			return &cp
+		if x.Op == token.MUL {
+			if alloc, ok := x.X.(*ssa.Alloc); ok {
+				return b.evalAlloc(alloc, x)
+			}
 		}
 		return unknownVal
-
-	case *ssa.Alloc:
-		out := &globalVal{kind: gvPtr, typ: x.Type(), nilness: nilFalse}
-		if allowIndir {
-			if pt := b.evalAlloc(x, consumer); pt.kind != gvUnknown {
-				out.pointee = pt
-			}
-		}
-		return out
-
-	case *ssa.Slice:
-		if x.Low != nil || x.High != nil || x.Max != nil {
-			return unknownVal
-		}
-		ptr, ok := x.X.Type().Underlying().(*types.Pointer)
-		if !ok {
-			return unknownVal
-		}
-		arr, ok := ptr.Elem().Underlying().(*types.Array)
-		if !ok {
-			return unknownVal
-		}
-		out := &globalVal{kind: gvSlice, typ: x.Type(), val: arr.Len(), capVal: arr.Len(), nilness: nilFalse}
-		if allowIndir {
-			if alloc, ok := x.X.(*ssa.Alloc); ok {
-				if av := b.evalAlloc(alloc, x); av.kind == gvArray {
-					out.elems = av.elems
-					out.elemsImmutable = true
-				}
-			}
-		}
-		return out
-
-	case *ssa.MakeSlice:
-		l, ok1 := constInt(x.Len)
-		c, ok2 := constInt(x.Cap)
-		if !ok1 || !ok2 || l < 0 || l > c {
-			return unknownVal
-		}
-		return &globalVal{kind: gvSlice, typ: x.Type(), val: l, capVal: c, nilness: nilFalse, elemsImmutable: allowIndir}
-
-	case *ssa.MakeMap, *ssa.MakeChan, *ssa.MakeClosure, *ssa.Function, *ssa.MakeInterface:
-		return &globalVal{kind: gvOther, typ: x.Type(), nilness: nilFalse}
 	}
 	return unknownVal
 }
@@ -352,39 +233,12 @@ func (b *globalBuilder) retype(gv *globalVal, t types.Type) *globalVal {
 	return &cp
 }
 
-func (b *globalBuilder) evalAddr(addr ssa.Value, at ssa.Instruction) *globalVal {
-	switch x := addr.(type) {
-	case *ssa.Global:
-		if st := b.initStore[x]; st == nil || !ssavars.Before(st, at) {
-			return nil
-		}
-		return b.evalGlobal(x)
-	case *ssa.FieldAddr:
-		return b.evalAddr(x.X, at).field(x.Field)
-	case *ssa.IndexAddr:
-		idx, ok := constInt(x.Index)
-		if !ok {
-			return nil
-		}
-		if _, isPtr := x.X.Type().Underlying().(*types.Pointer); isPtr {
-			return b.evalAddr(x.X, at).elem(idx)
-		}
-		return b.evalVal(x.X, at, false).elem(idx)
-	}
-	return nil
-}
-
-// evalAlloc evaluates a composite literal or new(T) allocation in init whose
-// fields and elements are populated by constant-path stores before consumer
-// and whose address does not escape elsewhere.
 func (b *globalBuilder) evalAlloc(alloc *ssa.Alloc, consumer ssa.Instruction) *globalVal {
 	if alloc.Parent() != b.initFn || consumer == nil || consumer.Parent() != b.initFn || !ssavars.Before(alloc, consumer) {
 		return unknownVal
 	}
 	elemType := alloc.Type().Underlying().(*types.Pointer).Elem()
 	var root *globalVal
-	// partial marks freshly created container nodes so subfield/subelement
-	// writes never conflict with or mutate a whole-value store.
 	partial := map[*globalVal]bool{}
 	ensurePartial := func(slot **globalVal, typ types.Type) *globalVal {
 		if *slot == nil {
@@ -404,7 +258,6 @@ func (b *globalBuilder) evalAlloc(alloc *ssa.Alloc, consumer ssa.Instruction) *g
 		if refs == nil {
 			return false
 		}
-		hasStore, hasSub := false, false
 		for _, r := range *refs {
 			if addr == alloc && r == consumer {
 				continue
@@ -412,16 +265,14 @@ func (b *globalBuilder) evalAlloc(alloc *ssa.Alloc, consumer ssa.Instruction) *g
 			switch r := r.(type) {
 			case *ssa.DebugRef:
 			case *ssa.Store:
-				if r.Addr != addr || !ssavars.Before(r, consumer) || hasStore || hasSub || *slot != nil {
+				if r.Addr != addr || !ssavars.Before(r, consumer) || *slot != nil {
 					return false
 				}
-				hasStore = true
-				*slot = b.evalVal(r.Val, consumer, false)
+				*slot = b.evalVal(r.Val)
 			case *ssa.FieldAddr:
-				if r.X != addr || hasStore {
+				if r.X != addr {
 					return false
 				}
-				hasSub = true
 				cur := ensurePartial(slot, typ)
 				if cur == nil || cur.kind != gvStruct {
 					return false
@@ -438,10 +289,9 @@ func (b *globalBuilder) evalAlloc(alloc *ssa.Alloc, consumer ssa.Instruction) *g
 				}
 			case *ssa.IndexAddr:
 				idx, ok := constInt(r.Index)
-				if r.X != addr || hasStore || !ok {
+				if r.X != addr || !ok {
 					return false
 				}
-				hasSub = true
 				cur := ensurePartial(slot, typ)
 				if cur == nil || cur.kind != gvArray {
 					return false

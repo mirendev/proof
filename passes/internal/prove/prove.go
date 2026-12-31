@@ -546,31 +546,11 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 	}
 }
 
-func (a *analyzer) solve(f facts, extra ...term) *solved {
-	return solve(f, a.pass.TypesSizes, a.termBounds, extra...)
-}
-
-func (a *analyzer) termBounds(t term) (lo int64, hasLo bool, hi int64, hasHi bool) {
-	if rf := a.cres.Refinement(t.r.typ()); rf != nil {
-		lo, hasLo, hi, hasHi = rf.Bounds(t.kind)
-	}
-	if t.r.m != nil {
-		glo, gHasLo, ghi, gHasHi := a.globalBounds(t)
-		if gHasLo && (!hasLo || glo > lo) {
-			lo, hasLo = glo, true
-		}
-		if gHasHi && (!hasHi || ghi < hi) {
-			hi, hasHi = ghi, true
-		}
-	}
-	return lo, hasLo, hi, hasHi
-}
-
 // everyCase reports whether ok holds in every case of ctx that its facts
 // don't rule out.
 func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
 	for _, f := range ctx.cases() {
-		s := a.solve(f, terms...)
+		s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 		if s.infeasible || a.nilContradiction(f, s) {
 			continue
 		}
@@ -586,11 +566,6 @@ func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved
 func (a *analyzer) nilContradiction(f facts, s *solved) bool {
 	for _, r := range f.isNil {
 		if a.nonNil(f, s, r) {
-			return true
-		}
-	}
-	for _, r := range f.nonNil {
-		if a.globalNilness(r) == nilTrue {
 			return true
 		}
 	}
@@ -659,18 +634,10 @@ func (a *analyzer) read(addr ssa.Value, ver memVer, typ types.Type) (ref, bool) 
 	}
 	if ia, ok := addr.(*ssa.IndexAddr); ok {
 		elem := ia.Type().(*types.Pointer).Elem()
-		baseRef := a.canon(ia.X)
-		if a.immutableIndexBase(baseRef) {
-			ver = a.mem.entry
-		}
-		base := a.mem.index(baseRef, a.canon(ia.Index), ver, elem)
+		base := a.mem.index(a.canon(ia.X), a.canon(ia.Index), ver, elem)
 		return a.mem.loc(base, seg, immutable, typ), true
 	}
-	baseRef := a.canon(addr)
-	if a.immutableBase(baseRef) {
-		ver = a.mem.entry
-	}
-	return a.mem.loc(baseRef, seg, ver, typ), true
+	return a.mem.loc(a.canon(addr), seg, ver, typ), true
 }
 
 // frozen returns the value of a local variable that is stored exactly once,
@@ -973,7 +940,7 @@ func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) s
 			var g facts
 			g.concat(f)
 			a.callFacts(&g, c.calls)
-			gs := a.solve(g, terms...)
+			gs := solve(g, a.pass.TypesSizes, a.cres.Refinement, terms...)
 			if gs.infeasible || a.nilContradiction(g, gs) || a.holdsAll(g, gs, c.goals, c.nils) {
 				return true
 			}
@@ -996,7 +963,7 @@ func (a *analyzer) holdsAll(f facts, s *solved, goals []goal, g facts) bool {
 		}
 	}
 	for _, r := range g.isNil {
-		if c, ok := r.v.(*ssa.Const); !(ok && c.IsNil()) && !slices.Contains(f.isNil, r) && a.globalNilness(r) != nilTrue {
+		if c, ok := r.v.(*ssa.Const); !(ok && c.IsNil()) && !slices.Contains(f.isNil, r) {
 			return false
 		}
 	}
@@ -1011,9 +978,6 @@ func (a *analyzer) nonNil(ctx facts, s *solved, r ref) bool {
 	case *ssa.FreeVar:
 		// In a function literal, a free variable is the address of a
 		// captured variable.
-		return true
-	}
-	if a.globalNilness(r) == nilFalse {
 		return true
 	}
 	for _, n := range ctx.nonNil {
@@ -1756,7 +1720,7 @@ func (a *analyzer) appended(ctx facts, common *ssa.CallCommon) (int64, bool) {
 	if !ok {
 		return 0, false
 	}
-	s := a.solve(ctx, n.t)
+	s := solve(ctx, a.pass.TypesSizes, a.cres.Refinement, n.t)
 	hi, ok1 := s.bound(n.t, zero)
 	lo, ok2 := s.bound(zero, n.t)
 	if !ok1 || !ok2 || s.infeasible || hi != -lo {
@@ -1928,7 +1892,7 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, side
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
 		for _, f := range a.edge(pred, b).cases() {
-			s := a.solve(f, terms...)
+			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
 			}
