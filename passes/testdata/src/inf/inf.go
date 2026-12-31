@@ -3,6 +3,7 @@
 package inf
 
 import (
+	"slices"
 	"sort"
 
 	"b"
@@ -217,9 +218,54 @@ func IsNil(err error) bool { return err == nil } // want IsNil:`^inferred\(NoBlo
 
 func IsSeven(a any) bool { return a == 7 } // want IsSeven:`^inferred\(NoBlock\|NoPanic\|NoWrite\)$`
 
-func Eq[T comparable](a, b T) bool { return a == b } // want Eq:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+func Eq[T comparable](a, b T) bool { return a == b } // want Eq:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable0\)$`
 
 func Keyed(m map[any]int, k any) int { return m[k] } // want Keyed:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func GenericLookup[M ~map[K]V, K comparable, V any](m M, k K) V { return m[k] } // want GenericLookup:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable1\)$`
+
+func FindGeneric[S ~[]E, E comparable](s S, v E) int { // want FindGeneric:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable1\)$`
+	for i := range s {
+		if s[i] == v {
+			return i
+		}
+	}
+	return -1
+}
+
+func CallsEqConcrete(a, b string) bool { return Eq(a, b) } // want CallsEqConcrete:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite\)$`
+
+func CallsEqAny(a, b any) bool { return Eq(a, b) } // want CallsEqAny:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func CallsEqParam[U any, T comparable](_ U, a, b T) bool { return Eq(a, b) } // want CallsEqParam:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable1\)$`
+
+type Pair[A, B any] struct {
+	a A
+	b B
+}
+
+func CallsEqPair[A, B comparable](x, y Pair[A, B]) bool { return Eq(x, y) } // want CallsEqPair:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable0 comparable1\)$`
+
+func MixedAnyParam[T comparable](a, b struct { // want MixedAnyParam:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+	x any
+	y T
+}) bool {
+	return a == b
+}
+
+func CallsContainsParam[T comparable](xs []T, x T) bool { return slices.Contains(xs, x) } // want CallsContainsParam:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite comparable0\)$`
+
+type BoxG[T comparable] struct{ v T }
+
+func (b *BoxG[T]) Holds(x T) bool { return b.v == x } // want Holds:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0 comparable0\)$`
+
+func CallsBoxGConcrete(b *BoxG[string], x string) bool { return b.Holds(x) } // want CallsBoxGConcrete:`^inferred\(NoBlock\|NoPanic\|NoAlloc\|NoWrite nonnil0\)$`
+
+func CallsBoxGAny(b *BoxG[any], x any) bool { return b.Holds(x) } // want CallsBoxGAny:`^inferred\(NoBlock\|NoAlloc\|NoWrite\)$`
+
+func GenericIsNil[T comparable](x T) bool { return any(x) == nil } // want GenericIsNil:`^inferred\(NoBlock\|NoPanic\|NoWrite\)$`
+
+func GenericEqAny[T comparable](x T, y any) bool { return any(x) == y } // want GenericEqAny:`^inferred\(NoBlock\|NoPanic\|NoWrite comparable0\)$`
 
 // A method that only dereferences its receiver keeps NoPanic when callers
 // show the receiver isn't nil.

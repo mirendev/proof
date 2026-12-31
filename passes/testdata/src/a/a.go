@@ -1,6 +1,7 @@
 package a
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -94,15 +95,41 @@ func Writes(p *box, m map[int]int, xs []int, c chan int) int {
 	return q.n + arr[0] + local.n
 }
 
-func Search(s string, xs []int) int {
+func Search(s string, xs []int, anys []any) int {
 	constrain.NoPanic()
 	constrain.NoWrite()
 	n := strings.LastIndex(s, "/")
 	if strings.HasPrefix(s, "a") {
 		n++
 	}
-	_ = strings.Repeat(s, n)       // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
-	return n + slices.Index(xs, 1) // want `calls slices.Index, which does not promise NoPanic$`
+	_ = strings.Repeat(s, n)  // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
+	_ = slices.Index(anys, 1) // want `calls slices.Index, which does not promise NoPanic$`
+	return n + slices.Index(xs, 1)
+}
+
+type kv struct {
+	k string
+	n int
+}
+
+type hasAny struct {
+	x any
+}
+
+func ComparableGenerics(ss []string, s string, kvs []kv, item kv, ms map[string]int, anys []any, bads []hasAny, bad hasAny, mv map[string]any, mk map[any]int, x, y any) bool {
+	constrain.NoPanic()
+	ok := slices.Contains(ss, s) &&
+		slices.Equal(ss, ss) &&
+		slices.Contains(kvs, item) &&
+		maps.Equal(ms, ms) &&
+		b.Eq(s, "x")
+	_ = slices.Contains(anys, x)   // want `NoPanic: calls slices.Contains, which does not promise NoPanic`
+	_ = slices.Contains(bads, bad) // want `NoPanic: calls slices.Contains, which does not promise NoPanic`
+	_ = slices.Equal(anys, anys)   // want `NoPanic: calls slices.Equal, which does not promise NoPanic`
+	_ = maps.Equal(mv, mv)         // want `NoPanic: calls maps.Equal, which does not promise NoPanic`
+	_ = maps.Equal(mk, mk)         // want `NoPanic: calls maps.Equal, which does not promise NoPanic`
+	_ = b.Eq(x, y)                 // want `NoPanic: calls b.Eq, which does not promise NoPanic`
+	return ok
 }
 
 // Comparing or hashing an interface panics when its dynamic type isn't
