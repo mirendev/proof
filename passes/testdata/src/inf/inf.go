@@ -3,6 +3,8 @@
 package inf
 
 import (
+	"errors"
+	"fmt"
 	"sort"
 
 	"b"
@@ -356,3 +358,17 @@ func deferred() (n int) { // want deferred:`^inferred\(NoBlock\|NoPanic\|NoWrite
 
 // Results that are fresh allocations aren't nil, without the prover.
 func fresh() *Node { return &Node{} } // want fresh:`^inferred\(NoBlock\|NoPanic\|NoWrite ensures\(r0 != nil\)\)$`
+
+func checkErrNew(ok bool) (int, error) { // want checkErrNew:`^inferred\(NoBlock\|NoPanic\|NoWrite ensures\(r1 != nil \|\| 0 <= r0\)\)$`
+	if !ok {
+		return -1, errors.New("bad")
+	}
+	return 1, nil
+}
+
+func checkErrorf(ok bool) (int, error) { // want checkErrorf:`^inferred\( ensures\(r1 != nil \|\| 0 <= r0\)\)$`
+	if !ok {
+		return -1, fmt.Errorf("bad: %v", ok)
+	}
+	return 1, nil
+}

@@ -13,8 +13,8 @@ import (
 
 // stdEntry is the contract of a standard library function, which the passes
 // take on trust. Ensures are Go expressions over the function's parameter and
-// named result names. An unnamed result is res, or res0, res1, ... when there
-// are several.
+// named result names; res (or res0, res1, ... when there are several) also
+// names each result, since Go releases may add or rename result names.
 type stdEntry struct {
 	effects Effect
 	ensures []string
@@ -171,6 +171,11 @@ var stdTable = map[string]stdEntry{
 	"slices.Index":        {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
+
+	"errors.New": {search, []string{"res != nil"}},
+	// Formatting arguments can invoke arbitrary methods, so Errorf promises
+	// only a non-nil error.
+	"fmt.Errorf": {0, []string{"res != nil"}},
 }
 
 // stdScoped lists standard library functions whose func parameters, named
@@ -335,15 +340,16 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	}
 	for i := range sig.Results().Len() {
 		r := sig.Results().At(i)
-		name := r.Name()
-		switch {
-		case name != "":
-		case sig.Results().Len() == 1:
-			name = "res"
-		default:
-			name = fmt.Sprintf("res%d", i)
+		fallback := fmt.Sprintf("res%d", i)
+		if sig.Results().Len() == 1 {
+			fallback = "res"
 		}
-		declare(name, r.Type(), Slot{Result: true, Index: i})
+		if r.Name() != "" {
+			declare(r.Name(), r.Type(), Slot{Result: true, Index: i})
+		}
+		if pkg.Scope().Lookup(fallback) == nil {
+			declare(fallback, r.Type(), Slot{Result: true, Index: i})
+		}
 	}
 	var preds []Pred
 	for _, src := range e.ensures {

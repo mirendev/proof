@@ -1,6 +1,8 @@
 package termfx
 
 import (
+	"errors"
+	"fmt"
 	"strings"
 
 	"miren.dev/proof/constrain"
@@ -66,4 +68,26 @@ func Loopy(n int) int {
 func Wraps(n int) int {
 	constrain.NoOverflow()
 	return Plain(n)
+}
+
+func NewErr(b bool) error {
+	constrain.NoBlock()
+	constrain.NoPanic()
+	constrain.NoWrite()
+	constrain.Terminates()
+	if b {
+		return errors.New("bad")
+	}
+	return nil
+}
+
+func NewErrAlloc() error {
+	constrain.NoAlloc()
+	return errors.New("bad") // want `NoAlloc: calls errors.New, which does not promise NoAlloc`
+}
+
+func ErrorfEffects(x int) error {
+	constrain.NoPanic()
+	constrain.Terminates()
+	return fmt.Errorf("bad: %d", x) // want `calls fmt.Errorf, which does not promise NoBlock\|NoPanic\|Terminates`
 }

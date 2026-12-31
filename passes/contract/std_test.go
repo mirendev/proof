@@ -28,6 +28,28 @@ func TestStdTable(t *testing.T) {
 	}
 }
 
+// TestStdEnsuresResultNames checks that res still names a single result even
+// when a Go release gives that result a name (such as fmt.Errorf's err).
+func TestStdEnsuresResultNames(t *testing.T) {
+	sizes := types.SizesFor("gc", "amd64")
+	pkg := types.NewPackage("fmt", "fmt")
+	str := types.Typ[types.String]
+	anySlice := types.NewSlice(types.Universe.Lookup("any").Type())
+	errType := types.Universe.Lookup("error").Type()
+	params := types.NewTuple(
+		types.NewVar(token.NoPos, pkg, "format", str),
+		types.NewVar(token.NoPos, pkg, "a", anySlice),
+	)
+	for _, resName := range []string{"", "err"} {
+		res := types.NewTuple(types.NewVar(token.NoPos, pkg, resName, errType))
+		fn := types.NewFunc(token.NoPos, pkg, "Errorf", types.NewSignatureType(nil, nil, nil, params, res, true))
+		preds, err := StdEnsures(fn, sizes)
+		if err != nil || len(preds) != 1 {
+			t.Errorf("result name %q: got %v, %v", resName, preds, err)
+		}
+	}
+}
+
 // TestStdScoped checks that every Scoped entry names a func parameter of a
 // real function, and counts a method's receiver as parameter 0.
 func TestStdScoped(t *testing.T) {
