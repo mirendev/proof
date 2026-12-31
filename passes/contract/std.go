@@ -13,8 +13,8 @@ import (
 
 // stdEntry is the contract of a standard library function, which the passes
 // take on trust. Ensures are Go expressions over the function's parameter and
-// named result names; res (or res0, res1, ... when there are several) also
-// names each result, since Go releases may add or rename result names.
+// named result names. An unnamed result is res, or res0, res1, ... when there
+// are several.
 type stdEntry struct {
 	effects Effect
 	ensures []string
@@ -172,10 +172,7 @@ var stdTable = map[string]stdEntry{
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
 
-	"errors.New": {search, []string{"res != nil"}},
-	// Formatting arguments can invoke arbitrary methods, so Errorf promises
-	// only a non-nil error.
-	"fmt.Errorf": {0, []string{"res != nil"}},
+	"errors.New": {search, nil},
 }
 
 // stdScoped lists standard library functions whose func parameters, named
@@ -330,9 +327,9 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	pkg := types.NewPackage("std/"+fn.Pkg().Path(), "std")
 	slots := map[*types.Var]Slot{}
 	declare := func(name string, t types.Type, s Slot) {
-		if v := types.NewVar(token.NoPos, pkg, name, t); name != "" && pkg.Scope().Insert(v) == nil {
-			slots[v] = s
-		}
+		v := types.NewVar(token.NoPos, pkg, name, t)
+		pkg.Scope().Insert(v)
+		slots[v] = s
 	}
 	for i := range sig.Params().Len() {
 		p := sig.Params().At(i)
@@ -340,13 +337,15 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	}
 	for i := range sig.Results().Len() {
 		r := sig.Results().At(i)
-		slot := Slot{Result: true, Index: i}
-		declare(r.Name(), r.Type(), slot)
-		if sig.Results().Len() == 1 {
-			declare("res", r.Type(), slot)
-		} else {
-			declare(fmt.Sprintf("res%d", i), r.Type(), slot)
+		name := r.Name()
+		switch {
+		case name != "":
+		case sig.Results().Len() == 1:
+			name = "res"
+		default:
+			name = fmt.Sprintf("res%d", i)
 		}
+		declare(name, r.Type(), Slot{Result: true, Index: i})
 	}
 	var preds []Pred
 	for _, src := range e.ensures {
