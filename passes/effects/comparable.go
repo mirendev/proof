@@ -59,9 +59,6 @@ func hashes(v ssa.Value, params *types.TypeParamList) (uint64, bool) {
 func compares(x, y ssa.Value, params *types.TypeParamList) (uint64, bool) {
 	mx, okx := hashes(x, params)
 	my, oky := hashes(y, params)
-	if okx && mx == 0 || oky && my == 0 {
-		return 0, true
-	}
 	if okx && (!oky || bits.OnesCount64(mx) <= bits.OnesCount64(my)) {
 		return mx, true
 	}
@@ -88,14 +85,11 @@ func comparableArgs(need []int, targs []types.Type, params *types.TypeParamList)
 
 // maskToSlice returns the set bit indexes of mask in ascending order.
 func maskToSlice(mask uint64) []int {
-	if mask == 0 {
-		return nil
-	}
-	out := make([]int, 0, bits.OnesCount64(mask))
-	for mask != 0 {
-		i := bits.TrailingZeros64(mask)
-		out = append(out, i)
-		mask &^= 1 << i
+	var out []int
+	for i := range 64 {
+		if mask&(1<<i) != 0 {
+			out = append(out, i)
+		}
 	}
 	return out
 }

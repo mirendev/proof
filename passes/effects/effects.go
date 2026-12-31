@@ -1317,6 +1317,13 @@ func position(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	return fn.Pos()
 }
 
+func (c *bodyChecker) record(m uint64, ok bool) bool {
+	if ok {
+		c.comp |= m
+	}
+	return ok
+}
+
 // direct reports an effect that an instruction has on its own.
 func (c *bodyChecker) direct(instr ssa.Instruction) (contract.Effect, string) {
 	switch i := instr.(type) {
@@ -1336,27 +1343,19 @@ func (c *bodyChecker) direct(instr ssa.Instruction) (contract.Effect, string) {
 			return contract.NoWrite, "store to memory that may exist before the call"
 		}
 	case *ssa.MapUpdate:
-		if m, ok := hashes(i.Key, c.tparams); !ok {
+		if !c.record(hashes(i.Key, c.tparams)) {
 			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
-		} else {
-			c.comp |= m
 		}
 		if _, ok := i.Map.(*ssa.MakeMap); !ok {
 			return contract.NoWrite, "write to a map that may exist before the call"
 		}
 	case *ssa.Lookup:
-		if m, ok := hashes(i.Index, c.tparams); !ok {
+		if !c.record(hashes(i.Index, c.tparams)) {
 			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
-		} else {
-			c.comp |= m
 		}
 	case *ssa.Call:
-		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" {
-			if m, ok := hashes(i.Call.Args[1], c.tparams); !ok {
-				return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
-			} else {
-				c.comp |= m
-			}
+		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" && !c.record(hashes(i.Call.Args[1], c.tparams)) {
+			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
 		}
 	case *ssa.Panic:
 		return contract.NoPanic, "explicit panic"
@@ -1373,12 +1372,8 @@ func (c *bodyChecker) direct(instr ssa.Instruction) (contract.Effect, string) {
 	case *ssa.Go:
 		return contract.NoAlloc | contract.NoWrite, "starting a goroutine allocates and lets it write"
 	case *ssa.BinOp:
-		if i.Op == token.EQL || i.Op == token.NEQ {
-			if m, ok := compares(i.X, i.Y, c.tparams); !ok {
-				return contract.NoPanic, "comparing values whose dynamic type isn't comparable panics"
-			} else {
-				c.comp |= m
-			}
+		if (i.Op == token.EQL || i.Op == token.NEQ) && !c.record(compares(i.X, i.Y, c.tparams)) {
+			return contract.NoPanic, "comparing values whose dynamic type isn't comparable panics"
 		}
 		if t, ok := i.X.Type().Underlying().(*types.Basic); ok && t.Info()&types.IsString != 0 && i.Op == token.ADD {
 			return contract.NoAlloc, "string concatenation allocates"
