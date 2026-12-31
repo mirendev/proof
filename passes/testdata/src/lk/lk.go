@@ -1,6 +1,7 @@
 package lk
 
 import (
+	"errors"
 	"maps"
 	"slices"
 	"sort"
@@ -1192,4 +1193,60 @@ func (ca *Cache) TrustedStream() func() {
 		ca.m = nil
 		ca.mu.Unlock()
 	})
+}
+
+// A closure deferred after a deferred Unlock runs first, while the lock is
+// still held.
+func (ca *Cache) DeferAfterUnlock(x bool) (err error) {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	defer func() {
+		if err != nil {
+			ca.m = nil
+		}
+	}()
+	if x {
+		return errors.New("failed")
+	}
+	return nil
+}
+
+// One deferred before the Unlock runs after it.
+func (ca *Cache) DeferBeforeUnlock() {
+	defer func() {
+		ca.m = nil // want `writes ca.m without holding ca.mu`
+	}()
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+}
+
+// The closure must not release the lock its creator's deferred Unlock will.
+func (ca *Cache) DeferAfterUnlockReleases() {
+	ca.mu.Lock()
+	defer ca.mu.Unlock()
+	defer func() {
+		ca.mu.Unlock()
+	}() // want `may return without ca.mu, which its caller holds`
+}
+
+// A value literal is not yet shared when it initializes a variable that a
+// goroutine captures later.
+func LiteralValue() *Cache {
+	ca := Cache{m: map[string]int{}}
+	go func() {
+		ca.mu.Lock()
+		ca.m = nil
+		ca.mu.Unlock()
+	}()
+	return &ca
+}
+
+func LiteralReassigned() {
+	ca := Cache{}
+	go func() {
+		ca.mu.Lock()
+		ca.m = nil
+		ca.mu.Unlock()
+	}()
+	ca = Cache{} // want `writes ca.m without holding ca.mu`
 }

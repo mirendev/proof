@@ -1124,6 +1124,9 @@ func (c *checker) step(instr ssa.Instruction, s *state, report reporter) {
 	}
 	switch instr.(type) {
 	case *ssa.Defer:
+		if report != nil {
+			c.deferClosure(common, *s)
+		}
 		if op == "Unlock" {
 			s.deferred[l] = true
 		}
@@ -1470,34 +1473,61 @@ func (c *checker) passClosures(common *ssa.CallCommon, s state) {
 		if !ok || !only || funcs[k]&contract.Scoped == 0 {
 			continue
 		}
-		fn := mc.Fn.(*ssa.Function)
-		got := map[lock]mode{}
+		held := map[lock]mode{}
 		for l, m := range s.must {
-			if named[l] {
-				continue
-			}
-			if base, ok := c.captured(mc, l.base); ok {
-				cl := lock{base, l.path}
-				if _, ok := c.info[cl]; !ok {
-					c.info[cl] = c.info[l]
-				}
-				got[cl] = m
+			if !named[l] {
+				held[l] = m
 			}
 		}
-		if old, seen := c.inherit[fn]; seen {
-			for l, m := range old { // held at every call that passes it
-				if n, ok := got[l]; ok {
-					got[l] = min(m, n)
-				}
-			}
-			for l := range got {
-				if _, ok := old[l]; !ok {
-					delete(got, l)
-				}
-			}
-		}
-		c.inherit[fn] = got
+		c.inheritAt(mc, held)
 	}
+}
+
+// deferClosure records the locks that a closure deferred here, and used
+// nowhere else, starts holding: those held here whose Unlock was deferred
+// earlier, since deferred calls run last first.
+func (c *checker) deferClosure(common *ssa.CallCommon, s state) {
+	mc, ok := common.Value.(*ssa.MakeClosure)
+	if !ok || len(common.Args) != 0 || len(*mc.Referrers()) != 1 {
+		return
+	}
+	held := map[lock]mode{}
+	for l, m := range s.must {
+		if s.deferred[l] {
+			held[l] = m
+		}
+	}
+	c.inheritAt(mc, held)
+}
+
+// inheritAt records that mc's closure starts holding, and must still hold
+// on return, the locks in held that it captures. A closure made at several
+// places inherits only what all of them hold.
+func (c *checker) inheritAt(mc *ssa.MakeClosure, held map[lock]mode) {
+	fn := mc.Fn.(*ssa.Function)
+	got := map[lock]mode{}
+	for l, m := range held {
+		if base, ok := c.captured(mc, l.base); ok {
+			cl := lock{base, l.path}
+			if _, ok := c.info[cl]; !ok {
+				c.info[cl] = c.info[l]
+			}
+			got[cl] = m
+		}
+	}
+	if old, seen := c.inherit[fn]; seen {
+		for l, m := range old { // held at every call that passes it
+			if n, ok := got[l]; ok {
+				got[l] = min(m, n)
+			}
+		}
+		for l := range got {
+			if _, ok := old[l]; !ok {
+				delete(got, l)
+			}
+		}
+	}
+	c.inherit[fn] = got
 }
 
 // neverUnlocks reports whether fn, a function in this package, releases no
@@ -1715,10 +1745,28 @@ func (c *checker) accessIn(instr ssa.Instruction, addr ssa.Value, m mode, enclos
 }
 
 // initializes reports whether instr is a store into a composite literal
-// before the literal's address is used for anything else.
+// before the literal's address is used for anything else, or the first
+// store of a whole value into a local variable, as in x := T{...}, before
+// its address is used at all.
 func (c *checker) initializes(alloc *ssa.Alloc, instr ssa.Instruction) bool {
 	st, ok := instr.(*ssa.Store)
-	if !ok || alloc.Comment != "complit" || st.Block() != alloc.Block() {
+	if !ok || st.Block() != alloc.Block() {
+		return false
+	}
+	if alloc.Comment != "complit" {
+		if st.Addr != alloc {
+			return false
+		}
+		for _, i := range alloc.Block().Instrs {
+			if i == instr {
+				return true
+			}
+			for _, op := range i.Operands(nil) {
+				if *op == ssa.Value(alloc) {
+					return false
+				}
+			}
+		}
 		return false
 	}
 	uses := map[ssa.Instruction]bool{}
