@@ -37,7 +37,7 @@ type Prover struct {
 	cres    *contract.Result
 	assumes map[token.Pos]*contract.Assumption
 	inf     Inferred
-	globals map[*ssa.Global]*globalVal
+	globals map[*ssa.Global]*globalConst
 	initFn  *ssa.Function
 }
 
