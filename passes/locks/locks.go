@@ -605,6 +605,25 @@ func (c *checker) lockAt(base ssa.Value, path []int) lock {
 	return l
 }
 
+// guardLock names the lock that guards a field: the lock at path from base,
+// or, when ptr is set, the lock that the pointer at path points to. That lock
+// is named by the first load of the pointer, as a Lock call through it is; a
+// function that hasn't loaded the pointer can't hold the lock, so it gets a
+// name of its own.
+func (c *checker) guardLock(base ssa.Value, path []int, ptr bool) lock {
+	if !ptr {
+		return c.lockAt(base, path)
+	}
+	if first, ok := c.loads[loadKey{base, key(path)}]; ok {
+		return c.lockAt(first, nil)
+	}
+	l := lock{base, key(path) + "*"}
+	if _, ok := c.info[l]; !ok {
+		c.info[l] = lockInfo{level: -1, name: describe(base, path), named: true}
+	}
+	return l
+}
+
 // nameAt names l, when its name doesn't come from the source, by the receiver
 // of the Lock, Unlock or TryLock call at pos, such as rt.mu in rt.mu.Unlock(),
 // instead of the SSA value it was reached through.
@@ -1720,7 +1739,7 @@ func (c *checker) accessIn(instr ssa.Instruction, addr ssa.Value, m mode, enclos
 			if !slices.Equal(rest[:n], g.Field[:n]) {
 				continue
 			}
-			l := c.lockAt(base, slices.Concat(path[:k], g.Mu))
+			l := c.guardLock(base, slices.Concat(path[:k], g.Mu), g.Ptr)
 			held := s.must[l]
 			field := describe(base, slices.Concat(path[:k], g.Field))
 			if held >= m {

@@ -134,6 +134,7 @@ func Assumes(xs []int) {
 }
 
 var global int
+var globalMu *sync.Mutex
 
 type Locked struct { // want Locked:`types\(guards=1 levels=0\)`
 	mu  sync.Mutex
@@ -150,6 +151,7 @@ func _() {
 	constrain.LockLevel(&l.mu, -1)       // want `constant level of at least 0`
 	constrain.LockLevel(&l.p.mu, 1)      // want `can't follow a pointer`
 	constrain.GuardedBy(&global, &l.mu)  // want `needs the address of a field of a variable declared in this block`
+	constrain.GuardedBy(&l.n, globalMu)  // want `needs the address of a field of a variable declared in this block`
 	constrain.NoBlock()                  // want `may only declare variables`
 }
 

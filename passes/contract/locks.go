@@ -58,9 +58,11 @@ type Release struct {
 }
 
 // Guard states that the field at Field is guarded by the lock at Mu, both
-// paths inside the type.
+// paths inside the type. When Ptr is set, Mu is a field that points to the
+// lock.
 type Guard struct {
 	Field, Mu []int
+	Ptr       bool
 	Src       string
 }
 
@@ -339,9 +341,13 @@ func typeRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.Ca
 	if guard {
 		name = "constrain.GuardedBy"
 	}
-	// fieldOf reads &v.path where v is a variable of this block.
-	fieldOf := func(e ast.Expr) (*types.Var, types.Type, []int, bool) {
+	// fieldOf reads &v.path, or v.path itself when ptr is set, where v is
+	// a variable of this block.
+	fieldOf := func(e ast.Expr, ptr bool) (*types.Var, types.Type, []int, bool) {
 		x, ok := lockAddr(e)
+		if ptr {
+			x, ok = e, true
+		}
 		id := rootIdent(x)
 		var v *types.Var
 		if ok && id != nil {
@@ -370,7 +376,7 @@ func typeRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.Ca
 		return v, t, path, true
 	}
 	src := strings.TrimPrefix(types.ExprString(call), "constrain.")
-	v, ft, field, ok := fieldOf(call.Args[0])
+	v, ft, field, ok := fieldOf(call.Args[0], false)
 	if !ok {
 		return
 	}
@@ -397,7 +403,11 @@ func typeRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.Ca
 		tc.Levels = append(tc.Levels, Level{Mu: field, Level: int(n)})
 		return
 	}
-	mv, _, mu, ok := fieldOf(call.Args[1])
+	// A lock that the variable points to, as in GuardedBy(&s.n, s.mu)
+	// where mu is a *sync.Mutex, is named by the field that holds it.
+	_, ptr := lockAddr(call.Args[1])
+	ptr = !ptr
+	mv, _, mu, ok := fieldOf(call.Args[1], ptr)
 	if !ok {
 		return
 	}
@@ -405,5 +415,5 @@ func typeRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.Ca
 		pass.Reportf(call.Args[1].Pos(), "%s needs a lock in the same variable", name)
 		return
 	}
-	tc.Guards = append(tc.Guards, Guard{Field: field, Mu: mu, Src: src})
+	tc.Guards = append(tc.Guards, Guard{Field: field, Mu: mu, Ptr: ptr, Src: src})
 }

@@ -1250,3 +1250,53 @@ func LiteralReassigned() {
 	}()
 	ca = Cache{} // want `writes ca.m without holding ca.mu`
 }
+
+// A field guarded by a lock that the struct points to and shares, named by
+// the pointer field.
+type sessions struct {
+	mu    *sync.Mutex
+	m     map[string]int
+	spare *sync.Mutex
+}
+
+func _() {
+	var s sessions
+	constrain.GuardedBy(&s.m, s.mu)
+}
+
+func (s *sessions) Put(k string) {
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	s.m[k] = 1
+}
+
+func (s *sessions) Alias(k string) int {
+	mu := s.mu
+	mu.Lock()
+	defer mu.Unlock()
+	return s.m[k]
+}
+
+func (s *sessions) Unlocked(k string) int {
+	return s.m[k] // want `reads s.m without holding s.mu`
+}
+
+func (s *sessions) Wrong(k string) {
+	s.spare.Lock()
+	s.m[k] = 1 // want `writes s.m without holding s.mu`
+	s.spare.Unlock()
+}
+
+func (s *sessions) Other(o *sessions, k string) {
+	o.mu.Lock()
+	s.m[k] = 1 // want `writes s.m without holding s.mu`
+	o.mu.Unlock()
+}
+
+// Assigning the pointer makes each load its own lock.
+func (s *sessions) Replace(k string) {
+	s.mu.Lock()
+	s.mu = s.spare
+	s.m[k] = 1    // want `writes s.m without holding s.mu`
+	s.mu.Unlock() // want `unlocks s.mu, which it doesn't hold`
+} // want `may return holding s.mu`

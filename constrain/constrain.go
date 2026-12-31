@@ -69,6 +69,10 @@ func Trusted(reason string) {}
 //		var c Counter
 //		constrain.GuardedBy(&c.n, &c.mu)
 //	}
+//
+// When the type holds a pointer to a lock that it shares with other values,
+// pass that field instead of an address: constrain.GuardedBy(&s.n, s.mu).
+// The field must not be reassigned while the guarded field is in use.
 func GuardedBy[F any, L sync.Mutex | sync.RWMutex](field *F, mu *L) {}
 
 // LockLevel gives a lock a level, in a func _() block. While holding a lock,
