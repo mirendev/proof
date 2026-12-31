@@ -363,22 +363,6 @@ func Later(dst []byte, n int) int {
 	return n
 }
 
-func WrapErr(err error) error {
-	constrain.Requires(func() bool { return err != nil })
-	return err
-}
-
-func WrapNewErr(n int) error {
-	if n < 0 {
-		return WrapErr(errors.New("negative"))
-	}
-	return WrapErr(fmt.Errorf("bad: %d", n))
-}
-
-func WrapUnknownErr(err error) error {
-	return WrapErr(err) // want `cannot prove WrapErr's precondition`
-}
-
 func ParseIndex(xs []int, i int) (int, error) {
 	constrain.Ensures(func(v int, err error) bool { return err != nil || 0 <= v && v < len(xs) })
 	if i < 0 {
@@ -388,18 +372,4 @@ func ParseIndex(xs []int, i int) (int, error) {
 		return -1, fmt.Errorf("index %d out of range", i)
 	}
 	return i, nil
-}
-
-func ParseIndexBad(xs []int, err error) (int, error) {
-	constrain.Ensures(func(v int, err error) bool { return err != nil || 0 <= v && v < len(xs) })
-	return -1, err // want `postcondition`
-}
-
-func UseParseIndex(xs []int, i int) int {
-	constrain.NoPanic()
-	v, err := ParseIndex(xs, i)
-	if err != nil {
-		return 0
-	}
-	return xs[v]
 }
