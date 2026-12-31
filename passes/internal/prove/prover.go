@@ -131,10 +131,9 @@ type paths struct {
 }
 
 // solve closes the facts, plus the type bounds of every term they or extra
-// mention, under shortest paths. A term whose type has a Where gets its
-// bounds too, unless the term is a value that the code makes, which has to
-// prove them first.
-func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinement, extraBounds func(term) (int64, bool, int64, bool), extra ...term) *solved {
+// mention, under shortest paths. bounds supplies any additional constant bounds
+// on a term, such as a refined type's Where or an immutable global's elements.
+func solve(f facts, sizes types.Sizes, bounds func(term) (int64, bool, int64, bool), extra ...term) *solved {
 	s := &solved{idx: map[term]int{}}
 	var terms []term
 	node := func(t term) {
@@ -174,17 +173,8 @@ func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinem
 		if t.kind == contract.Zero || made(t.r) {
 			continue
 		}
-		if rf := refine(t.r.typ()); rf != nil {
-			lo, hasLo, hi, hasHi := rf.Bounds(t.kind)
-			if hasHi {
-				edges = append(edges, diff{t, zero, hi})
-			}
-			if hasLo && lo > math.MinInt64 {
-				edges = append(edges, diff{zero, t, -lo})
-			}
-		}
-		if extraBounds != nil && t.r.m != nil {
-			lo, hasLo, hi, hasHi := extraBounds(t)
+		if bounds != nil {
+			lo, hasLo, hi, hasHi := bounds(t)
 			if hasHi {
 				edges = append(edges, diff{t, zero, hi})
 			}

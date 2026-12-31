@@ -547,7 +547,23 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 }
 
 func (a *analyzer) solve(f facts, extra ...term) *solved {
-	return solve(f, a.pass.TypesSizes, a.cres.Refinement, a.globalBounds, extra...)
+	return solve(f, a.pass.TypesSizes, a.termBounds, extra...)
+}
+
+func (a *analyzer) termBounds(t term) (lo int64, hasLo bool, hi int64, hasHi bool) {
+	if rf := a.cres.Refinement(t.r.typ()); rf != nil {
+		lo, hasLo, hi, hasHi = rf.Bounds(t.kind)
+	}
+	if t.r.m != nil {
+		glo, gHasLo, ghi, gHasHi := a.globalBounds(t)
+		if gHasLo && (!hasLo || glo > lo) {
+			lo, hasLo = glo, true
+		}
+		if gHasHi && (!hasHi || ghi < hi) {
+			hi, hasHi = ghi, true
+		}
+	}
+	return lo, hasLo, hi, hasHi
 }
 
 // everyCase reports whether ok holds in every case of ctx that its facts
@@ -574,10 +590,8 @@ func (a *analyzer) nilContradiction(f facts, s *solved) bool {
 		}
 	}
 	for _, r := range f.nonNil {
-		if r.m != nil {
-			if gv := a.globalVal(r); gv != nil && gv.isNil {
-				return true
-			}
+		if a.globalNilness(r) == nilTrue {
+			return true
 		}
 	}
 	return false
@@ -684,17 +698,15 @@ func (a *analyzer) linRef(r ref) (lin, bool) {
 	if !isInteger(r.typ()) && !isBool(r.typ()) {
 		return lin{}, false
 	}
-	if r.m != nil {
-		if r.m.offset {
-			l, ok := a.linRef(r.m.base)
-			if !ok {
-				return lin{}, false
-			}
-			return l.plus(r.m.off)
+	if r.m != nil && r.m.offset {
+		l, ok := a.linRef(r.m.base)
+		if !ok {
+			return lin{}, false
 		}
-		if gv := a.globalVal(r); gv != nil && gv.kind == gvInt {
-			return lin{zero, gv.intVal}, true
-		}
+		return l.plus(r.m.off)
+	}
+	if n, ok := a.globalInt(r); ok {
+		return lin{zero, n}, true
 	}
 	switch v := r.v.(type) {
 	case *ssa.Const:
@@ -746,22 +758,8 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 		// Converting between string and []byte copies the bytes.
 		return a.lenOf(conv.X, contract.Len)
 	}
-	if r.m != nil {
-		if gv := a.globalVal(r); gv != nil {
-			switch gv.kind {
-			case gvString:
-				if kind == contract.Len {
-					return lin{zero, gv.intVal}, true
-				}
-			case gvSlice:
-				if kind == contract.Len && gv.hasLen {
-					return lin{zero, gv.intVal}, true
-				}
-				if kind == contract.Cap && gv.hasCap {
-					return lin{zero, gv.capVal}, true
-				}
-			}
-		}
+	if n, ok := a.globalLen(r, kind); ok {
+		return lin{zero, n}, true
 	}
 	c, isConst := r.v.(*ssa.Const)
 	switch t := t.(type) {
@@ -998,15 +996,9 @@ func (a *analyzer) holdsAll(f facts, s *solved, goals []goal, g facts) bool {
 		}
 	}
 	for _, r := range g.isNil {
-		if c, ok := r.v.(*ssa.Const); (ok && c.IsNil()) || slices.Contains(f.isNil, r) {
-			continue
+		if c, ok := r.v.(*ssa.Const); !(ok && c.IsNil()) && !slices.Contains(f.isNil, r) && a.globalNilness(r) != nilTrue {
+			return false
 		}
-		if r.m != nil {
-			if gv := a.globalVal(r); gv != nil && gv.isNil {
-				continue
-			}
-		}
-		return false
 	}
 	return true
 }
@@ -1021,13 +1013,8 @@ func (a *analyzer) nonNil(ctx facts, s *solved, r ref) bool {
 		// captured variable.
 		return true
 	}
-	if r.m != nil {
-		if gv := a.globalVal(r); gv != nil && gv.nonNil {
-			return true
-		}
-		if a.globalNonNil(r) {
-			return true
-		}
+	if a.globalNilness(r) == nilFalse {
+		return true
 	}
 	for _, n := range ctx.nonNil {
 		if n == r {
