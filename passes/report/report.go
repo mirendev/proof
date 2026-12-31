@@ -58,6 +58,7 @@ type Report struct {
 	StdEnsures   []Item // standard library results and callbacks taken from the trusted tables
 	Recursive    []Item // NoPanic functions that can call themselves, so may overflow the stack
 	Refinements  []Item // refined types, whose Where nothing checks for values that reflect, unsafe or decoders make
+	Foreign      []Item // methods of other packages' interfaces given effects here, trusted for implementations converted elsewhere
 	Capabilities []Item // where the packages reach the clock, files, network, environment, randomness or processes through others
 	Problems     []Item // checks of the trusted base that failed
 }
@@ -92,6 +93,9 @@ func (c *collector) add(pkg *packages.Package, result any) {
 			}
 			c.seen[fn.FullName()] = true
 			c.r.Trusted = append(c.r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)})
+		}
+		for m, pos := range res.Foreign {
+			c.r.Foreign = append(c.r.Foreign, Item{fset.Position(pos), fmt.Sprintf("%s: %v", m.FullName(), res.Contracts[m].Effects)})
 		}
 		// The first use of each standard library function with Ensures.
 		first := map[*types.Func]token.Pos{}
@@ -165,7 +169,7 @@ func (c *collector) add(pkg *packages.Package, result any) {
 
 func (c *collector) finish() *Report {
 	r := &c.r
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Capabilities, &r.Problems} {
+	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Foreign, &r.Capabilities, &r.Problems} {
 		slices.SortFunc(*items, func(a, b Item) int {
 			return cmp.Or(
 				cmp.Compare(a.Pos.Filename, b.Pos.Filename),
@@ -235,6 +239,7 @@ func (r *Report) Write(w io.Writer, dir string) {
 	section("Standard library contracts trusted", "none", r.StdEnsures)
 	section("NoPanic functions that can recurse, which NoPanic doesn't protect from stack overflow", "none", r.Recursive)
 	section("Refined types, whose Where nothing checks for values that reflect, unsafe or decoders such as encoding/json make", "none", r.Refinements)
+	section("Methods of other packages' interfaces given effects here, trusted for the implementations other packages convert to them", "none", r.Foreign)
 	section("Capabilities reached through other packages, which Needs bounds", "none", r.Capabilities)
 	fmt.Fprintf(w, "Every proof also assumes (%d)\n", len(Global))
 	for _, g := range Global {

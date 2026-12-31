@@ -76,8 +76,7 @@ func GuardedBy[F any, L sync.Mutex | sync.RWMutex](field *F, mu *L) {}
 // among leveled locks.
 func LockLevel[L sync.Mutex | sync.RWMutex](mu *L, level int) {}
 
-// Method gives an interface method effects, in a func _() block in the
-// interface's package:
+// Method gives an interface method effects, in a func _() block:
 //
 //	func _() {
 //		var r Reader
@@ -86,6 +85,12 @@ func LockLevel[L sync.Mutex | sync.RWMutex](mu *L, level int) {}
 //
 // A call through the interface may then rely on them, and every conversion of
 // a concrete type to the interface must have a method that promises as much.
+//
+// In the interface's own package, the rule holds everywhere. For an interface
+// of another package, such as io.Writer, it holds only in the package that
+// states it: that package's calls rely on it and its conversions are
+// checked, but implementations that other packages convert to the interface
+// are trusted, and proofreport lists the rule.
 func Method[F any](method F, effects ...func()) {}
 
 // Func states the effects that a func-valued parameter promises, in the

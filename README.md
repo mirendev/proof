@@ -178,7 +178,7 @@ A contract is the run of `constrain` calls at the start of a function body. The 
 | `NoOverflow()` | No integer `+`, `-`, `*`, `<<`, unary minus or signed division in the function or its closures wraps, and no integer conversion loses a value. Unlike the effects above, it covers only the function's own code, not its callees, and `Method` and `Func` can't promise it. |
 | `Holds(func() *sync.Mutex { return &x.mu })`, `HoldsRead` | The caller holds this lock. |
 | `Acquires`, `AcquiresRead`, `Releases`, `ReleasesRead` | The function returns holding, or having released, this lock. Use these for lock wrappers. |
-| `Method(i.M, constrain.NoLock, ...)` | What every implementation of an interface method must promise. Each conversion to the interface is checked. |
+| `Method(i.M, constrain.NoLock, ...)` | What every implementation of an interface method must promise. Each conversion to the interface is checked. For another package's interface, the rule holds only in your package and trusts implementations converted elsewhere. |
 | `Func(f, constrain.NoBlock, ...)` | What a func-valued parameter must promise. Each caller's argument is checked. |
 | `Func(f, constrain.Scoped)` | The function calls `f` only before it returns. A closure passed to it is checked under its creator's locks. |
 | `Cancelable(ctx)` | The function stops waiting once `ctx` ends: every channel operation, `select`, `WaitGroup` or `Cond` wait and `time.Sleep` in it, its callees and the goroutines it starts waits on `ctx.Done()`, a derived context's, or a timer. Mutexes don't count. |
@@ -381,7 +381,7 @@ The checkers prove properties of the program that go/types and go/ssa describe, 
 
 - `unsafe`, `reflect`, cgo, assembly and `go:linkname` are outside the model. Calls into them count as unknown.
 - Data races, stack overflow and running out of memory are out of scope. A stack overflow kills the process and `recover` can't catch it, so `proofreport` lists each `NoPanic` function that can call itself through static calls in its package. Check what bounds its depth, especially on input from outside the process. `NoPanic` doesn't cover a goroutine the function starts.
-- A call through an interface keeps only what the interface's `Method` contract promises, and only interfaces in your own packages can have one. A func value is understood only as a parameter with a `Func` contract, or as an iterator from `maps`, `slices` or your own package.
+- A call through an interface keeps only what the interface's `Method` contract promises. A `Method` rule on another package's interface, such as `http.ResponseWriter`, holds only in the package that states it, and trusts the implementations other packages convert to the interface; `proofreport` lists each one. A func value is understood only as a parameter with a `Func` contract, or as an iterator from `maps`, `slices` or your own package.
 - What is known about a field ends at any write that might reach it, since there is no alias analysis. Slice elements and map contents aren't tracked.
 - Facts relate at most two values (`x - y <= c`), so some true bounds can't be stated.
 - `NoAlloc` follows go/ssa, which doesn't run the compiler's escape analysis; cross-check with `-gcflags=-m`.

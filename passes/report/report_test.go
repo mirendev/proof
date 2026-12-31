@@ -108,6 +108,19 @@ func TestRefinements(t *testing.T) {
 	}
 }
 
+// A Method rule on another package's interface is trusted for the
+// implementations other packages convert to it, so the report lists it.
+func TestForeignMethods(t *testing.T) {
+	testdata, _ := filepath.Abs("../testdata")
+	_, out := run(t, testdata, "lkforeign")
+	want := `Methods of other packages' interfaces given effects here, trusted for the implementations other packages convert to them (1)
+  lkforeign/lkforeign.go:20:19: (io.Writer).Write: NoLock
+`
+	if !strings.Contains(out, want) {
+		t.Errorf("report lacks\n%s\nin:\n%s", want, out)
+	}
+}
+
 // The report lists where a package reaches a capability through another,
 // and only there: needspkg.Elapsed reaches the clock through its own start,
 // which holds a time rather than the clock.

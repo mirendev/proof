@@ -226,8 +226,10 @@ func typeBlock(pass *analysis.Pass, res *Result, decl *ast.FuncDecl) {
 }
 
 // methodRule reads constrain.Method(v.M, effects...), where v is a variable of
-// this block whose type is an interface declared in this package, and gives
-// the interface method M those effects.
+// this block whose type is a named interface, and gives the interface method M
+// those effects. For an interface of another package, the effects hold only
+// in this package, and the rule is listed as trusted for the implementations
+// that other packages convert to it.
 func methodRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.CallExpr) {
 	sel, ok := ast.Unparen(call.Args[0]).(*ast.SelectorExpr)
 	var m *types.Func
@@ -248,17 +250,30 @@ func methodRule(pass *analysis.Pass, res *Result, decl *ast.FuncDecl, call *ast.
 		return
 	}
 	m = m.Origin()
+	effects := effectArgs(pass, "constrain.Method", call.Args[1:])
+	c := res.Contracts[m]
 	if m.Pkg() != pass.Pkg {
-		pass.Reportf(call.Args[0].Pos(), "constrain.Method can only describe interfaces declared in this package, and %s is declared in %s", m.FullName(), m.Pkg().Path())
+		// Copy the declaring package's contract, which other packages share.
+		local := &Contract{}
+		if c != nil {
+			*local = *c
+		}
+		local.Effects |= effects
+		res.Contracts[m] = local
+		if res.Foreign == nil {
+			res.Foreign = map[*types.Func]token.Pos{}
+		}
+		if _, seen := res.Foreign[m]; !seen {
+			res.Foreign[m] = sel.Pos()
+		}
 		return
 	}
-	c := res.Contracts[m]
 	if c == nil {
 		c = &Contract{}
 		res.Contracts[m] = c
 		res.methods = append(res.methods, m)
 	}
-	c.Effects |= effectArgs(pass, "constrain.Method", call.Args[1:])
+	c.Effects |= effects
 }
 
 // effectArgs reads effects passed as values, such as constrain.NoBlock.

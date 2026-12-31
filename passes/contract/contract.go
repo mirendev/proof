@@ -176,8 +176,13 @@ type Result struct {
 	// resource release, run in this package: it imports constrain, or its
 	// path matches the -checked flag.
 	Checked bool
+	// Foreign holds the methods of interfaces declared in other packages
+	// that a Method rule in this package gives effects, where the rule is.
+	// This package's calls rely on them and its conversions are checked;
+	// implementations converted in other packages are trusted.
+	Foreign map[*types.Func]token.Pos
 
-	methods []*types.Func // interface methods given contracts in this package
+	methods []*types.Func // interface methods of this package given contracts here
 	// calls lists the methods that predicates call, checked once every
 	// contract in the package is read.
 	calls []predCall

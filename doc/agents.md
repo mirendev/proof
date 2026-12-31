@@ -106,7 +106,7 @@ The messages say what failed; these are the common ones and what usually fixes t
 These are limits of the checker, not of the code. When a finding comes from one of them, say so in your report instead of restructuring code at length:
 
 - Anything about a field is forgotten at a write that might reach it, including calls to functions that aren't `NoWrite`.
-- Calls through interfaces and func values keep only what a `Method` or `Func` contract promises. `Method` works only for interfaces declared in the same package, so `io.Writer` can't have one; define a local interface when you need one.
+- Calls through interfaces and func values keep only what a `Method` or `Func` contract promises. A `Method` rule on another package's interface, such as `constrain.Method(w.Write, constrain.NoLock)` for an `http.ResponseWriter`, holds only in your package and is trusted for implementations converted elsewhere; list each one you add in your summary, as you would a `Trusted` function.
 - A range loop over a func iterator never keeps `NoPanic`, and `err == io.EOF` style comparisons lose `NoPanic`, because comparing interfaces can panic.
 - Values of type parameters aren't modeled, so indexing or dividing by one fails `NoPanic`.
 - A function with `Ensures` can't use `defer`.
