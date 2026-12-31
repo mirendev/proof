@@ -334,9 +334,6 @@ func (a *analyzer) globalConstVal(r ref) constant.Value {
 			switch x := cur.v.(type) {
 			case *ssa.Global:
 				gc = a.globals[x]
-			case *ssa.ChangeType:
-				cur = ref{v: x.X}
-				continue
 			case *ssa.FieldAddr:
 				steps = append(steps, pathStep{idx: int64(x.Field)})
 				cur = ref{v: x.X}
