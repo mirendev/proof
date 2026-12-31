@@ -981,7 +981,46 @@ func methodsText(r *resource) string {
 	return strings.Join(r.methods, " or ")
 }
 
-// pos finds a position for an instruction, falling back to fn's.
+// localUses reports whether v is only compared or used as a method receiver,
+// possibly in a helper. A defer runs on every return, not just the one we
+// report. Another path may hand the value back, and even a call that doesn't
+// close it may keep it, as log.New does with its writer.
+func localUses(v ssa.Value, seen map[ssa.Value]bool) bool {
+	if seen[v] {
+		return true
+	}
+	seen[v] = true
+	for _, r := range *v.Referrers() {
+		switch r := r.(type) {
+		case *ssa.BinOp:
+		case *ssa.Phi, *ssa.ChangeType, *ssa.MakeInterface, *ssa.ChangeInterface:
+			if !localUses(r.(ssa.Value), seen) {
+				return false
+			}
+		case *ssa.Go:
+			return false
+		case ssa.CallInstruction:
+			call := r.Common()
+			fn := call.StaticCallee()
+			for i, arg := range call.Args {
+				if arg != v {
+					continue
+				}
+				if fn != nil && len(fn.Blocks) != 0 {
+					if !localUses(fn.Params[i], seen) {
+						return false
+					}
+				} else if i != 0 || call.IsInvoke() || call.Signature().Recv() == nil {
+					return false // an argument to a call we can't see into
+				}
+			}
+		default:
+			return false
+		}
+	}
+	return true
+}
+
 // deferFix suggests deferring Close right after o is made: after the
 // if err != nil { return ... } that follows the call, after the call when it
 // returns no error, or first in the body of if x, err := f(); err == nil.
@@ -991,6 +1030,11 @@ func methodsText(r *resource) string {
 // would hold every value until the function returns.
 func (c *checker) deferFix(o *obligation) []analysis.SuggestedFix {
 	if o.site == nil || !slices.Equal(stdReleases[o.res.name], []string{"Close"}) {
+		return nil
+	}
+	// Conn.Close can wait for the caller to finish with a result, such
+	// as a Row whose Scan hasn't run yet.
+	if o.res.name == "*database/sql.Conn" || !localUses(o.val, map[ssa.Value]bool{}) {
 		return nil
 	}
 	idx := 0
@@ -1086,6 +1130,7 @@ scan:
 	return fix(after.End(), "\n"+indent(assign)+text)
 }
 
+// pos finds a position for an instruction, falling back to fn's.
 func (c *checker) pos(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	if p := instr.Pos(); p.IsValid() {
 		return p
