@@ -3,6 +3,7 @@ package ob
 import (
 	"b"
 	"encoding/binary"
+	"errors"
 	"math"
 
 	"miren.dev/proof/constrain"
@@ -743,6 +744,32 @@ func slotsOff(n int) int {
 
 func UsesSlots(n int) int {
 	return pieces(make([]byte, slotsFor(n)))
+}
+
+// A constant plus a multiple of 32 keeps its remainder even if it wraps, and
+// errors.New never returns nil.
+func checkedIndex(data []byte, n int64) ([]byte, error) {
+	constrain.Ensures(func(d []byte, err error) bool { return err != nil || len(d)%32 == 8 })
+	if len(data) != 8+int(n)*32 {
+		return nil, errors.New("bad index")
+	}
+	return data, nil
+}
+
+func checkedIndexOff(data []byte, n int64) ([]byte, error) {
+	constrain.Ensures(func(d []byte, err error) bool { return err != nil || len(d)%32 == 8 })
+	if len(data) != 8+int(n)*16 {
+		return nil, errors.New("bad index")
+	}
+	return data, nil // want `cannot prove postcondition`
+}
+
+func UsesIndex(data []byte, n int64) byte {
+	d, err := checkedIndex(data, n)
+	if err != nil {
+		return 0
+	}
+	return indexed(d)
 }
 
 // A loop that starts from a constant tries the moduli the function works

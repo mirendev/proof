@@ -140,6 +140,11 @@ var stdTable = map[string]stdEntry{
 	"strconv.AppendInt":   {NoBlock | Terminates, nil},
 	"strconv.AppendUint":  {NoBlock | Terminates, nil},
 
+	// These never return nil, which lets err != nil || ... hold where
+	// code returns one.
+	"errors.New": {0, []string{"res != nil"}},
+	"fmt.Errorf": {0, []string{"err != nil"}},
+
 	"encoding/hex.DecodeString":   {search, nil},
 	"encoding/hex.EncodeToString": {search, nil},
 	"crypto/sha256.Sum256":        {search | NoAlloc, nil},
