@@ -7,7 +7,9 @@
 // making it, must on every path that returns call a method that releases
 // it, defer that call, return the value, or hand it on: store it anywhere,
 // send it, start a goroutine with it, capture it in a closure, or pass it
-// to a function that releases it on every path. On a path where the call
+// to a function that releases it on every path. A function that starts a
+// goroutine which only uses the value, as a constructor does with go s.run(),
+// and then returns the value hands it to its caller. On a path where the call
 // that made it returned a non-nil error, or where the value is nil, there
 // is nothing to release. A Group that a function declares needs Wait once
 // Go or TryGo starts a goroutine on it, and one from errgroup.WithContext
@@ -584,6 +586,8 @@ func (c *checker) isResourceAlloc(a *ssa.Alloc) bool { return c.resourceOf(a.Typ
 type state struct {
 	held     bool // on some path that reaches here
 	deferred bool // a deferred release covers every path that holds it
+	lent     bool // on some path, a goroutine that doesn't release it has it
+	gone     bool // on some path, it was released or handed on for good
 }
 
 func meet(a, b state) state {
@@ -591,7 +595,7 @@ func meet(a, b state) state {
 	deferred := (a.deferred || !a.held) && (b.deferred || !b.held)
 	// Only a Group is deferred before it is held, and stays so only when
 	// every path deferred it.
-	return state{held, deferred && (held || a.deferred && b.deferred)}
+	return state{held, deferred && (held || a.deferred && b.deferred), a.lent || b.lent, a.gone || b.gone}
 }
 
 type event uint8
@@ -600,6 +604,7 @@ const (
 	noEvent event = iota
 	released
 	deferredRelease
+	lent // a goroutine that doesn't release it has it
 )
 
 // flow runs o through fn's blocks, reporting leaks when report is set, and
@@ -638,7 +643,7 @@ func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bo
 			}
 			if ret, ok := instr.(*ssa.Return); ok {
 				for k, v := range ret.Results {
-					if o.aliases[v] && s.held {
+					if o.aliases[v] && (s.held || s.lent && !s.gone) {
 						gives[k] = true
 						s.held = false
 					}
@@ -663,13 +668,16 @@ func (c *checker) flow(fn *ssa.Function, o *obligation, report bool) (map[int]bo
 			}
 			switch c.event(instr, o) {
 			case released:
-				s = state{deferred: s.deferred && o.starts != nil}
+				s = state{deferred: s.deferred && o.starts != nil, gone: s.gone || s.held || s.lent}
 			case deferredRelease:
 				// A deferred Wait covers the goroutines a Group starts
 				// later too.
 				if s.held || o.starts != nil {
 					s.deferred = true
 				}
+				s.lent = false
+			case lent:
+				s = state{lent: s.lent || s.held && !s.deferred, gone: s.gone}
 			}
 		}
 		for k, succ := range b.Succs {
@@ -822,6 +830,9 @@ func (c *checker) event(instr ssa.Instruction, o *obligation) event {
 		}
 	case *ssa.Go:
 		if c.captures(i.Common(), o) {
+			if o.starts == nil && !c.goReleases(i.Common(), o) {
+				return lent
+			}
 			return released // the goroutine has it now
 		}
 	case *ssa.Store:
@@ -838,8 +849,9 @@ func (c *checker) event(instr ssa.Instruction, o *obligation) event {
 		}
 	case *ssa.MakeClosure:
 		// A closure that captures it may release it. One that is only
-		// deferred is judged by its body, at the defer.
-		if c.deferredOnly(i) {
+		// deferred, or only started as a goroutine, is judged by its body,
+		// at the defer or go statement.
+		if c.startedOnly(i) {
 			return noEvent
 		}
 		for _, b := range i.Bindings {
@@ -851,13 +863,20 @@ func (c *checker) event(instr ssa.Instruction, o *obligation) event {
 	return noEvent
 }
 
-func (c *checker) deferredOnly(mc *ssa.MakeClosure) bool {
+// startedOnly reports whether a closure's only use is a defer or go statement
+// that calls it.
+func (c *checker) startedOnly(mc *ssa.MakeClosure) bool {
 	refs := *mc.Referrers()
 	if len(refs) != 1 {
 		return false
 	}
-	d, ok := refs[0].(*ssa.Defer)
-	return ok && d.Call.Value == mc
+	switch r := refs[0].(type) {
+	case *ssa.Defer:
+		return r.Call.Value == mc
+	case *ssa.Go:
+		return r.Call.Value == mc
+	}
+	return false
 }
 
 // releases reports whether a call releases o: a release method called on
@@ -935,6 +954,157 @@ func (c *checker) captures(common *ssa.CallCommon, o *obligation) bool {
 		}
 	}
 	return o.aliases[common.Value]
+}
+
+// An input is a parameter of a function, counting the receiver as 0, or a
+// variable it captures, counted after the parameters.
+type input struct {
+	fn *ssa.Function
+	k  int
+}
+
+// inputs returns the inputs through which a static call gives its callee o.
+func inputs(common *ssa.CallCommon, callee *ssa.Function, o *obligation) []input {
+	var in []input
+	for k, a := range common.Args {
+		if o.aliases[a] || k == 0 && callee.Signature.Recv() != nil && o.aliases[promotedFrom(a)] {
+			in = append(in, input{callee, k})
+		}
+	}
+	if mc, ok := common.Value.(*ssa.MakeClosure); ok {
+		for k, b := range mc.Bindings {
+			if o.aliases[b] || o.cells[b] {
+				in = append(in, input{callee, len(callee.Params) + k})
+			}
+		}
+	}
+	return in
+}
+
+// body returns a static call's callee if this package has its body.
+func (c *checker) body(common *ssa.CallCommon) *ssa.Function {
+	callee := common.StaticCallee()
+	if callee == nil {
+		return nil
+	}
+	if orig := callee.Origin(); orig != nil {
+		callee = orig
+	}
+	if callee.Pkg != c.ssaPkg || len(callee.Blocks) == 0 {
+		return nil
+	}
+	return callee
+}
+
+// goReleases reports whether the goroutine that a go statement starts may
+// release o or hand it on, on any path. A goroutine whose body isn't in this
+// package may.
+func (c *checker) goReleases(common *ssa.CallCommon, o *obligation) bool {
+	callee := c.body(common)
+	if callee == nil || c.releases(common, o) {
+		return true
+	}
+	seen := map[input]bool{}
+	for _, in := range inputs(common, callee, o) {
+		if c.mayRelease(in, o.res, seen) {
+			return true
+		}
+	}
+	return false
+}
+
+// mayRelease reports whether a function may release the value it gets as in,
+// or hand it on. Unlike Takes, which needs a release on every path, one
+// possible release is enough: then who must release the value isn't clear.
+func (c *checker) mayRelease(in input, res *resource, seen map[input]bool) bool {
+	if seen[in] {
+		return false // judged where it was first seen
+	}
+	seen[in] = true
+	o := &obligation{res: res, aliases: map[ssa.Value]bool{}, cells: map[ssa.Value]bool{}}
+	if k := in.k - len(in.fn.Params); k < 0 {
+		c.closeOver(in.fn.Params[in.k], o.aliases, o.cells, true)
+	} else {
+		fv := in.fn.FreeVars[k]
+		if c.resourceOf(fv.Type()) != nil {
+			c.closeOver(fv, o.aliases, o.cells, true)
+		} else {
+			// The closure captures the variable that holds the value.
+			o.cells[fv] = true
+			for _, r := range *fv.Referrers() {
+				switch r := r.(type) {
+				case *ssa.UnOp:
+					c.closeOver(r, o.aliases, o.cells, true)
+				case *ssa.Store:
+					return true // it may hold another value now
+				}
+			}
+		}
+	}
+	for _, b := range in.fn.Blocks {
+		for _, instr := range b.Instrs {
+			if g, ok := instr.(*ssa.Go); ok {
+				if c.captures(g.Common(), o) {
+					return true
+				}
+				continue
+			}
+			if c.event(instr, o) != noEvent {
+				return true
+			}
+			switch i := instr.(type) {
+			case *ssa.Select:
+				for _, st := range i.States {
+					if o.aliases[st.Send] {
+						return true
+					}
+				}
+			case *ssa.TypeAssert:
+				if i.CommaOk && o.aliases[i.X] {
+					return true // what it gives isn't followed
+				}
+			}
+			call, ok := instr.(ssa.CallInstruction)
+			if !ok {
+				continue
+			}
+			if slices.ContainsFunc(call.Common().Args, func(a ssa.Value) bool { return o.cells[a] }) {
+				return true // the callee gets the variable that holds it
+			}
+			if callee := c.body(call.Common()); callee != nil {
+				for _, in := range inputs(call.Common(), callee, o) {
+					if c.mayRelease(in, res, seen) {
+						return true
+					}
+				}
+			} else if c.passes(call.Common(), o) {
+				return true
+			}
+		}
+	}
+	return false
+}
+
+// passes reports whether a call passes o to a function whose body isn't in
+// this package, or calls such a method on it, which may release it. The
+// release table says which methods of the standard library's types do.
+func (c *checker) passes(common *ssa.CallCommon, o *obligation) bool {
+	if _, ok := common.Value.(*ssa.Builtin); ok {
+		return false
+	}
+	known := func(fn *types.Func) bool { return fn != nil && fn.Pkg() != nil && sealed[fn.Pkg().Path()] }
+	args := common.Args
+	if common.IsInvoke() {
+		if o.aliases[common.Value] && !known(common.Method) {
+			return true
+		}
+	} else if callee := common.StaticCallee(); callee != nil && callee.Signature.Recv() != nil && len(args) > 0 {
+		if fn, _ := callee.Object().(*types.Func); o.aliases[promotedFrom(args[0])] && !known(fn) {
+			return true
+		}
+		args = args[1:]
+	}
+	return slices.ContainsFunc(args, func(a ssa.Value) bool { return o.aliases[a] })
 }
 
 // closureReleases reports whether a deferred closure releases o, which it
