@@ -37,10 +37,17 @@ type diff struct {
 	c    int64
 }
 
+// congruence states t ≡ r (mod m), where m >= 2 and 0 <= r < m.
+type congruence struct {
+	t    term
+	m, r int64
+}
+
 type facts struct {
 	diffs  []diff
 	nonNil []ref
 	isNil  []ref
+	mods   []congruence
 	// ors holds disjunctions: in each, at least one of the alternatives
 	// holds. solve ignores them, which only weakens what it knows; cases
 	// splits on them.
@@ -68,6 +75,7 @@ func (f facts) cases() []facts {
 					diffs:  slices.Concat(c.diffs, alt.diffs),
 					nonNil: slices.Concat(c.nonNil, alt.nonNil),
 					isNil:  slices.Concat(c.isNil, alt.isNil),
+					mods:   slices.Concat(c.mods, alt.mods),
 				}
 				next = append(next, n)
 			}
@@ -92,8 +100,27 @@ func (f *facts) eq(x, y lin) {
 	f.le(y, x, 0)
 }
 
+// mod adds l ≡ r (mod m). A fact about a constant is checked, not kept: a
+// false one adds 1 <= 0, which rules the case out.
+func (f *facts) mod(l lin, m, r int64) {
+	res := residue(r-l.k%m, m)
+	if l.t == zero {
+		if res != 0 {
+			f.le(lin{zero, 1}, lin{zero, 0}, 0)
+		}
+		return
+	}
+	f.mods = append(f.mods, congruence{l.t, m, res})
+}
+
+// residue returns x mod m in [0, m), for m >= 2.
+func residue(x, m int64) int64 {
+	return (x%m + m) % m
+}
+
 func (f *facts) concat(g facts) {
 	f.diffs = append(f.diffs, g.diffs...)
+	f.mods = append(f.mods, g.mods...)
 	f.nonNil = append(f.nonNil, g.nonNil...)
 	f.isNil = append(f.isNil, g.isNil...)
 	f.ors = append(f.ors, g.ors...)
@@ -116,6 +143,9 @@ type solved struct {
 	adj        [][]arc
 	paths      map[int]*paths
 	infeasible bool
+	// mods holds the congruences of the facts, carried to every term that
+	// the facts make a constant away from one.
+	mods []congruence
 }
 
 type arc struct {
@@ -151,6 +181,9 @@ func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinem
 	for _, t := range extra {
 		node(t)
 	}
+	for _, c := range f.mods {
+		node(c.t)
+	}
 	edges := f.diffs
 	_, maxInt, _ := contract.Range(types.Typ[types.Int], sizes)
 	for _, t := range terms {
@@ -184,21 +217,148 @@ func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinem
 			}
 		}
 	}
+	s.build(terms, edges)
+	if len(f.mods) > 0 && !s.infeasible {
+		s.congruences(terms, f.mods)
+	}
+	return s
+}
+
+// build makes the graph of the edges and finds whether it has a negative
+// cycle, which makes the facts infeasible. Paths from a virtual source with
+// an arc of weight 0 to every node reach every cycle.
+func (s *solved) build(terms []term, edges []diff) {
 	s.adj = make([][]arc, len(terms))
 	s.paths = map[int]*paths{}
 	for _, e := range edges {
 		i := s.idx[e.y]
 		s.adj[i] = append(s.adj[i], arc{s.idx[e.x], e.c})
 	}
-	// The facts are infeasible when the graph has a negative cycle. Paths
-	// from a virtual source with an arc of weight 0 to every node reach
-	// every cycle.
 	all := make([]int, len(terms))
 	for i := range all {
 		all[i] = i
 	}
 	_, s.infeasible = s.shortest(all)
-	return s
+}
+
+// maxCongruences bounds the congruences that solve carries between terms.
+const maxCongruences = 64
+
+// congruences carries each congruence to the terms that the facts make a
+// constant away from its term, and rounds each term's constant bounds to
+// the values it can take: len(s) >= 1 with len(s) ≡ 0 (mod 32) gives
+// len(s) >= 32. Tighter bounds can make more terms a constant apart, so it
+// repeats a few times.
+func (s *solved) congruences(terms []term, mods []congruence) {
+	for range 4 {
+		s.mods = nil
+		seen := map[congruence]bool{}
+		for _, c := range mods {
+			for _, u := range terms {
+				if len(s.mods) >= maxCongruences {
+					break
+				}
+				k, ok := s.apart(u, c.t)
+				if !ok {
+					continue
+				}
+				if u == zero {
+					if residue(c.r+k, c.m) != 0 {
+						s.infeasible = true // a constant with the wrong remainder
+						return
+					}
+					continue
+				}
+				d := congruence{u, c.m, residue(c.r+k%c.m, c.m)}
+				if !seen[d] {
+					seen[d] = true
+					s.mods = append(s.mods, d)
+				}
+			}
+		}
+		// Two congruences on one term must agree modulo the gcd of their
+		// moduli.
+		for i, c := range s.mods {
+			for _, d := range s.mods[i+1:] {
+				if c.t == d.t && (c.r-d.r)%gcd(c.m, d.m) != 0 {
+					s.infeasible = true
+					return
+				}
+			}
+		}
+		var extra []diff
+		for _, c := range s.mods {
+			if hi, ok := s.bound(c.t, zero); ok && hi > math.MinInt64+c.m {
+				if r := hi - residue(hi-c.r, c.m); r < hi {
+					extra = append(extra, diff{c.t, zero, r})
+				}
+			}
+			if nlo, ok := s.bound(zero, c.t); ok && nlo > math.MinInt64+c.m && nlo < math.MaxInt64-c.m {
+				// t >= -nlo; round -nlo up to the residue.
+				if r := nlo - residue(c.r+nlo, c.m); r < nlo {
+					extra = append(extra, diff{zero, c.t, r})
+				}
+			}
+		}
+		if len(extra) == 0 {
+			return
+		}
+		var edges []diff
+		for i, arcs := range s.adj {
+			for _, e := range arcs {
+				edges = append(edges, diff{terms[e.to], terms[i], e.w})
+			}
+		}
+		s.build(terms, append(edges, extra...))
+		if s.infeasible {
+			return
+		}
+	}
+}
+
+// apart returns k when the facts make u = t + k.
+func (s *solved) apart(u, t term) (int64, bool) {
+	hi, ok1 := s.bound(u, t)
+	lo, ok2 := s.bound(t, u)
+	if !ok1 || !ok2 || lo == math.MinInt64 || hi != -lo {
+		return 0, false
+	}
+	return hi, true
+}
+
+// congruent reports whether the facts make l ≡ r (mod m).
+func (s *solved) congruent(l lin, m, r int64) bool {
+	if s.infeasible {
+		return true
+	}
+	want := residue(r-l.k%m, m)
+	if k, ok := s.apart(l.t, zero); ok {
+		return residue(k%m, m) == want
+	}
+	for _, c := range s.mods {
+		if c.t == l.t && c.m%m == 0 && c.r%m == want {
+			return true
+		}
+	}
+	return false
+}
+
+// congruencesOf lists what the facts make l congruent to, as (m, r) pairs.
+func (s *solved) congruencesOf(l lin) []congruence {
+	var out []congruence
+	for _, c := range s.mods {
+		if c.t == l.t {
+			out = append(out, congruence{zero, c.m, residue(c.r+l.k%c.m, c.m)})
+		}
+	}
+	return out
+}
+
+func gcd(a, b int64) int64 {
+	for b != 0 {
+		a, b = b, a%b
+	}
+	return a
 }
 
 // shortest finds the shortest paths from the sources, each at weight 0, by

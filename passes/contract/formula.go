@@ -84,10 +84,18 @@ type Pred struct {
 	Cases []Conj
 }
 
-// Conj is a conjunction: all of its Diffs and Nils hold.
+// Conj is a conjunction: all of its Diffs, Nils and Mods hold.
 type Conj struct {
 	Diffs []Diff
 	Nils  []NilTest
+	Mods  []Mod
+}
+
+// Mod states that X is congruent to R modulo M, where M >= 2 and
+// 0 <= R < M. X is a Value, Len or Cap atom.
+type Mod struct {
+	X    Atom
+	M, R int64
 }
 
 // maxCases bounds the cases of a predicate, which grow as a product under &&.
@@ -181,6 +189,7 @@ func (c *compiler) dnf(e ast.Expr, neg bool) ([]Conj, error) {
 					out = append(out, Conj{
 						Diffs: slices.Concat(p.Diffs, q.Diffs),
 						Nils:  slices.Concat(p.Nils, q.Nils),
+						Mods:  slices.Concat(p.Mods, q.Mods),
 					})
 				}
 			}
@@ -193,6 +202,12 @@ func (c *compiler) dnf(e ast.Expr, neg bool) ([]Conj, error) {
 		if n, ok, err := c.nilTest(b); ok || err != nil {
 			n.IsNil = op == token.EQL
 			return []Conj{{Nils: []NilTest{n}}}, err
+		}
+		if conj, ok, err := c.mod(b); ok || err != nil {
+			if op == token.NEQ {
+				return nil, fmt.Errorf("%s: a predicate can state only that a remainder equals a constant", types.ExprString(e))
+			}
+			return []Conj{conj}, err
 		}
 	case token.LSS, token.LEQ, token.GTR, token.GEQ:
 	default:
@@ -234,6 +249,51 @@ func (c *compiler) dnf(e ast.Expr, neg bool) ([]Conj, error) {
 		d2, err2 := le(y, cy, x, cx, true)
 		return append(one(d1), one(d2)...), cmp.Or(err1, err2)
 	}
+}
+
+// mod reads x % m == r, where m >= 2 and r are constants, as x ≡ r (mod m).
+// Go's remainder has the sign of x, so r > 0 also means x > 0 and r < 0
+// means x < 0.
+func (c *compiler) mod(b *ast.BinaryExpr) (Conj, bool, error) {
+	x, y := ast.Unparen(b.X), ast.Unparen(b.Y)
+	if c.info.Types[x].Value != nil {
+		x, y = y, x
+	}
+	rem, ok := x.(*ast.BinaryExpr)
+	if !ok || rem.Op != token.REM {
+		return Conj{}, false, nil
+	}
+	mv, rv := c.info.Types[rem.Y].Value, c.info.Types[y].Value
+	if mv == nil || rv == nil {
+		return Conj{}, true, fmt.Errorf("%s: a remainder needs a constant divisor and a constant on the other side", types.ExprString(b))
+	}
+	m, ok1 := constant.Int64Val(constant.ToInt(mv))
+	r, ok2 := constant.Int64Val(constant.ToInt(rv))
+	if !ok1 || !ok2 || m < 2 || m > 1<<60 || r <= -m || r >= m {
+		return Conj{}, true, fmt.Errorf("%s: a remainder needs a divisor of at least 2 and a result it can take", types.ExprString(b))
+	}
+	at, k, err := c.term(rem.X)
+	if err != nil {
+		return Conj{}, true, err
+	}
+	if at.Kind != Value && at.Kind != Len && at.Kind != Cap {
+		return Conj{}, true, outside(rem.X)
+	}
+	// at + k ≡ r, so at ≡ r - k; k is a constant, so its remainder can't
+	// overflow.
+	res := ((r-k%m)%m + m) % m
+	conj := Conj{Mods: []Mod{{X: at, M: m, R: res}}}
+	switch {
+	case r > 0: // at + k >= 0, as 0 - at <= k
+		conj.Diffs = []Diff{{X: Atom{Kind: Zero}, Y: at, C: k}}
+	case r < 0: // at + k <= 0
+		nk, ok := sub(0, k)
+		if !ok {
+			return Conj{}, true, fmt.Errorf("constants in %s overflow", types.ExprString(b))
+		}
+		conj.Diffs = []Diff{{X: at, Y: Atom{Kind: Zero}, C: nk}}
+	}
+	return conj, true, nil
 }
 
 func (c *compiler) nilTest(b *ast.BinaryExpr) (NilTest, bool, error) {

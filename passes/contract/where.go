@@ -69,7 +69,7 @@ func whereRule(pass *analysis.Pass, res *Result, call *ast.CallExpr) {
 		return
 	}
 	shape := "constrain.Where needs bounds by constants on the value, or on len of a string, joined with &&"
-	if len(p.Cases) != 1 || len(p.Cases[0].Nils) > 0 {
+	if len(p.Cases) != 1 || len(p.Cases[0].Nils) > 0 || len(p.Cases[0].Mods) > 0 {
 		pass.Reportf(lit.Pos(), "%s", shape)
 		return
 	}

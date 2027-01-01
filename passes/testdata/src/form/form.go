@@ -14,6 +14,16 @@ func f() bool { return true }
 
 var ok = func() bool { return true }
 
+func Remainders(xs []int, i, k int) { // want Remainders:`requires=1`
+	constrain.Requires(func() bool { return len(xs)%32 == 8 && (i+3)%4 == -1 })
+	constrain.Requires(func() bool { return i%k == 0 })   // want `a remainder needs a constant divisor`
+	constrain.Requires(func() bool { return i%4 != 0 })   // want `can state only that a remainder equals a constant`
+	constrain.Requires(func() bool { return i%1 == 0 })   // want `a divisor of at least 2`
+	constrain.Requires(func() bool { return i%4 == 4 })   // want `a divisor of at least 2 and a result it can take`
+	constrain.Requires(func() bool { return i%4 == k })   // want `a constant on the other side`
+	constrain.Requires(func() bool { return i*2%4 == 0 }) // want `outside the provable fragment`
+}
+
 func Misplaced() {
 	x := 1
 	constrain.NoBlock() // want `must be in the leading block`

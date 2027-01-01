@@ -183,6 +183,7 @@ func implied(ps []contract.Pred) []contract.Pred {
 			if len(q.Cases) == 1 {
 				base.Diffs = append(base.Diffs, q.Cases[0].Diffs...)
 				base.Nils = append(base.Nils, q.Cases[0].Nils...)
+				base.Mods = append(base.Mods, q.Cases[0].Mods...)
 			}
 		}
 		if !drop {
@@ -230,6 +231,13 @@ func entails(q, p contract.Conj) bool {
 	for _, n := range p.Nils {
 		if !slices.ContainsFunc(q.Nils, func(m contract.NilTest) bool {
 			return m.Slot == n.Slot && m.IsNil == n.IsNil && slices.Equal(m.Path, n.Path)
+		}) {
+			return false
+		}
+	}
+	for _, d := range p.Mods {
+		if !slices.ContainsFunc(q.Mods, func(e contract.Mod) bool {
+			return sameAtom(e.X, d.X) && e.M%d.M == 0 && e.R%d.M == d.R
 		}) {
 			return false
 		}
@@ -312,6 +320,9 @@ func predAt(p contract.Pred, r *ssa.Return) int {
 			case !ok && v == 1:
 				v = 0
 			}
+		}
+		if len(c.Mods) > 0 && v == 1 {
+			v = 0 // the prover settles congruences
 		}
 		if v == 1 {
 			return 1

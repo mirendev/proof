@@ -19,6 +19,7 @@ Work on one package at a time, and start where the code already states its rules
 - A helper named `...Locked`, or documented as "the caller must hold mu", gets `constrain.Holds(func() *sync.Mutex { return &t.mu })`, or `HoldsRead` when it only reads and its callers hold `RLock`.
 - A documented lock order ("take a.mu before b.mu") becomes `constrain.LockLevel`, with the lock taken first at the higher level.
 - A function that indexes or slices with a parameter, and whose callers are expected to pass a valid index, gets `constrain.Requires` for the bound and `constrain.NoPanic()`.
+- A parser that walks fixed-size records, as in `[32]byte(rest)` in a loop that steps `rest = rest[32:]`, gets `constrain.Requires(func() bool { return len(b)%32 == 0 })` on its buffer. Step a copy of the parameter, `for rest := b; ...`, because a loop that reassigns a parameter the `Requires` mentions gets no loop facts.
 - A named integer type whose values have a documented range, such as a slot number, a shard index or a port, gets `constrain.Where` in a `func _()` block, as in `constrain.Where(func(s Slot) bool { return 0 <= s && s < numSlots })`. Then every function that takes one may index with it, and each conversion and arithmetic result has to prove the range. The zero value must be in the range.
 - A helper whose result callers use as an index or length gets `constrain.Ensures`, such as `Ensures(func(i int) bool { return i == -1 || 0 <= i && i < len(xs) })`.
 - Code on a hot path or under a lock that must never wait gets `constrain.NoBlock()`.

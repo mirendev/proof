@@ -636,3 +636,129 @@ func FirstOfBoth(a, b []int) int {
 func FirstOfEither(a, b []int) int {
 	return firstOf(append(a, b...)) // want `cannot prove firstOf's precondition`
 }
+
+// A remainder states a congruence: with len(slots) a multiple of 32, a
+// non-empty rest holds at least 32 bytes, and stepping by 32 keeps it a
+// multiple. The loop steps a variable of its own: one that the Requires
+// captures is kept in memory, where the prover has no loop facts for it.
+func pieces(slots []byte) int {
+	constrain.Requires(func() bool { return len(slots)%32 == 0 })
+	constrain.NoPanic()
+	n := 0
+	for rest := slots; len(rest) > 0; rest = rest[32:] {
+		id := [32]byte(rest)
+		n += int(id[0])
+	}
+	return n
+}
+
+// Stepping by 16 breaks the loop's congruence.
+func piecesHalf(slots []byte) int { // want `NoPanic: cannot prove the slice is long enough to convert`
+	constrain.Requires(func() bool { return len(slots)%32 == 0 })
+	constrain.NoPanic()
+	n := 0
+	for rest := slots; len(rest) > 0; rest = rest[16:] {
+		id := [32]byte(rest)
+		n += int(id[0])
+	}
+	return n
+}
+
+func piecesUnstated(slots []byte) byte { // want `NoPanic: cannot prove the slice is long enough to convert`
+	constrain.NoPanic()
+	if len(slots) > 0 {
+		return [32]byte(slots)[0]
+	}
+	return 0
+}
+
+// A remainder checked in the code states the same congruence.
+func piecesChecked(slots []byte) byte {
+	constrain.NoPanic()
+	if len(slots)%32 != 0 || len(slots) == 0 {
+		return 0
+	}
+	return [32]byte(slots)[0]
+}
+
+// A prefix of 8 bytes before the multiple.
+func indexed(index []byte) byte {
+	constrain.Requires(func() bool { return len(index)%32 == 8 })
+	constrain.NoPanic()
+	if len(index) > 8 {
+		return [32]byte(index[8:])[31]
+	}
+	return index[7]
+}
+
+func CallsPieces(index []byte) int {
+	if len(index) < 8 || len(index)%32 != 8 {
+		return 0
+	}
+	return pieces(index[8:]) + int(indexed(index))
+}
+
+func CallsPiecesWrong(index []byte) int {
+	if len(index) < 8 || len(index)%32 != 0 {
+		return 0
+	}
+	return pieces(index[8:]) // want `cannot prove pieces's precondition`
+}
+
+// A product by a power of two is a multiple of it, even if it wraps; a
+// product by 24 only of 8.
+func Multiples(n int) int {
+	x := make([]byte, 8+(n&0xffff)*32)
+	y := make([]byte, (n&0xffff)*24)
+	return pieces(x[8:]) + pieces(y) // want `cannot prove pieces's precondition`
+}
+
+func Shifted(n uint) int {
+	return pieces(make([]byte, (n&0xff)<<5))
+}
+
+// A negative remainder means a negative value, so i is -1 or -5: its
+// bounds -7 and 0 round to those.
+func negRem(i int) int {
+	constrain.Requires(func() bool { return i%4 == -1 && i > -8 })
+	constrain.NoPanic()
+	var xs [5]int
+	return xs[i+5]
+}
+
+func CallsNegRem() int {
+	return negRem(-5) + negRem(3) // want `cannot prove negRem's precondition`
+}
+
+// Ensures can state a remainder too, which callers then use.
+func slotsFor(n int) int {
+	constrain.Ensures(func(r int) bool { return r%32 == 0 })
+	return (n & 0xff) * 32
+}
+
+func slotsOff(n int) int {
+	constrain.Ensures(func(r int) bool { return r%32 == 0 })
+	return (n&0xff)*32 + 8 // want `cannot prove postcondition r % 32 == 0 on this return`
+}
+
+func UsesSlots(n int) int {
+	return pieces(make([]byte, slotsFor(n)))
+}
+
+// A loop that starts from a constant tries the moduli the function works
+// with, here from indexed's Requires.
+func BuildIndex(n uint64, ids [][32]byte) byte {
+	index := binary.BigEndian.AppendUint64(nil, n)
+	for _, id := range ids {
+		index = append(index, id[:]...)
+	}
+	return indexed(index)
+}
+
+func BuildIndexOff(n uint64, ids [][32]byte) byte {
+	index := binary.BigEndian.AppendUint32(nil, uint32(n))
+	for _, id := range ids {
+		index = append(index, id[:]...)
+	}
+	return indexed(index) // want `cannot prove indexed's precondition`
+}

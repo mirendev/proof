@@ -21,6 +21,7 @@ import (
 	"go/types"
 	"math"
 	"math/big"
+	"math/bits"
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
@@ -119,6 +120,9 @@ type analyzer struct {
 	noOverflow bool
 	refine     bool // prove the Where of each refined value fn makes
 	rejected   map[hypKey]bool
+	// rejectedMods holds the loop congruences that a back edge broke.
+	rejectedMods map[modKey]bool
+	mods         []int64 // what moduli returns, once computed
 	// The bound from the entry edges can be too tight to be inductive, as
 	// i <= len(xs) - 201 is when len(xs) is 200 and i starts at -1. When a
 	// back edge breaks it, the hypothesis is left out for one run, in which
@@ -154,6 +158,7 @@ type analyzer struct {
 	// fit int64, such as math.MaxUint64 - d.
 	bigSpans map[term]span
 	hyps     []hyp
+	modHyps  []modHyp
 	diags    []Diag
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
@@ -171,6 +176,19 @@ type hyp struct {
 	key   hypKey
 	c     int64
 	backs []int
+}
+
+// A modHyp is an inductive loop congruence: phi ≡ r (mod m). Like a hyp, it
+// holds on entry and is assumed for the body, and it is rejected if a back
+// edge doesn't keep it.
+type modHyp struct {
+	key   modKey
+	backs []int
+}
+
+type modKey struct {
+	phi  *ssa.Phi
+	m, r int64
 }
 
 type hypKey struct {
@@ -209,6 +227,7 @@ func (a *analyzer) analyze() []Diag {
 		a.local = map[*ssa.BasicBlock]facts{}
 		a.bigSpans = map[term]span{}
 		a.hyps = nil
+		a.modHyps = nil
 		a.probes = nil
 		a.diags = nil
 		a.failed = nil
@@ -220,7 +239,7 @@ func (a *analyzer) analyze() []Diag {
 		for _, b := range order {
 			a.block(b)
 		}
-		if a.validate() {
+		if modsHeld := a.validateMods(); a.validate() && modsHeld {
 			break
 		}
 	}
@@ -399,7 +418,7 @@ func (a *analyzer) joinConds(d, idom *ssa.BasicBlock, depth int) ([]facts, bool)
 			return nil, false
 		}
 		for _, alt := range ps {
-			if len(alt.diffs) == 0 && len(alt.nonNil) == 0 && len(alt.isNil) == 0 && len(alt.ors) == 0 {
+			if len(alt.diffs) == 0 && len(alt.nonNil) == 0 && len(alt.isNil) == 0 && len(alt.mods) == 0 && len(alt.ors) == 0 {
 				return nil, false
 			}
 			alts = append(alts, alt.cases()...)
@@ -505,6 +524,10 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 			}
 		}
 	}
+	if op == token.EQL {
+		a.remainder(f, v.X, v.Y)
+		a.remainder(f, v.Y, v.X)
+	}
 	x, ok1 := a.lin(v.X)
 	y, ok2 := a.lin(v.Y)
 	if !ok1 || !ok2 {
@@ -537,6 +560,93 @@ func (a *analyzer) compare(f *facts, v *ssa.BinOp, val bool) {
 			f.concat(lt)
 		}
 	}
+}
+
+// remainder adds what rem == r means when rem is x % m for constants m >= 2
+// and r: x ≡ r (mod m), and x has the sign of a nonzero r.
+func (a *analyzer) remainder(f *facts, rem, r ssa.Value) {
+	b, ok := rem.(*ssa.BinOp)
+	if !ok || b.Op != token.REM || !isInteger(b.Type()) {
+		return
+	}
+	m, k := a.constOf(b.Y), a.constOf(r)
+	if m == nil || k == nil || *m < 2 || *m > 1<<60 || *k <= -*m || *k >= *m {
+		return
+	}
+	x, ok := a.lin(b.X)
+	if !ok {
+		return
+	}
+	f.mod(x, *m, residue(*k, *m))
+	switch {
+	case *k > 0:
+		f.le(lin{zero, 0}, x, 0)
+	case *k < 0:
+		f.le(x, lin{zero, 0}, 0)
+	}
+}
+
+// multiple records what wrapCongruence finds for v.
+func (a *analyzer) multiple(v *ssa.BinOp) {
+	if m, r, ok := a.wrapCongruence(v, 3); ok {
+		if l, ok := a.lin(v); ok {
+			a.at(v.Block()).mod(l, m, r)
+		}
+	}
+}
+
+// wrapCongruence returns m and r such that v ≡ r (mod m): for a product or
+// left shift by a constant, m is the constant's power-of-two factor and r is
+// 0, and adding or subtracting a constant moves r. m divides the range of
+// v's type, so this holds even when v wraps.
+func (a *analyzer) wrapCongruence(v ssa.Value, depth int) (int64, int64, bool) {
+	b, ok := v.(*ssa.BinOp)
+	if !ok || depth == 0 || !isInteger(b.Type()) {
+		return 0, 0, false
+	}
+	var zeros int
+	switch b.Op {
+	case token.MUL:
+		c := a.constOf(b.Y)
+		if c == nil {
+			c = a.constOf(b.X)
+		}
+		if c == nil || *c == 0 {
+			return 0, 0, false
+		}
+		zeros = bits.TrailingZeros64(uint64(*c))
+	case token.SHL:
+		c := a.constOf(b.Y)
+		if c == nil || *c <= 0 || *c >= 64 {
+			return 0, 0, false
+		}
+		zeros = int(*c)
+	case token.ADD, token.SUB:
+		x, c := b.X, a.constOf(b.Y)
+		if c == nil && b.Op == token.ADD {
+			x, c = b.Y, a.constOf(b.X)
+		}
+		if c == nil {
+			return 0, 0, false
+		}
+		m, r, ok := a.wrapCongruence(x, depth-1)
+		if !ok {
+			return 0, 0, false
+		}
+		k := *c % m
+		if b.Op == token.SUB {
+			k = -k
+		}
+		return m, residue(r+k, m), true
+	default:
+		return 0, 0, false
+	}
+	width := int(8 * a.pass.TypesSizes.Sizeof(b.Type()))
+	zeros = min(zeros, width-1, 60)
+	if zeros < 1 {
+		return 0, 0, false
+	}
+	return 1 << zeros, 0, true
 }
 
 // everyCase reports whether ok holds in every case of ctx that its facts
@@ -844,6 +954,21 @@ func (a *analyzer) conj(c contract.Conj, slot slotRef, ver memVer) (facts, []goa
 			all = false
 		}
 	}
+	for _, m := range c.Mods {
+		x, cx, ok := a.atom(m.X, slot, ver)
+		if !ok || cx != nil {
+			all = false
+			continue
+		}
+		if x.t == zero && residue(m.R-x.k%m.M, m.M) != 0 {
+			// A constant with another remainder: false as a fact and
+			// as a goal.
+			f.le(lin{zero, 1}, lin{zero, 0}, 0)
+			goals = append(goals, goal{lin{zero, 1}, lin{zero, 0}, 0})
+			continue
+		}
+		f.mod(x, m.M, m.R)
+	}
 	for _, n := range c.Nils {
 		r, ok := slot(n.Slot)
 		if ok {
@@ -911,6 +1036,9 @@ func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) s
 		for _, gl := range goals {
 			terms = append(terms, gl.x.t, gl.y.t)
 		}
+		for _, m := range g.mods {
+			terms = append(terms, m.t)
+		}
 		terms = append(terms, a.callTerms(calls)...)
 	}
 	return a.everyCase(ctx, terms, func(f facts, s *solved) bool {
@@ -936,11 +1064,16 @@ func (a *analyzer) proves(ctx facts, p contract.Pred, slot func(contract.Slot) s
 	})
 }
 
-// holdsAll reports whether every goal, and every nil test in g, follows from
-// f, solved as s.
+// holdsAll reports whether every goal, and every nil test and congruence in
+// g, follows from f, solved as s.
 func (a *analyzer) holdsAll(f facts, s *solved, goals []goal, g facts) bool {
 	for _, gl := range goals {
 		if !s.holds(gl.x, gl.y, gl.c) {
+			return false
+		}
+	}
+	for _, m := range g.mods {
+		if !s.congruent(lin{m.t, 0}, m.m, m.r) {
 			return false
 		}
 	}
@@ -1221,6 +1354,9 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 			}
 		}
 		return
+	}
+	if isInteger(v.Type()) {
+		a.multiple(v)
 	}
 	switch v.Op {
 	case token.ADD, token.SUB:
@@ -1857,7 +1993,140 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 				a.hyps = append(a.hyps, hyp{key: key, c: c, backs: backs})
 			}
 		}
+		for _, c := range a.phiCongruences(b, phi, entries) {
+			key := modKey{phi, c.m, c.r}
+			if len(backs) > 0 && a.rejectedMods[key] {
+				continue
+			}
+			a.at(b).mod(p, c.m, c.r)
+			if len(backs) > 0 {
+				a.modHyps = append(a.modHyps, modHyp{key, backs})
+			}
+		}
 	}
+}
+
+// edgeValue returns phi's incoming value along edge i, as a value or a
+// length by phi's kind.
+func (a *analyzer) edgeValue(phi *ssa.Phi, i int) (lin, bool) {
+	if kind, _ := phiKind(phi.Type()); kind != contract.Value {
+		return a.lenOf(phi.Edges[i], kind)
+	}
+	return a.lin(phi.Edges[i])
+}
+
+// phiCongruences returns the congruences, as (m, r) with a zero term, that
+// phi's value has along every case of every given edge.
+func (a *analyzer) phiCongruences(b *ssa.BasicBlock, phi *ssa.Phi, edges []int) []congruence {
+	var out []congruence
+	started := false
+	for _, i := range edges {
+		v, ok := a.edgeValue(phi, i)
+		if !ok {
+			return nil
+		}
+		for _, f := range a.edge(b.Preds[i], b).cases() {
+			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, v.t)
+			if s.infeasible || a.nilContradiction(f, s) {
+				continue
+			}
+			if !started {
+				out, started = s.congruencesOf(v), true
+				if k, ok := s.apart(v.t, zero); ok {
+					// A constant is congruent to itself modulo anything, so
+					// try the moduli that the function works with.
+					for _, m := range a.moduli() {
+						c := congruence{zero, m, residue(k%m+v.k%m, m)}
+						if !slices.Contains(out, c) {
+							out = append(out, c)
+						}
+					}
+				}
+				continue
+			}
+			out = slices.DeleteFunc(out, func(c congruence) bool { return !s.congruent(v, c.m, c.r) })
+		}
+		if started && len(out) == 0 {
+			return nil
+		}
+	}
+	return out
+}
+
+// moduli returns the moduli that the function's own contract, its callees'
+// Requires and its remainders by constants mention, which are the
+// congruences worth trying on a loop that starts from a constant.
+func (a *analyzer) moduli() []int64 {
+	if a.mods != nil {
+		return a.mods
+	}
+	a.mods = []int64{}
+	add := func(ps []contract.Pred) {
+		for _, p := range ps {
+			for _, c := range p.Cases {
+				for _, m := range c.Mods {
+					if !slices.Contains(a.mods, m.M) {
+						a.mods = append(a.mods, m.M)
+					}
+				}
+			}
+		}
+	}
+	if a.own != nil {
+		add(a.own.Requires)
+		add(a.own.Ensures)
+	}
+	for _, b := range a.fn.Blocks {
+		for _, instr := range b.Instrs {
+			switch i := instr.(type) {
+			case ssa.CallInstruction:
+				if c := a.contractOf(i.Common()); c != nil {
+					add(c.Requires)
+				}
+			case *ssa.BinOp:
+				if m := a.constOf(i.Y); i.Op == token.REM && m != nil && *m >= 2 && *m <= 1<<60 && !slices.Contains(a.mods, *m) {
+					a.mods = append(a.mods, *m)
+				}
+			}
+		}
+	}
+	return a.mods
+}
+
+// validateMods checks each loop congruence along its back edges, rejecting
+// those that one doesn't keep, and reports whether all held.
+func (a *analyzer) validateMods() bool {
+	ok := true
+	for _, h := range a.modHyps {
+		b := h.key.phi.Block()
+		held := true
+		for _, i := range h.backs {
+			if _, done := a.local[b.Preds[i]]; !done || !a.keeps(b, h.key, i) {
+				held = false
+				break
+			}
+		}
+		if !held {
+			if a.rejectedMods == nil {
+				a.rejectedMods = map[modKey]bool{}
+			}
+			a.rejectedMods[h.key] = true
+			ok = false
+		}
+	}
+	return ok
+}
+
+// keeps reports whether phi's value along edge i is congruent as key says in
+// every case that the edge's facts allow.
+func (a *analyzer) keeps(b *ssa.BasicBlock, key modKey, i int) bool {
+	v, ok := a.edgeValue(key.phi, i)
+	if !ok {
+		return false
+	}
+	return a.everyCase(a.edge(b.Preds[i], b), []term{v.t}, func(_ facts, s *solved) bool {
+		return s.congruent(v, key.m, key.r)
+	})
 }
 
 // A side is one bound on a phi: phi - y <= c if upper, else y - phi <= c.

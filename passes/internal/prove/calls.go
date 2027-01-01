@@ -301,9 +301,12 @@ func (a *analyzer) callTerms(calls []*predCall) []term {
 		}
 		for _, p := range a.cres.Contracts[pc.fn].Requires {
 			for _, c := range p.Cases {
-				_, goals, _, _ := a.conj(c, pc.slot, pc.ver)
-				for _, g := range goals {
-					out = append(out, g.x.t, g.y.t)
+				g, goals, _, _ := a.conj(c, pc.slot, pc.ver)
+				for _, gl := range goals {
+					out = append(out, gl.x.t, gl.y.t)
+				}
+				for _, m := range g.mods {
+					out = append(out, m.t)
 				}
 			}
 		}
