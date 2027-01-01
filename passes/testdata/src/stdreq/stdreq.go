@@ -98,3 +98,17 @@ func CompactParam[E comparable](xs []E) []E {
 	constrain.NoPanic()
 	return slices.Compact(xs) // want `NoPanic: slices.Compact compares elements with ==`
 }
+
+// Contains, Index and Equal compare with == too.
+func Finds(ids [][32]byte, id [32]byte, ns, ms []int) bool {
+	constrain.NoPanic()
+	constrain.NoWrite()
+	return slices.Contains(ids, id) && slices.Index(ns, 3) >= 0 && slices.Equal(ns, ms)
+}
+
+func FindsAny(xs, ys []any, ws []withErr, w withErr) bool {
+	constrain.NoPanic()
+	return slices.Contains(xs, 1) && // want `NoPanic: slices.Contains compares elements with ==`
+		slices.Index(ws, w) >= 0 && // want `NoPanic: slices.Index compares elements with ==`
+		slices.Equal(xs, ys) // want `NoPanic: slices.Equal compares elements with ==`
+}

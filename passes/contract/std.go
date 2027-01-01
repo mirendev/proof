@@ -181,17 +181,19 @@ var stdTable = map[string]stdEntry{
 	"unicode/utf8.RuneCount":              {search, []string{"0 <= res && res <= len(p)"}},
 	"unicode/utf8.ValidString":            {search, nil},
 
-	// Comparing interface elements can panic, and the funcs passed can do
+	// Comparing interface values can panic, and the funcs passed can do
 	// anything, so these promise values only.
-	"slices.Contains":     {NoBlock | NoWrite | Terminates | NoAlloc, nil},
 	"maps.Equal":          {NoBlock | NoWrite | Terminates | NoAlloc, nil},
-	"slices.Index":        {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
-	// SortFunc keeps these only when cmp does too, and Compact only when
-	// comparing its elements can't panic; see StdCompares.
+	// SortFunc keeps these only when cmp does too, and the ones that
+	// compare elements with == keep NoPanic only when that can't panic;
+	// see StdCompares.
 	"slices.SortFunc": {NoBlock | NoPanic | Terminates, nil},
 	"slices.Compact":  {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"slices.Contains": {search | NoAlloc, nil},
+	"slices.Index":    {search | NoAlloc, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"slices.Equal":    {search | NoAlloc, nil},
 }
 
 // stdCompares lists generic functions in stdTable that compare the elements
@@ -199,7 +201,10 @@ var stdTable = map[string]stdEntry{
 // holding values of an uncomparable type. Their NoPanic holds only for
 // element types without interfaces.
 var stdCompares = map[string]bool{
-	"slices.Compact": true,
+	"slices.Compact":  true,
+	"slices.Contains": true,
+	"slices.Index":    true,
+	"slices.Equal":    true,
 }
 
 // StdCompares reports whether fn is in the table of functions that compare

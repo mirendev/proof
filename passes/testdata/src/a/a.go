@@ -94,7 +94,7 @@ func Writes(p *box, m map[int]int, xs []int, c chan int) int {
 	return q.n + arr[0] + local.n
 }
 
-func Search(s string, xs []int) int {
+func Search(s string, xs []any) int {
 	constrain.NoPanic()
 	constrain.NoWrite()
 	n := strings.LastIndex(s, "/")
@@ -102,7 +102,7 @@ func Search(s string, xs []int) int {
 		n++
 	}
 	_ = strings.Repeat(s, n)       // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
-	return n + slices.Index(xs, 1) // want `calls slices.Index, which does not promise NoPanic$`
+	return n + slices.Index(xs, 1) // want `NoPanic: slices.Index compares elements with ==`
 }
 
 // Comparing or hashing an interface panics when its dynamic type isn't
