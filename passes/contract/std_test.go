@@ -28,6 +28,39 @@ func TestStdTable(t *testing.T) {
 	}
 }
 
+// TestStdRequires checks that every Requires entry compiles against a real
+// function, which the table gives NoPanic, and counts a method's receiver as
+// parameter 0.
+func TestStdRequires(t *testing.T) {
+	imp := importer.ForCompiler(token.NewFileSet(), "source", nil)
+	sizes := types.SizesFor("gc", "amd64")
+	for name, srcs := range stdRequires {
+		if stdTable[name].effects&NoPanic == 0 {
+			t.Errorf("%s: has Requires but no NoPanic to keep", name)
+		}
+		fn := lookup(t, imp, name)
+		if fn == nil {
+			continue
+		}
+		c, err := StdContract(fn, sizes)
+		if err != nil || c == nil || len(c.Requires) != len(srcs) {
+			t.Errorf("%s: %v, %v", name, c, err)
+		}
+	}
+	u16 := lookup(t, imp, "(encoding/binary.bigEndian).Uint16")
+	c, _ := StdContract(u16, sizes)
+	if c == nil || len(c.Requires) != 1 {
+		t.Fatalf("(encoding/binary.bigEndian).Uint16: got %v", c)
+	}
+	for _, d := range c.Requires[0].Cases[0].Diffs {
+		for _, a := range []Atom{d.X, d.Y} {
+			if a.Kind == Len && a.Slot != (Slot{Index: 1}) {
+				t.Errorf("(encoding/binary.bigEndian).Uint16: want b as parameter 1, got %+v", a.Slot)
+			}
+		}
+	}
+}
+
 // TestStdScoped checks that every Scoped entry names a func parameter of a
 // real function, and counts a method's receiver as parameter 0.
 func TestStdScoped(t *testing.T) {

@@ -1622,6 +1622,12 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 				sl, ok2 := a.lenOf(common.Args[0], contract.Len)
 				if ok1 && ok2 {
 					a.at(v.Block()).le(sl, rl, 0)
+					// The result holds every appended element too.
+					if len(common.Args) > 1 {
+						if bl, ok := a.lenOf(common.Args[1], contract.Len); ok {
+							a.at(v.Block()).le(bl, rl, 0)
+						}
+					}
 					if k, ok := a.appended(ctx(), common); ok {
 						// append panics rather than overflow the length.
 						if want, ok := sl.plus(k); ok {
@@ -1644,7 +1650,15 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		return common.Args[s.Index]
 	}
 	if callee := common.StaticCallee(); a.noPanic && callee != nil {
-		if needs := a.inf.Requires(callee); len(needs) > 0 {
+		needs := a.inf.Requires(callee)
+		if obj, ok := callee.Object().(*types.Func); ok && (callee.Signature.Recv() == nil) == (obj.Signature().Recv() == nil) {
+			// A bound method's wrapper takes the receiver as a free
+			// variable instead, so its parameters don't line up.
+			if std := a.cres.Std[obj.Origin()]; std != nil {
+				needs = append(slices.Clip(needs), std.Requires...)
+			}
+		}
+		if len(needs) > 0 {
 			cx := ctx()
 			for _, p := range needs {
 				if !a.proves(cx, p, args, a.mem.before[call]) {

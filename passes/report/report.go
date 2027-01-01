@@ -118,6 +118,13 @@ func (c *collector) add(pkg *packages.Package, result any) {
 				}
 				claims = append(claims, "ensures "+strings.Join(srcs, "; "))
 			}
+			if std := res.Std[fn]; std != nil && len(std.Requires) > 0 {
+				var srcs []string
+				for _, p := range std.Requires {
+					srcs = append(srcs, p.Src)
+				}
+				claims = append(claims, "keeps NoPanic only when "+strings.Join(srcs, "; "))
+			}
 			sig := fn.Type().(*types.Signature)
 			for i := range sig.Params().Len() {
 				k := i

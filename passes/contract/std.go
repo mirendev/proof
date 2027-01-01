@@ -146,6 +146,18 @@ var stdTable = map[string]stdEntry{
 	"net.ParseIP":                 {search, nil},
 	"(net.IP).IsLoopback":         {search | NoAlloc, nil},
 
+	"(encoding/binary.bigEndian).Uint16":          {search | NoAlloc, nil},
+	"(encoding/binary.bigEndian).Uint32":          {search | NoAlloc, nil},
+	"(encoding/binary.bigEndian).Uint64":          {search | NoAlloc, nil},
+	"(encoding/binary.littleEndian).Uint16":       {search | NoAlloc, nil},
+	"(encoding/binary.littleEndian).Uint32":       {search | NoAlloc, nil},
+	"(encoding/binary.littleEndian).Uint64":       {search | NoAlloc, nil},
+	"(encoding/binary.bigEndian).PutUint16":       {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"(encoding/binary.bigEndian).PutUint32":       {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"(encoding/binary.bigEndian).PutUint64":       {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"(encoding/binary.littleEndian).PutUint16":    {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"(encoding/binary.littleEndian).PutUint32":    {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+	"(encoding/binary.littleEndian).PutUint64":    {NoBlock | NoPanic | Terminates | NoAlloc, nil},
 	"encoding/binary.AppendUvarint":               {NoBlock | NoPanic | Terminates, nil},
 	"encoding/binary.AppendVarint":                {NoBlock | NoPanic | Terminates, nil},
 	"(encoding/binary.bigEndian).AppendUint16":    {NoBlock | NoPanic | Terminates, nil},
@@ -171,6 +183,25 @@ var stdTable = map[string]stdEntry{
 	"slices.Index":        {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
+}
+
+// stdRequires lists, for standard library functions that stdTable gives
+// NoPanic, what must hold for that: a call where these don't hold panics, so
+// NoPanic code must prove them before the call. They are Go expressions over
+// the parameter names, as Ensures are.
+var stdRequires = map[string][]string{
+	"(encoding/binary.bigEndian).Uint16":       {"len(b) >= 2"},
+	"(encoding/binary.bigEndian).Uint32":       {"len(b) >= 4"},
+	"(encoding/binary.bigEndian).Uint64":       {"len(b) >= 8"},
+	"(encoding/binary.littleEndian).Uint16":    {"len(b) >= 2"},
+	"(encoding/binary.littleEndian).Uint32":    {"len(b) >= 4"},
+	"(encoding/binary.littleEndian).Uint64":    {"len(b) >= 8"},
+	"(encoding/binary.bigEndian).PutUint16":    {"len(b) >= 2"},
+	"(encoding/binary.bigEndian).PutUint32":    {"len(b) >= 4"},
+	"(encoding/binary.bigEndian).PutUint64":    {"len(b) >= 8"},
+	"(encoding/binary.littleEndian).PutUint16": {"len(b) >= 2"},
+	"(encoding/binary.littleEndian).PutUint32": {"len(b) >= 4"},
+	"(encoding/binary.littleEndian).PutUint64": {"len(b) >= 8"},
 }
 
 // stdScoped lists standard library functions whose func parameters, named
@@ -270,15 +301,20 @@ func StdIterator(v ssa.Value) (*types.Func, Effect, bool) {
 }
 
 // StdContract returns the contract that the standard library tables trust fn
-// to meet: its Ensures and its Scoped parameters, or nil when they list
-// neither. Parameters count the receiver as 0, as other contracts do.
+// to meet: its Ensures, the Requires that its NoPanic needs, and its Scoped
+// parameters, or nil when they list none. Parameters count the receiver as 0,
+// as other contracts do.
 func StdContract(fn *types.Func, sizes types.Sizes) (*Contract, error) {
 	fn = fn.Origin()
 	ensures, err := StdEnsures(fn, sizes)
 	if err != nil {
 		return nil, err
 	}
-	c := &Contract{Ensures: ensures}
+	requires, err := stdPreds(fn, sizes, stdRequires[fn.FullName()])
+	if err != nil {
+		return nil, err
+	}
+	c := &Contract{Ensures: ensures, Requires: requires}
 	if names := stdScoped[fn.FullName()]; len(names) > 0 {
 		sig := fn.Type().(*types.Signature)
 		offset := 0
@@ -300,7 +336,7 @@ func StdContract(fn *types.Func, sizes types.Sizes) (*Contract, error) {
 			}
 		}
 	}
-	if len(c.Ensures) == 0 && len(c.Funcs) == 0 {
+	if len(c.Ensures) == 0 && len(c.Requires) == 0 && len(c.Funcs) == 0 {
 		return nil, nil
 	}
 	return c, nil
@@ -317,11 +353,20 @@ func StdEffects(fn *types.Func) Effect {
 // meet, compiled against its signature, or nil when it lists none.
 func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	fn = fn.Origin()
-	e, ok := stdTable[fn.FullName()]
-	if !ok || len(e.ensures) == 0 {
+	return stdPreds(fn, sizes, stdTable[fn.FullName()].ensures)
+}
+
+// stdPreds compiles predicates about fn's parameters and results, written as
+// Go expressions over their names.
+func stdPreds(fn *types.Func, sizes types.Sizes, srcs []string) ([]Pred, error) {
+	if len(srcs) == 0 {
 		return nil, nil
 	}
 	sig := fn.Type().(*types.Signature)
+	offset := 0
+	if sig.Recv() != nil {
+		offset = 1 // the receiver is parameter 0
+	}
 	pkg := types.NewPackage("std/"+fn.Pkg().Path(), "std")
 	slots := map[*types.Var]Slot{}
 	declare := func(name string, t types.Type, s Slot) {
@@ -331,7 +376,7 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 	}
 	for i := range sig.Params().Len() {
 		p := sig.Params().At(i)
-		declare(p.Name(), p.Type(), Slot{Index: i})
+		declare(p.Name(), p.Type(), Slot{Index: i + offset})
 	}
 	for i := range sig.Results().Len() {
 		r := sig.Results().At(i)
@@ -346,7 +391,7 @@ func StdEnsures(fn *types.Func, sizes types.Sizes) ([]Pred, error) {
 		declare(name, r.Type(), Slot{Result: true, Index: i})
 	}
 	var preds []Pred
-	for _, src := range e.ensures {
+	for _, src := range srcs {
 		fset := token.NewFileSet()
 		expr, err := parser.ParseExprFrom(fset, "", src, 0)
 		if err != nil {

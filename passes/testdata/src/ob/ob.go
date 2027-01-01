@@ -2,6 +2,7 @@ package ob
 
 import (
 	"b"
+	"encoding/binary"
 	"math"
 
 	"miren.dev/proof/constrain"
@@ -586,4 +587,52 @@ func ShrinkSliceStuck(b []byte) uint64 {
 		b = b[0:]
 	}
 	return h
+}
+
+// encoding/binary's fixed-size reads and writes keep NoPanic when the slice
+// is long enough.
+func ReadHeader(data []byte) (uint16, uint64) {
+	constrain.NoPanic()
+	if len(data) < 10 {
+		return 0, 0
+	}
+	return binary.BigEndian.Uint16(data), binary.LittleEndian.Uint64(data[2:10])
+}
+
+func ReadShort(data []byte) uint32 {
+	constrain.NoPanic()
+	if len(data) < 2 {
+		return 0
+	}
+	return binary.BigEndian.Uint32(data) // want `NoPanic: cannot prove len\(b\) >= 4, which Uint32 needs to keep NoPanic`
+}
+
+func WriteSeq(n uint64) [8]byte {
+	constrain.NoPanic()
+	var buf [8]byte
+	binary.BigEndian.PutUint64(buf[:], n)
+	return buf
+}
+
+func WriteShort(b []byte, n uint64) {
+	constrain.NoPanic()
+	binary.LittleEndian.PutUint64(b, n) // want `NoPanic: cannot prove len\(b\) >= 8, which PutUint64 needs to keep NoPanic`
+}
+
+// append's result is at least as long as what it appends.
+func firstOf(xs []int) int {
+	constrain.Requires(func() bool { return len(xs) > 0 })
+	constrain.NoPanic()
+	return xs[0]
+}
+
+func FirstOfBoth(a, b []int) int {
+	if len(b) == 0 {
+		return 0
+	}
+	return firstOf(append(a, b...))
+}
+
+func FirstOfEither(a, b []int) int {
+	return firstOf(append(a, b...)) // want `cannot prove firstOf's precondition`
 }

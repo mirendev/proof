@@ -1624,6 +1624,12 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if obj.Pkg() != nil && obj.Pkg().Path() == "miren.dev/proof/constrain" {
 		return
 	}
+	if std := cres.Std[obj]; std != nil && len(std.Requires) > 0 && want&contract.NoPanic != 0 && (callee.Signature.Recv() == nil) != (obj.Signature().Recv() == nil) {
+		// The table's NoPanic holds only under Requires about the
+		// arguments, which a method value's wrapper hides from the prover.
+		rep(contract.NoPanic, pos, "%s: calls %s through a method value, so what it needs to keep NoPanic can't be checked", contract.NoPanic, obj.FullName())
+		want &^= contract.NoPanic
+	}
 	have := promised(res, cres, obj, res.CallEffects(callee), want, pos)
 	if missing := want &^ have; missing != 0 {
 		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)

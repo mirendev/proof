@@ -10,7 +10,7 @@ import (
 )
 
 func Test(t *testing.T) {
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), effects.Analyzer, "a", "ifc", "cb", "termfx")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), effects.Analyzer, "a", "ifc", "cb", "termfx", "stdreq")
 }
 
 func TestInfer(t *testing.T) {
