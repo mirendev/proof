@@ -8,7 +8,6 @@ import (
 	"os"
 	"reflect"
 	"runtime"
-	"slices"
 	"sync"
 	"sync/atomic"
 
@@ -281,11 +280,7 @@ func (r *runner) loadUnit(id int) (*pkgUnit, error) {
 	u := &pkgUnit{fset: p.Fset, files: p.Syntax, pkg: p.Types, info: p.TypesInfo}
 	pkgOf := func(dep *packages.Package) *types.Package { return dep.Types }
 	if p.Syntax == nil {
-		var (
-			localImports map[string]*types.Package
-			err          error
-		)
-		u.fset, u.files, u.pkg, u.info, localImports, err = typecheckFromSource(p)
+		localImports, err := typecheckFromSource(p, u)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
@@ -305,7 +300,7 @@ func (r *runner) loadUnit(id int) (*pkgUnit, error) {
 			if tp := pkgOf(r.all[depID]); tp != nil {
 				u.byTypes[tp] = depID
 				typesByID[depID] = tp
-				if tp.Scope().Len() > 0 && len(r.entries[depID].FactsBytes) > 0 {
+				if tp.Scope().Len() > 0 && len(r.entries[depID].Facts) > 0 {
 					u.trans = append(u.trans, depID)
 				}
 			}
@@ -319,7 +314,7 @@ func (r *runner) loadUnit(id int) (*pkgUnit, error) {
 		if m, ok := decoded[depID]; ok {
 			return m
 		}
-		m := decodeFacts(r.entries[depID].FactsBytes, typesByID[depID])
+		m := resolveFacts(r.entries[depID].Facts, typesByID[depID])
 		decoded[depID] = m
 		return m
 	}
@@ -453,74 +448,57 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 
 func (r *runner) extractEntry(id int, u *pkgUnit, results map[*analysis.Analyzer]any, rawFacts []cachedFact) (*diskEntry, error) {
 	p := r.all[id]
-	factsBytes, err := encodeFacts(rawFacts)
-	if err != nil {
-		return nil, fmt.Errorf("encode facts for %s: %w", p.PkgPath, err)
-	}
-	entry := &diskEntry{FactsBytes: factsBytes}
-	if p.PkgPath == constrainPath {
-		entry.Problems = checkConstrainFiles(u.fset, u.files)
-		slices.SortFunc(entry.Problems, compareItems)
-	}
-	if cres, ok := results[contract.Analyzer].(*contract.Result); ok {
-		for fn, ct := range cres.Contracts {
-			if ct.Trusted != "" && fn.Pkg() == u.pkg {
-				entry.Trusted = append(entry.Trusted, cachedItem{
-					Key:      fn.FullName(),
-					Item:     Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)},
-					Exported: fn.Exported(),
-					Method:   fn.Signature().Recv() != nil,
-				})
-			}
-		}
-		for tn, tc := range cres.Types {
-			if tc.Where != nil && tn.Pkg() == u.pkg {
-				name := tn.Pkg().Path() + "." + tn.Name()
-				entry.Refinements = append(entry.Refinements, cachedItem{
-					Key:  name,
-					Item: Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src},
-				})
-			}
-		}
-		slices.SortFunc(entry.Trusted, compareCachedItems)
-		slices.SortFunc(entry.Refinements, compareCachedItems)
-	}
+	entry := &diskEntry{Facts: rawFacts}
 	if r.isRoot[id] {
 		localCol := collector{ownOnly: true}
 		for _, a := range reportAnalyzers {
 			localCol.add(p, results[a])
 		}
 		entry.HasRoot = true
-		entry.Root = *localCol.finish()
+		entry.Report = localCol.r
+	}
+	if p.PkgPath == constrainPath {
+		entry.Report.Problems = checkConstrainFiles(u.fset, u.files)
+	}
+	if cres, ok := results[contract.Analyzer].(*contract.Result); ok {
+		for fn, ct := range cres.Contracts {
+			if ct.Trusted == "" || fn.Pkg() != u.pkg {
+				continue
+			}
+			it := Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)}
+			switch {
+			case fn.Signature().Recv() != nil:
+				entry.Report.Trusted = append(entry.Report.Trusted, it)
+			case fn.Exported():
+				entry.DirectTrusted = append(entry.DirectTrusted, it)
+			default:
+				entry.LocalTrusted = append(entry.LocalTrusted, it)
+			}
+		}
+		for tn, tc := range cres.Types {
+			if tc.Where != nil && tn.Pkg() == u.pkg {
+				name := tn.Pkg().Path() + "." + tn.Name()
+				entry.Report.Refinements = append(entry.Report.Refinements, Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
+			}
+		}
 	}
 	return entry, nil
 }
 
 func (r *runner) assemble() *Report {
 	var col collector
-	seen := map[string]bool{}
-	for id, entry := range r.entries {
-		col.r.Problems = append(col.r.Problems, entry.Problems...)
-		for _, ci := range entry.Refinements {
-			if !seen[ci.Key] {
-				seen[ci.Key] = true
-				col.r.Refinements = append(col.r.Refinements, ci.Item)
-			}
-		}
-		for _, ti := range entry.Trusted {
-			if (r.isRoot[id] || ti.Method || (r.isDirectOfRoot[id] && ti.Exported)) && !seen[ti.Key] {
-				seen[ti.Key] = true
-				col.r.Trusted = append(col.r.Trusted, ti.Item)
-			}
-		}
+	for id, e := range r.entries {
 		if r.isRoot[id] {
-			col.r.Assumes = append(col.r.Assumes, entry.Root.Assumes...)
-			col.r.TrustedCalls = append(col.r.TrustedCalls, entry.Root.TrustedCalls...)
-			col.r.Inferred = append(col.r.Inferred, entry.Root.Inferred...)
-			col.r.StdEnsures = append(col.r.StdEnsures, entry.Root.StdEnsures...)
-			col.r.Recursive = append(col.r.Recursive, entry.Root.Recursive...)
-			col.r.Foreign = append(col.r.Foreign, entry.Root.Foreign...)
-			col.r.Capabilities = append(col.r.Capabilities, entry.Root.Capabilities...)
+			col.r.append(&e.Report)
+			col.r.Trusted = append(col.r.Trusted, e.DirectTrusted...)
+			col.r.Trusted = append(col.r.Trusted, e.LocalTrusted...)
+		} else {
+			col.r.Problems = append(col.r.Problems, e.Report.Problems...)
+			col.r.Refinements = append(col.r.Refinements, e.Report.Refinements...)
+			col.r.Trusted = append(col.r.Trusted, e.Report.Trusted...)
+			if r.isDirectOfRoot[id] {
+				col.r.Trusted = append(col.r.Trusted, e.DirectTrusted...)
+			}
 		}
 	}
 	return col.finish()

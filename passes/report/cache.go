@@ -1,8 +1,6 @@
 package report
 
 import (
-	"bytes"
-	"cmp"
 	"crypto/sha256"
 	"encoding/gob"
 	"encoding/hex"
@@ -12,10 +10,10 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"io/fs"
 	"maps"
 	"os"
 	"path/filepath"
-	"reflect"
 	"slices"
 	"strings"
 	"sync"
@@ -29,27 +27,19 @@ import (
 	"miren.dev/proof/passes/contract"
 )
 
-const cacheFormatVersion = "proofreport-cache-v2"
+const cacheFormatVersion = "proofreport-cache-v3"
 
 type cachedFact struct {
 	Object objectpath.Path
 	Fact   analysis.Fact
 }
 
-type cachedItem struct {
-	Key      string
-	Item     Item
-	Exported bool
-	Method   bool
-}
-
 type diskEntry struct {
-	FactsBytes  []byte
-	HasRoot     bool
-	Root        Report       // non-deduped sections for root packages only
-	Trusted     []cachedItem // this package's own Trusted functions
-	Refinements []cachedItem // this package's own Where refinements
-	Problems    []Item       // non-empty constrain bodies
+	Facts         []cachedFact
+	HasRoot       bool
+	Report        Report // root sections (when HasRoot), plus Problems, Refinements, and method Trusted
+	DirectTrusted []Item // exported package-level Trusted funcs (included if root or direct dep)
+	LocalTrusted  []Item // unexported package-level Trusted funcs (included if root)
 }
 
 type diskCache struct {
@@ -90,11 +80,8 @@ func openDiskCache() *diskCache {
 		}
 		dir = filepath.Join(uc, "go-build")
 	}
-	if !filepath.IsAbs(dir) {
-		return nil
-	}
 	exeSum, ok := exeHash()
-	if !ok {
+	if !filepath.IsAbs(dir) || !ok {
 		return nil
 	}
 	var probe string
@@ -122,15 +109,16 @@ func (c *diskCache) key(srcHash [32]byte, p *packages.Package, pkgID map[*packag
 
 func (c *diskCache) get(key string) (*diskEntry, bool) {
 	p := filepath.Join(c.dir, key[:2], key)
-	data, err := os.ReadFile(p)
+	f, err := os.Open(p)
 	if err != nil {
 		return nil, false
 	}
+	defer f.Close()
 	var entry diskEntry
-	if gob.NewDecoder(bytes.NewReader(data)).Decode(&entry) != nil {
+	if gob.NewDecoder(f).Decode(&entry) != nil {
 		return nil, false
 	}
-	if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) >= time.Hour {
+	if info, err := f.Stat(); err == nil && time.Since(info.ModTime()) >= time.Hour {
 		now := time.Now()
 		_ = os.Chtimes(p, now, now)
 	}
@@ -138,10 +126,6 @@ func (c *diskCache) get(key string) (*diskEntry, bool) {
 }
 
 func (c *diskCache) put(key string, entry *diskEntry) {
-	var buf bytes.Buffer
-	if gob.NewEncoder(&buf).Encode(entry) != nil {
-		return
-	}
 	dst := filepath.Join(c.dir, key[:2], key)
 	if os.MkdirAll(filepath.Dir(dst), 0o755) != nil {
 		return
@@ -151,12 +135,8 @@ func (c *diskCache) put(key string, entry *diskEntry) {
 		return
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(buf.Bytes()); err != nil {
+	if gob.NewEncoder(tmp).Encode(entry) != nil || tmp.Close() != nil || os.Rename(tmpName, dst) != nil {
 		tmp.Close()
-		os.Remove(tmpName)
-		return
-	}
-	if tmp.Close() != nil || os.Rename(tmpName, dst) != nil {
 		os.Remove(tmpName)
 	}
 }
@@ -170,21 +150,15 @@ func (c *diskCache) trim() {
 	}
 	_ = os.MkdirAll(c.dir, 0o755)
 	_ = os.WriteFile(stamp, []byte("1"), 0o644)
-
 	cutoff := time.Now().Add(-5 * 24 * time.Hour)
-	subdirs, _ := os.ReadDir(c.dir)
-	for _, sd := range subdirs {
-		if !sd.IsDir() || len(sd.Name()) != 2 {
-			continue
-		}
-		sub := filepath.Join(c.dir, sd.Name())
-		files, _ := os.ReadDir(sub)
-		for _, f := range files {
-			if info, err := f.Info(); err == nil && !f.IsDir() && info.ModTime().Before(cutoff) {
-				_ = os.Remove(filepath.Join(sub, f.Name()))
+	_ = filepath.WalkDir(c.dir, func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && p != stamp {
+			if info, err := d.Info(); err == nil && info.ModTime().Before(cutoff) {
+				_ = os.Remove(p)
 			}
 		}
-	}
+		return nil
+	})
 }
 
 func hashFile(path string) ([32]byte, bool) {
@@ -217,7 +191,7 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 		goVer = p.Module.GoVersion
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "pkg %q %q %q %q\n", p.ID, p.PkgPath, p.Name, goVer)
+	fmt.Fprintf(h, "pkg %q %q %q %q\nother %q\nignored %q\n", p.ID, p.PkgPath, p.Name, goVer, p.OtherFiles, p.IgnoredFiles)
 	if p.TypesSizes != nil {
 		fmt.Fprintf(h, "sizes %d %d\n", p.TypesSizes.Sizeof(types.Typ[types.Int]), p.TypesSizes.Alignof(types.Typ[types.Int64]))
 	}
@@ -228,44 +202,17 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 		}
 		fmt.Fprintf(h, "file %q %x\n", f, fh)
 	}
-	for _, f := range p.OtherFiles {
-		fmt.Fprintf(h, "other %q\n", f)
-	}
-	for _, f := range p.IgnoredFiles {
-		fmt.Fprintf(h, "ignored %q\n", f)
-	}
 	var sum [32]byte
 	h.Sum(sum[:0])
 	return sum, true
 }
 
-func encodeFacts(facts []cachedFact) ([]byte, error) {
-	if len(facts) == 0 {
-		return nil, nil
-	}
-	slices.SortFunc(facts, func(a, b cachedFact) int {
-		return cmp.Or(
-			cmp.Compare(a.Object, b.Object),
-			cmp.Compare(reflect.TypeOf(a.Fact).String(), reflect.TypeOf(b.Fact).String()),
-		)
-	})
-	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(facts); err != nil {
-		return nil, err
-	}
-	return buf.Bytes(), nil
-}
-
-func decodeFacts(data []byte, tpkg *types.Package) map[objectFactKey]analysis.Fact {
-	if len(data) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
+func resolveFacts(facts []cachedFact, tpkg *types.Package) map[objectFactKey]analysis.Fact {
+	if len(facts) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
 		return nil
 	}
-	var list []cachedFact
-	if gob.NewDecoder(bytes.NewReader(data)).Decode(&list) != nil {
-		return nil
-	}
-	out := make(map[objectFactKey]analysis.Fact, len(list))
-	for _, cf := range list {
+	out := make(map[objectFactKey]analysis.Fact, len(facts))
+	for _, cf := range facts {
 		if obj, err := objectpath.Object(tpkg, cf.Object); err == nil && obj != nil {
 			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
 		}
@@ -273,25 +220,21 @@ func decodeFacts(data []byte, tpkg *types.Package) map[objectFactKey]analysis.Fa
 	return out
 }
 
-func compareCachedItems(a, b cachedItem) int {
-	return cmp.Or(cmp.Compare(a.Key, b.Key), compareItems(a.Item, b.Item))
-}
-
 type importerFunc func(path string) (*types.Package, error)
 
 func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
 
-// typecheckFromSource parses p.CompiledGoFiles and type-checks p in an
+// typecheckFromSource parses p.CompiledGoFiles and type-checks p into u in an
 // isolated FileSet and package map, loading direct imports from ExportFile.
-func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *types.Package, *types.Info, map[string]*types.Package, error) {
-	fset := token.NewFileSet()
-	files := make([]*ast.File, 0, len(p.CompiledGoFiles))
+func typecheckFromSource(p *packages.Package, u *pkgUnit) (map[string]*types.Package, error) {
+	u.fset = token.NewFileSet()
+	u.files = make([]*ast.File, 0, len(p.CompiledGoFiles))
 	for _, filename := range p.CompiledGoFiles {
-		f, err := parser.ParseFile(fset, filename, nil, parser.AllErrors|parser.ParseComments)
+		f, err := parser.ParseFile(u.fset, filename, nil, parser.AllErrors|parser.ParseComments)
 		if err != nil {
-			return nil, nil, nil, nil, nil, err
+			return nil, err
 		}
-		files = append(files, f)
+		u.files = append(u.files, f)
 	}
 
 	imports := make(map[string]*types.Package, len(p.Imports))
@@ -302,9 +245,6 @@ func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *typ
 		dep, ok := p.Imports[importPath]
 		if !ok {
 			return nil, fmt.Errorf("can't resolve import %q in %s", importPath, p.PkgPath)
-		}
-		if dep.PkgPath == "unsafe" {
-			return types.Unsafe, nil
 		}
 		if tpkg, ok := imports[dep.PkgPath]; ok && tpkg.Complete() {
 			return tpkg, nil
@@ -321,7 +261,7 @@ func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *typ
 		if err != nil {
 			return nil, fmt.Errorf("reading %s: %w", dep.ExportFile, err)
 		}
-		return gcexportdata.Read(r, fset, imports, dep.PkgPath)
+		return gcexportdata.Read(r, u.fset, imports, dep.PkgPath)
 	})
 
 	var goVersion string
@@ -329,7 +269,7 @@ func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *typ
 		goVersion = "go" + strings.TrimPrefix(p.Module.GoVersion, "go")
 	}
 	tc := &types.Config{Importer: importer, Sizes: p.TypesSizes, GoVersion: goVersion}
-	info := &types.Info{
+	u.info = &types.Info{
 		Types:        make(map[ast.Expr]types.TypeAndValue),
 		Defs:         make(map[*ast.Ident]types.Object),
 		Uses:         make(map[*ast.Ident]types.Object),
@@ -339,9 +279,9 @@ func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *typ
 		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
 		FileVersions: make(map[*ast.File]string),
 	}
-	tpkg := types.NewPackage(p.PkgPath, p.Name)
-	if err := types.NewChecker(tc, fset, tpkg, info).Files(files); err != nil {
-		return nil, nil, nil, nil, nil, err
+	u.pkg = types.NewPackage(p.PkgPath, p.Name)
+	if err := types.NewChecker(tc, u.fset, u.pkg, u.info).Files(u.files); err != nil {
+		return nil, err
 	}
-	return fset, files, tpkg, info, imports, nil
+	return imports, nil
 }

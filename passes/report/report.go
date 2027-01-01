@@ -189,7 +189,23 @@ func (c *collector) finish() *Report {
 	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Foreign, &r.Capabilities, &r.Problems} {
 		slices.SortFunc(*items, compareItems)
 	}
+	eq := func(a, b Item) bool { return compareItems(a, b) == 0 }
+	r.Trusted = slices.CompactFunc(r.Trusted, eq)
+	r.Refinements = slices.CompactFunc(r.Refinements, eq)
 	return r
+}
+
+func (r *Report) append(o *Report) {
+	r.Trusted = append(r.Trusted, o.Trusted...)
+	r.Assumes = append(r.Assumes, o.Assumes...)
+	r.TrustedCalls = append(r.TrustedCalls, o.TrustedCalls...)
+	r.Inferred = append(r.Inferred, o.Inferred...)
+	r.StdEnsures = append(r.StdEnsures, o.StdEnsures...)
+	r.Recursive = append(r.Recursive, o.Recursive...)
+	r.Refinements = append(r.Refinements, o.Refinements...)
+	r.Foreign = append(r.Foreign, o.Foreign...)
+	r.Capabilities = append(r.Capabilities, o.Capabilities...)
+	r.Problems = append(r.Problems, o.Problems...)
 }
 
 func compareItems(a, b Item) int {
