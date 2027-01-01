@@ -162,6 +162,27 @@ func Leaks(f func()) {
 
 func Store(f func()) { saved = f }
 
+// Checking an optional callback for nil keeps nothing; keeping it after the
+// check still counts.
+func Optional(progress func(string), g Check) {
+	constrain.Func(progress, constrain.Scoped)
+	constrain.Func(g, constrain.Scoped)
+	if progress != nil {
+		progress("done")
+	}
+	if g == nil {
+		return
+	}
+	_ = g("x")
+}
+
+func OptionalKeeps(f func()) {
+	constrain.Func(f, constrain.Scoped)
+	if f != nil {
+		saved = f // want `constrain.Scoped: may keep f past the call`
+	}
+}
+
 // The new value is a different function, so f itself is never kept.
 func Reassigns(f func()) {
 	constrain.Func(f, constrain.Scoped)

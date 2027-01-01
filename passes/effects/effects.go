@@ -871,7 +871,7 @@ func recursion(pass *analysis.Pass, res *Result, cres *contract.Result, ssaRes *
 }
 
 // scoped proves a Scoped promise: v, a func parameter, is only called, deferred,
-// or passed on to another Scoped parameter. Anything else, such as storing it,
+// compared with nil, or passed on to another Scoped parameter. Anything else, such as storing it,
 // capturing it in a closure or starting it with go, could let it run after the
 // call returns.
 func scoped(res *Result, v ssa.Value, name string, decl token.Pos, rep reporter) {
@@ -880,6 +880,8 @@ func scoped(res *Result, v ssa.Value, name string, decl token.Pos, rep reporter)
 		case *ssa.ChangeType:
 			scoped(res, r, name, decl, rep)
 			continue
+		case *ssa.BinOp:
+			continue // a func can only be compared with nil, which keeps nothing
 		case *ssa.Call, *ssa.Defer:
 			common := r.(ssa.CallInstruction).Common()
 			if fn := common.StaticCallee(); fn != nil && fn.Object() != nil && fn.Object().Pkg() != nil && fn.Object().Pkg().Path() == "miren.dev/proof/constrain" {
@@ -913,7 +915,7 @@ func scoped(res *Result, v ssa.Value, name string, decl token.Pos, rep reporter)
 		if !pos.IsValid() {
 			pos = decl
 		}
-		rep(contract.Scoped, pos, "constrain.Scoped: may keep %s past the call, since only calling it or passing it to a Scoped parameter is allowed", name)
+		rep(contract.Scoped, pos, "constrain.Scoped: may keep %s past the call, since only calling it, comparing it with nil or passing it to a Scoped parameter is allowed", name)
 	}
 }
 

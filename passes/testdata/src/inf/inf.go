@@ -99,6 +99,12 @@ func Forwards(f func()) { // want Forwards:`^inferred\( func0=Scoped\)$`
 	Calls(f)
 }
 
+func CallsIfSet(f func()) { // want CallsIfSet:`^inferred\( func0=Scoped\)$`
+	if f != nil {
+		f()
+	}
+}
+
 // Passing f to a function, defined later, that keeps it loses Scoped.
 func ForwardsToKeeper(f func()) { // want ForwardsToKeeper:`^inferred\(NoBlock\|NoPanic\|NoAlloc\)$`
 	keeper(f)
