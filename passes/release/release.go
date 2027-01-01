@@ -65,6 +65,7 @@ func (o *Owns) String() string {
 // stdReleases names the methods that release standard library types.
 var stdReleases = map[string][]string{
 	"*os.File":           {"Close"},
+	"*os.Root":           {"Close"},
 	"*database/sql.Rows": {"Close"},
 	"*database/sql.Tx":   {"Commit", "Rollback"},
 	"*database/sql.Stmt": {"Close"},
@@ -104,6 +105,8 @@ var stdGives = map[string]bool{
 	"os.OpenFile":                            true,
 	"os.CreateTemp":                          true,
 	"os.OpenInRoot":                          true,
+	"os.OpenRoot":                            true,
+	"(*os.Root).OpenRoot":                    true,
 	"(*os.Root).Open":                        true,
 	"(*os.Root).Create":                      true,
 	"(*os.Root).OpenFile":                    true,

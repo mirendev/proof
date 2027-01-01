@@ -306,3 +306,40 @@ func DialHalfClosed(addr *net.TCPAddr) error {
 	}
 	return c.CloseWrite() // want `Release: returns without releasing the \*net.TCPConn from net.DialTCP on line \d+; call Close, or defer it`
 }
+
+// An *os.Root holds an open directory, as an *os.File does.
+func ReadInRoot(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	defer root.Close()
+	sub, err := root.OpenRoot("sub")
+	if err != nil {
+		return nil, err
+	}
+	defer sub.Close()
+	return sub.ReadFile(name)
+}
+
+func OpenRootLeak(dir, name string) ([]byte, error) {
+	root, err := os.OpenRoot(dir)
+	if err != nil {
+		return nil, err
+	}
+	return root.ReadFile(name) // want `Release: returns without releasing the \*os.Root from os.OpenRoot on line \d+; call Close, or defer it`
+}
+
+func SubRootLeak(root *os.Root) error {
+	sub, err := root.OpenRoot("sub")
+	if err != nil {
+		return err
+	}
+	_, err = sub.Stat(".")
+	return err // want `Release: returns without releasing the \*os.Root from \(\*os.Root\).OpenRoot on line \d+; call Close, or defer it`
+}
+
+// Returning the root hands it to the caller.
+func OpenData(dir string) (*os.Root, error) { // want OpenData:"owns\\(gives=\\[0\\] takes=\\[\\]\\)"
+	return os.OpenRoot(dir)
+}
