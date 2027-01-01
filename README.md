@@ -161,6 +161,8 @@ app/sum.go:20:19: cannot prove At's precondition 0 <= i && i < len(xs)
 app/term.go:13:32: Terminates: calls example/lib.Count, which does not promise Terminates
 ```
 
+[`example/tickets`](example/tickets) pairs Proof with a [Quint](https://quint.sh) spec that [goint](https://github.com/ymmt2005/goint) checks: the spec catches a race between two critical sections, which Proof can't see, and Proof catches a read without the lock, which the spec's tests can't.
+
 ## Writing contracts
 
 A contract is the run of `constrain` calls at the start of a function body. The first statement that isn't one ends it, and a `constrain` call anywhere else is an error, apart from `Assume`.

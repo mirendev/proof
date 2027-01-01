@@ -1,0 +1,3 @@
+# yaml-language-server: $schema=https://raw.githubusercontent.com/ymmt2005/goint/main/goint.schema.json
+models:
+  - module: tickets
