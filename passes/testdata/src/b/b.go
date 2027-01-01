@@ -17,6 +17,8 @@ func Id[T any](x T) T { // want Id:`contract\(NoBlock`
 	return x
 }
 
+func Eq[T comparable](a, b T) bool { return a == b }
+
 func Get(xs []int, i int) int { // want Get:`requires=1`
 	constrain.Requires(func() bool { return 0 <= i && i < len(xs) })
 	return xs[i]

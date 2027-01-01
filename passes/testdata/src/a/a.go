@@ -2,6 +2,7 @@ package a
 
 import (
 	"bytes"
+	"maps"
 	"path"
 	"path/filepath"
 	"slices"
@@ -107,6 +108,39 @@ func Search(s string, xs []any) int {
 	}
 	_ = strings.Repeat(s, n)       // want `NoPanic\|NoWrite: calls strings.Repeat, which does not promise NoPanic\|NoWrite`
 	return n + slices.Index(xs, 1) // want `NoPanic: slices.Index compares elements with ==`
+}
+
+type kv struct {
+	k string
+	n int
+}
+
+type hasAny struct {
+	x any
+}
+
+func ComparableGenerics(ss []string, s string, kvs []kv, item kv, ms map[string]int, anys []any, bads []hasAny, bad hasAny, mv map[string]any, mk map[any]int, x, y any) bool {
+	constrain.NoPanic()
+	ok := slices.Contains(ss, s) &&
+		slices.Equal(ss, ss) &&
+		slices.Contains(kvs, item) &&
+		maps.Equal(ms, ms) &&
+		b.Eq(s, "x")
+	_ = slices.Contains(anys, x)   // want `NoPanic: slices.Contains compares elements with ==`
+	_ = slices.Contains(bads, bad) // want `NoPanic: slices.Contains compares elements with ==`
+	_ = slices.Equal(anys, anys)   // want `NoPanic: slices.Equal compares elements with ==`
+	_ = maps.Equal(mv, mv)         // want `NoPanic: maps.Equal compares elements with ==`
+	_ = maps.Equal(mk, mk)         // keys were hashed going into the map
+	_ = b.Eq(x, y)                 // want `NoPanic: calls b.Eq, which does not promise NoPanic`
+	_ = b.Eq(bad, bad)             // want `NoPanic: calls b.Eq, which does not promise NoPanic`
+	return ok
+}
+
+// A contract can't say that T must hold no interface, so a declared NoPanic
+// doesn't keep == on T.
+func DeclaredEq[T comparable](x, y T) bool {
+	constrain.NoPanic()
+	return x == y // want `NoPanic: comparing values whose dynamic type isn't comparable panics`
 }
 
 // Comparing or hashing an interface panics when its dynamic type isn't

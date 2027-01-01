@@ -81,6 +81,10 @@ type Inferred struct {
 	// 0, that NoPanic assumes aren't nil, in order. A direct call keeps NoPanic only
 	// where the caller proves them; any other use doesn't keep it.
 	NonNil []int
+	// Comparable lists the type parameters, by index with receiver type
+	// parameters first, that NoPanic needs to be free of interfaces, in
+	// order.
+	Comparable []int
 	// Ensures lists the postconditions that every return meets, given the
 	// function's declared Requires, from the templates in candidates.
 	Ensures []contract.Pred
@@ -104,6 +108,9 @@ func (i *Inferred) String() string {
 	s := fmt.Sprintf("inferred(%v", i.Effects) + funcsString(i.Funcs, " ")
 	for _, k := range i.NonNil {
 		s += fmt.Sprintf(" nonnil%d", k)
+	}
+	for _, k := range i.Comparable {
+		s += fmt.Sprintf(" comparable%d", k)
 	}
 	if len(i.Ensures) > 0 {
 		var srcs []string
@@ -205,7 +212,7 @@ func (r *Inferences) Effects(fn *types.Func) contract.Effect {
 	e := contractOf(r.cres, fn)
 	if inf := r.inferredOf(fn); inf != nil {
 		ie := inf.Effects
-		if len(inf.NonNil) > 0 {
+		if len(inf.NonNil) > 0 || len(inf.Comparable) > 0 {
 			ie &^= contract.NoPanic
 		}
 		e |= ie
@@ -216,17 +223,24 @@ func (r *Inferences) Effects(fn *types.Func) contract.Effect {
 // CallEffects returns the effects that a static call to callee keeps, when
 // the caller proves Requires(callee).
 func (r *Inferences) CallEffects(callee *ssa.Function) contract.Effect {
+	e, _ := r.callEffects(callee, nil)
+	return e
+}
+
+func (r *Inferences) callEffects(callee *ssa.Function, params *types.TypeParamList) (contract.Effect, uint64) {
 	obj, ok := callee.Object().(*types.Func)
 	if !ok {
-		return 0
+		return 0, 0
 	}
 	e := r.Effects(obj)
 	if fn, ok := declared(callee); ok {
-		if inf := r.inferredOf(fn); inf != nil {
-			e |= inf.Effects & contract.NoPanic
+		if inf := r.inferredOf(fn); inf != nil && inf.Effects&contract.NoPanic != 0 {
+			if m, ok := comparableArgs(inf.Comparable, callee.TypeArgs(), params); ok {
+				return e | contract.NoPanic, m
+			}
 		}
 	}
-	return e
+	return e, 0
 }
 
 // Requires returns the preconditions that a static call to callee has to
@@ -352,7 +366,7 @@ func run(pass *analysis.Pass) (any, error) {
 		if c == nil || c.Effects&^elsewhere == 0 || c.Trusted != "" {
 			continue
 		}
-		check(res, cres, fn, c.Effects&^elsewhere, rep, nil)
+		(&bodyChecker{res: res, cres: cres, want: c.Effects &^ elsewhere, rep: rep}).check(fn)
 	}
 	res.Recursive = recursion(pass, res, cres, ssaRes)
 	for _, fn := range ssaRes.SrcFuncs {
@@ -527,10 +541,28 @@ func runInfer(pass *analysis.Pass) (any, error) {
 			changed := false
 			if inf.Effects != 0 {
 				var lost contract.Effect
-				check(res, cres, fn, inf.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, nil)
+				bc := bodyChecker{
+					res:  res,
+					cres: cres,
+					want: inf.Effects,
+					rep:  func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l },
+				}
+				if inf.Effects&contract.NoPanic != 0 {
+					bc.tparams = fn.TypeParams()
+				}
+				bc.check(fn)
 				if lost &= inf.Effects; lost != 0 {
 					inf.Effects &^= lost
+					if inf.Effects&contract.NoPanic == 0 {
+						inf.Comparable = nil
+					}
 					changed = true
+				}
+				if inf.Effects&contract.NoPanic != 0 {
+					if comp := maskToSlice(bc.comp); !slices.Equal(comp, inf.Comparable) {
+						inf.Comparable = comp
+						changed = true
+					}
 				}
 			}
 			for j := range inf.Results {
@@ -544,7 +576,13 @@ func runInfer(pass *analysis.Pass) (any, error) {
 						free[c.Params[k]] = true
 					}
 					var lost contract.Effect
-					check(res, cres, c, re.Effects, func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l }, free)
+					(&bodyChecker{
+						res:  res,
+						cres: cres,
+						want: re.Effects,
+						rep:  func(l contract.Effect, _ token.Pos, _ string, _ ...any) { lost |= l },
+						free: free,
+					}).check(c)
 					if lost &= re.Effects; lost != 0 {
 						re.Effects &^= lost
 						changed = true
@@ -705,6 +743,7 @@ func runInfer(pass *analysis.Pass) (any, error) {
 				default:
 					inf.Effects &^= contract.NoPanic
 					inf.NonNil = nil
+					inf.Comparable = nil
 					lost = true
 				}
 			}
@@ -1086,7 +1125,7 @@ func passed(pass *analysis.Pass, res *Result, cres *contract.Result, arg ssa.Val
 		return
 	}
 	if _, ok := fn.Syntax().(*ast.FuncLit); ok {
-		check(res, cres, fn, want, reportTo(pass), nil) // a closure keeps it by its body
+		(&bodyChecker{res: res, cres: cres, want: want, rep: reportTo(pass)}).check(fn) // a closure keeps it by its body
 		return
 	}
 	obj, ok := fn.Object().(*types.Func)
@@ -1151,11 +1190,22 @@ func promised(res *Result, cres *contract.Result, fn *types.Func, have, want con
 	return have | assumed
 }
 
-// check reports what fn does that want forbids. Calls to the parameters in
-// free are left to fn's caller, as calls to an iterator's yield are.
-func check(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
-	for _, f := range bodies(cres, fn) {
-		checkBody(res, cres, f, want, rep, free)
+// bodyChecker checks a function and its non-returned closures for effects that
+// want forbids. Calls to the parameters in free are left to the caller, as
+// calls to an iterator's yield are.
+type bodyChecker struct {
+	res     *Result
+	cres    *contract.Result
+	want    contract.Effect
+	rep     reporter
+	free    map[ssa.Value]bool
+	tparams *types.TypeParamList
+	comp    uint64
+}
+
+func (c *bodyChecker) check(fn *ssa.Function) {
+	for _, f := range bodies(c.cres, fn) {
+		c.body(f)
 	}
 }
 
@@ -1176,21 +1226,21 @@ func bodies(cres *contract.Result, fn *ssa.Function) []*ssa.Function {
 	return out
 }
 
-func checkBody(res *Result, cres *contract.Result, fn *ssa.Function, want contract.Effect, rep reporter, free map[ssa.Value]bool) {
+func (c *bodyChecker) body(fn *ssa.Function) {
 	for _, b := range fn.Blocks {
 		for _, instr := range b.Instrs {
 			pos := position(instr, fn)
-			if isPredicate(cres, instr) {
+			if isPredicate(c.cres, instr) {
 				continue // the compiler drops a closure that is never called
 			}
-			if a, ok := instr.(*ssa.Alloc); ok && stackInGc(cres, a) {
+			if a, ok := instr.(*ssa.Alloc); ok && stackInGc(c.cres, a) {
 				continue
 			}
-			if eff, why := direct(instr); eff&want != 0 {
-				rep(eff&want, pos, "%s: %s", eff&want, why)
+			if eff, why := c.direct(instr); eff&c.want != 0 {
+				c.rep(eff&c.want, pos, "%s: %s", eff&c.want, why)
 			}
 			if call, ok := instr.(ssa.CallInstruction); ok {
-				checkCall(res, cres, call, want, pos, rep, free)
+				c.call(call, pos)
 			}
 		}
 	}
@@ -1269,8 +1319,15 @@ func position(instr ssa.Instruction, fn *ssa.Function) token.Pos {
 	return fn.Pos()
 }
 
+func (c *bodyChecker) record(m uint64, ok bool) bool {
+	if ok {
+		c.comp |= m
+	}
+	return ok
+}
+
 // direct reports an effect that an instruction has on its own.
-func direct(instr ssa.Instruction) (contract.Effect, string) {
+func (c *bodyChecker) direct(instr ssa.Instruction) (contract.Effect, string) {
 	switch i := instr.(type) {
 	case *ssa.Send:
 		return contract.NoBlock | contract.NoWrite, "channel send may block and synchronizes"
@@ -1288,18 +1345,18 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 			return contract.NoWrite, "store to memory that may exist before the call"
 		}
 	case *ssa.MapUpdate:
-		if !hashes(i.Key) {
+		if !c.record(hashes(i.Key, c.tparams)) {
 			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
 		}
 		if _, ok := i.Map.(*ssa.MakeMap); !ok {
 			return contract.NoWrite, "write to a map that may exist before the call"
 		}
 	case *ssa.Lookup:
-		if _, ok := i.X.Type().Underlying().(*types.Map); ok && !hashes(i.Index) {
+		if !c.record(hashes(i.Index, c.tparams)) {
 			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
 		}
 	case *ssa.Call:
-		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" && !hashes(i.Call.Args[1]) {
+		if b, ok := i.Call.Value.(*ssa.Builtin); ok && b.Name() == "delete" && !c.record(hashes(i.Call.Args[1], c.tparams)) {
 			return contract.NoPanic, "a map key whose dynamic type isn't comparable panics"
 		}
 	case *ssa.Panic:
@@ -1317,7 +1374,7 @@ func direct(instr ssa.Instruction) (contract.Effect, string) {
 	case *ssa.Go:
 		return contract.NoAlloc | contract.NoWrite, "starting a goroutine allocates and lets it write"
 	case *ssa.BinOp:
-		if (i.Op == token.EQL || i.Op == token.NEQ) && !hashes(i.X) && !hashes(i.Y) {
+		if (i.Op == token.EQL || i.Op == token.NEQ) && !c.record(compares(i.X, i.Y, c.tparams)) {
 			return contract.NoPanic, "comparing values whose dynamic type isn't comparable panics"
 		}
 		if t, ok := i.X.Type().Underlying().(*types.Basic); ok && t.Info()&types.IsString != 0 && i.Op == token.ADD {
@@ -1379,38 +1436,6 @@ func withRequires(c *contract.Contract, ps ...contract.Pred) *contract.Contract 
 	}
 	out.Requires = append(out.Requires, ps...)
 	return out
-}
-
-// hashes reports whether comparing or hashing v can't panic. That happens
-// only when v holds an interface, or is a type parameter that an interface
-// may instantiate, whose dynamic type isn't comparable. Comparing with nil,
-// or with a value of a comparable type converted to an interface, can't
-// panic, because values of different dynamic types are unequal without being
-// compared.
-func hashes(v ssa.Value) bool {
-	if c, ok := v.(*ssa.Const); ok && c.Value == nil {
-		return true
-	}
-	if mi, ok := v.(*ssa.MakeInterface); ok {
-		v = mi.X
-	}
-	var may func(t types.Type) bool
-	may = func(t types.Type) bool {
-		switch u := t.Underlying().(type) {
-		case *types.Interface: // including a type parameter's constraint
-			return true
-		case *types.Struct:
-			for f := range u.Fields() {
-				if may(f.Type()) {
-					return true
-				}
-			}
-		case *types.Array:
-			return may(u.Elem())
-		}
-		return false
-	}
-	return !may(v.Type())
 }
 
 // resultClosures returns, for each func result of fn that every return gives
@@ -1550,10 +1575,11 @@ func fresh(addr ssa.Value) bool {
 	}
 }
 
-func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, want contract.Effect, pos token.Pos, rep reporter, free map[ssa.Value]bool) {
-	if free[call.Common().Value] {
+func (c *bodyChecker) call(call ssa.CallInstruction, pos token.Pos) {
+	if c.free[call.Common().Value] {
 		return
 	}
+	want := c.want
 	if _, ok := call.(*ssa.Go); ok {
 		want &^= contract.NoBlock | contract.NoPanic | contract.Terminates // the callee runs on another goroutine
 		if want == 0 {
@@ -1563,12 +1589,12 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	common := call.Common()
 	if b, ok := common.Value.(*ssa.Builtin); ok {
 		if b.Name() == "append" && want&contract.NoAlloc != 0 {
-			rep(contract.NoAlloc, pos, "NoAlloc: append may allocate")
+			c.rep(contract.NoAlloc, pos, "NoAlloc: append may allocate")
 		}
 		switch b.Name() {
 		case "append", "copy", "clear", "close", "delete":
 			if want&contract.NoWrite != 0 {
-				rep(contract.NoWrite, pos, "NoWrite: %s may write memory that exists before the call", b.Name())
+				c.rep(contract.NoWrite, pos, "NoWrite: %s may write memory that exists before the call", b.Name())
 			}
 		}
 		return
@@ -1576,28 +1602,28 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if common.IsInvoke() {
 		// Conversions to the interface keep its methods' contracts.
 		m := common.Method.Origin()
-		if missing := want &^ contractOf(cres, m); missing != 0 {
-			rep(missing, pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
+		if missing := want &^ contractOf(c.cres, m); missing != 0 {
+			c.rep(missing, pos, "%s: calls %s through an interface, which does not promise %s", missing, m.FullName(), missing)
 		}
 		return
 	}
-	if e, ok := cres.FuncEffects(common.Value); ok {
+	if e, ok := c.cres.FuncEffects(common.Value); ok {
 		// Callers pass only functions that keep the parameter's contract.
 		if missing := want &^ e; missing != 0 {
-			rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
+			c.rep(missing, pos, "%s: calls a func parameter whose Func contract does not promise %s", missing, missing)
 		}
 		return
 	}
-	if fr, ok := res.FuncResult(common.Value); ok {
+	if fr, ok := c.res.FuncResult(common.Value); ok {
 		if missing := want &^ fr.Effects; missing != 0 {
-			rep(missing, pos, "%s: calls %s, which does not promise %s", missing, fr.Name, missing)
+			c.rep(missing, pos, "%s: calls %s, which does not promise %s", missing, fr.Name, missing)
 		}
 		if kept := want & fr.Effects; kept != 0 {
 			tc := TrustedCall{Pos: pos, Callee: fr.Name, Effects: kept}
 			if fr.Table {
-				res.TrustedCalls = append(res.TrustedCalls, tc)
+				c.res.TrustedCalls = append(c.res.TrustedCalls, tc)
 			} else {
-				res.InferredCalls = append(res.InferredCalls, tc)
+				c.res.InferredCalls = append(c.res.InferredCalls, tc)
 			}
 		}
 		// Scoped parameters run during the call. A closure of this
@@ -1605,14 +1631,14 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 		// anything else can't be.
 		for k, arg := range common.Args {
 			if fr.Funcs[k]&contract.Scoped != 0 && !nested(arg) {
-				rep(want, pos, "%s: can't show that the function passed to %s promises %s", want, fr.Name, want)
+				c.rep(want, pos, "%s: can't show that the function passed to %s promises %s", want, fr.Name, want)
 			}
 		}
 		return
 	}
 	callee := common.StaticCallee()
 	if callee == nil {
-		rep(want, pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
+		c.rep(want, pos, "%s: dynamic call through %s; its effects are unknown", want, common.Value.Type())
 		return
 	}
 	if callee.Parent() != nil {
@@ -1626,18 +1652,22 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 	if obj.Pkg() != nil && obj.Pkg().Path() == "miren.dev/proof/constrain" {
 		return
 	}
-	if std := cres.Std[obj]; std != nil && len(std.Requires) > 0 && want&contract.NoPanic != 0 && (callee.Signature.Recv() == nil) != (obj.Signature().Recv() == nil) {
+	if std := c.cres.Std[obj]; std != nil && len(std.Requires) > 0 && want&contract.NoPanic != 0 && (callee.Signature.Recv() == nil) != (obj.Signature().Recv() == nil) {
 		// The table's NoPanic holds only under Requires about the
 		// arguments, which a method value's wrapper hides from the prover.
-		rep(contract.NoPanic, pos, "%s: calls %s through a method value, so what it needs to keep NoPanic can't be checked", contract.NoPanic, obj.FullName())
+		c.rep(contract.NoPanic, pos, "%s: calls %s through a method value, so what it needs to keep NoPanic can't be checked", contract.NoPanic, obj.FullName())
 		want &^= contract.NoPanic
 	}
 	if table := want & contract.StdEffects(obj); table != 0 {
-		want &^= stdArgsLack(res, cres, obj, common, table, pos, rep)
+		want &^= c.stdArgsLack(obj, common, table, pos)
 	}
-	have := promised(res, cres, obj, res.CallEffects(callee), want, pos)
+	ce, m := c.res.callEffects(callee, c.tparams)
+	if want&contract.NoPanic != 0 {
+		c.comp |= m
+	}
+	have := promised(c.res, c.cres, obj, ce, want, pos)
 	if missing := want &^ have; missing != 0 {
-		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
+		c.rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
 	}
 }
 
@@ -1645,14 +1675,14 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 // obj, a function in the standard library table, doesn't keep because of its
 // arguments: those that a function passed to a Scoped parameter doesn't
 // promise, and NoPanic when the call compares values that can panic.
-func stdArgsLack(res *Result, cres *contract.Result, obj *types.Func, common *ssa.CallCommon, table contract.Effect, pos token.Pos, rep reporter) contract.Effect {
+func (c *bodyChecker) stdArgsLack(obj *types.Func, common *ssa.CallCommon, table contract.Effect, pos token.Pos) contract.Effect {
 	var lack contract.Effect
-	for k, e := range cres.FuncsOf(obj) {
+	for k, e := range c.cres.FuncsOf(obj) {
 		if e&contract.Scoped == 0 || k >= len(common.Args) || nested(common.Args[k]) {
 			continue // a closure of the caller is checked with it
 		}
-		if missing := table &^ funcValueEffects(res, cres, common.Args[k]) &^ lack; missing != 0 {
-			rep(missing, pos, "%s: can't show that the function passed to %s promises %s", missing, obj.FullName(), missing)
+		if missing := table &^ funcValueEffects(c.res, c.cres, common.Args[k]) &^ lack; missing != 0 {
+			c.rep(missing, pos, "%s: can't show that the function passed to %s promises %s", missing, obj.FullName(), missing)
 			lack |= missing
 		}
 	}
@@ -1664,8 +1694,14 @@ func stdArgsLack(res *Result, cres *contract.Result, obj *types.Func, common *ss
 		case *types.Map:
 			elem = t.Elem()
 		}
-		if elem == nil || !strictlyComparable(elem) {
-			rep(contract.NoPanic, pos, "%s: %s compares elements with ==, which panics on an interface holding an uncomparable value", contract.NoPanic, obj.FullName())
+		m, ok := uint64(0), false
+		if elem != nil {
+			m, ok = comparableType(elem, c.tparams)
+		}
+		if ok {
+			c.comp |= m
+		} else {
+			c.rep(contract.NoPanic, pos, "%s: %s compares elements with ==, which panics on an interface holding an uncomparable value", contract.NoPanic, obj.FullName())
 			lack |= contract.NoPanic
 		}
 	}
@@ -1703,23 +1739,4 @@ func funcValueEffects(res *Result, cres *contract.Result, v ssa.Value) contract.
 		return e // its table effects depend on its arguments
 	}
 	return e | contract.StdEffects(obj)
-}
-
-// strictlyComparable reports whether == on values of type t can't panic: t
-// holds no interface, which panics when its dynamic type isn't comparable.
-// A type parameter may be an interface.
-func strictlyComparable(t types.Type) bool {
-	switch u := t.Underlying().(type) {
-	case *types.Interface:
-		return false
-	case *types.Array:
-		return strictlyComparable(u.Elem())
-	case *types.Struct:
-		for f := range u.Fields() {
-			if !strictlyComparable(f.Type()) {
-				return false
-			}
-		}
-	}
-	return true
 }
