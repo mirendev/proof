@@ -31,6 +31,11 @@ import (
 
 const constrainPath = "miren.dev/proof/constrain"
 
+// LoadMode loads typed syntax for root packages and export data, file lists,
+// imports, and module info for dependencies so cached dependencies skip
+// parsing and type-checking.
+const LoadMode = packages.LoadSyntax | packages.NeedExportFile | packages.NeedModule
+
 // Global lists the assumptions that every proof makes, wherever they are
 // used. Each names the pass that relies on it.
 var Global = []string{
@@ -75,8 +80,9 @@ func Collect(g *checker.Graph) *Report {
 }
 
 type collector struct {
-	r    Report
-	seen map[string]bool
+	r       Report
+	seen    map[string]bool
+	ownOnly bool
 }
 
 func (c *collector) add(pkg *packages.Package, result any) {
@@ -86,13 +92,15 @@ func (c *collector) add(pkg *packages.Package, result any) {
 	fset := pkg.Fset
 	switch res := result.(type) {
 	case *contract.Result:
-		// Contracts include every dependency's, read from facts.
-		for fn, ct := range res.Contracts {
-			if ct.Trusted == "" || c.seen[fn.FullName()] {
-				continue
+		if !c.ownOnly {
+			// Contracts include every dependency's, read from facts.
+			for fn, ct := range res.Contracts {
+				if ct.Trusted == "" || c.seen[fn.FullName()] {
+					continue
+				}
+				c.seen[fn.FullName()] = true
+				c.r.Trusted = append(c.r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)})
 			}
-			c.seen[fn.FullName()] = true
-			c.r.Trusted = append(c.r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)})
 		}
 		for m, pos := range res.Foreign {
 			c.r.Foreign = append(c.r.Foreign, Item{fset.Position(pos), fmt.Sprintf("%s: %v", m.FullName(), res.Contracts[m].Effects)})
@@ -137,14 +145,16 @@ func (c *collector) add(pkg *packages.Package, result any) {
 			}
 			c.r.StdEnsures = append(c.r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
 		}
-		// Types include every dependency's, read from facts.
-		for tn, tc := range res.Types {
-			name := tn.Pkg().Path() + "." + tn.Name()
-			if tc.Where == nil || c.seen[name] {
-				continue
+		if !c.ownOnly {
+			// Types include every dependency's, read from facts.
+			for tn, tc := range res.Types {
+				name := tn.Pkg().Path() + "." + tn.Name()
+				if tc.Where == nil || c.seen[name] {
+					continue
+				}
+				c.seen[name] = true
+				c.r.Refinements = append(c.r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
 			}
-			c.seen[name] = true
-			c.r.Refinements = append(c.r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
 		}
 		for call, a := range res.Assumes {
 			c.r.Assumes = append(c.r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
@@ -177,16 +187,18 @@ func (c *collector) add(pkg *packages.Package, result any) {
 func (c *collector) finish() *Report {
 	r := &c.r
 	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Foreign, &r.Capabilities, &r.Problems} {
-		slices.SortFunc(*items, func(a, b Item) int {
-			return cmp.Or(
-				cmp.Compare(a.Pos.Filename, b.Pos.Filename),
-				cmp.Compare(a.Pos.Line, b.Pos.Line),
-				cmp.Compare(a.Pos.Column, b.Pos.Column),
-				cmp.Compare(a.Text, b.Text),
-			)
-		})
+		slices.SortFunc(*items, compareItems)
 	}
 	return r
+}
+
+func compareItems(a, b Item) int {
+	return cmp.Or(
+		cmp.Compare(a.Pos.Filename, b.Pos.Filename),
+		cmp.Compare(a.Pos.Line, b.Pos.Line),
+		cmp.Compare(a.Pos.Column, b.Pos.Column),
+		cmp.Compare(a.Text, b.Text),
+	)
 }
 
 func rootPackages(g *checker.Graph) []*packages.Package {
@@ -204,17 +216,22 @@ func rootPackages(g *checker.Graph) []*packages.Package {
 func checkConstrain(roots []*packages.Package) []Item {
 	var problems []Item
 	packages.Visit(roots, nil, func(p *packages.Package) {
-		if p.PkgPath != constrainPath {
-			return
-		}
-		for _, f := range p.Syntax {
-			for _, d := range f.Decls {
-				if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && len(fd.Body.List) > 0 {
-					problems = append(problems, Item{p.Fset.Position(fd.Pos()), fmt.Sprintf("constrain.%s has a body, so its contracts run", fd.Name.Name)})
-				}
-			}
+		if p.PkgPath == constrainPath {
+			problems = append(problems, checkConstrainFiles(p.Fset, p.Syntax)...)
 		}
 	})
+	return problems
+}
+
+func checkConstrainFiles(fset *token.FileSet, files []*ast.File) []Item {
+	var problems []Item
+	for _, f := range files {
+		for _, d := range f.Decls {
+			if fd, ok := d.(*ast.FuncDecl); ok && fd.Body != nil && len(fd.Body.List) > 0 {
+				problems = append(problems, Item{fset.Position(fd.Pos()), fmt.Sprintf("constrain.%s has a body, so its contracts run", fd.Name.Name)})
+			}
+		}
+	}
 	return problems
 }
 
