@@ -188,6 +188,24 @@ var stdTable = map[string]stdEntry{
 	"slices.Index":        {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
+	// SortFunc keeps these only when cmp does too, and Compact only when
+	// comparing its elements can't panic; see StdCompares.
+	"slices.SortFunc": {NoBlock | NoPanic | Terminates, nil},
+	"slices.Compact":  {NoBlock | NoPanic | Terminates | NoAlloc, nil},
+}
+
+// stdCompares lists generic functions in stdTable that compare the elements
+// of their first argument, a slice, with ==, which panics on interfaces
+// holding values of an uncomparable type. Their NoPanic holds only for
+// element types without interfaces.
+var stdCompares = map[string]bool{
+	"slices.Compact": true,
+}
+
+// StdCompares reports whether fn is in the table of functions that compare
+// the elements of their first argument with ==.
+func StdCompares(fn *types.Func) bool {
+	return stdCompares[fn.Origin().FullName()]
 }
 
 // stdRequires lists, for standard library functions that stdTable gives
@@ -212,6 +230,8 @@ var stdRequires = map[string][]string{
 // stdScoped lists standard library functions whose func parameters, named
 // here, are called only during the call and never kept, so closures passed to
 // them keep their caller's locks. Each name must be a parameter of func type.
+// When stdTable gives such a function effects, a call keeps them only when
+// the functions passed to these parameters keep them too.
 var stdScoped = map[string][]string{
 	"sort.Slice":         {"less"},
 	"sort.SliceStable":   {"less"},

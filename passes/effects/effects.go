@@ -1630,8 +1630,91 @@ func checkCall(res *Result, cres *contract.Result, call ssa.CallInstruction, wan
 		rep(contract.NoPanic, pos, "%s: calls %s through a method value, so what it needs to keep NoPanic can't be checked", contract.NoPanic, obj.FullName())
 		want &^= contract.NoPanic
 	}
+	if table := want & contract.StdEffects(obj); table != 0 {
+		want &^= stdArgsLack(res, cres, obj, common, table, pos, rep)
+	}
 	have := promised(res, cres, obj, res.CallEffects(callee), want, pos)
 	if missing := want &^ have; missing != 0 {
 		rep(missing, pos, "%s: calls %s, which does not promise %s", missing, obj.FullName(), missing)
 	}
+}
+
+// stdArgsLack reports, and returns, the effects out of table that a call to
+// obj, a function in the standard library table, doesn't keep because of its
+// arguments: those that a function passed to a Scoped parameter doesn't
+// promise, and NoPanic when the call compares values that can panic.
+func stdArgsLack(res *Result, cres *contract.Result, obj *types.Func, common *ssa.CallCommon, table contract.Effect, pos token.Pos, rep reporter) contract.Effect {
+	var lack contract.Effect
+	for k, e := range cres.FuncsOf(obj) {
+		if e&contract.Scoped == 0 || k >= len(common.Args) || nested(common.Args[k]) {
+			continue // a closure of the caller is checked with it
+		}
+		if missing := table &^ funcValueEffects(res, cres, common.Args[k]) &^ lack; missing != 0 {
+			rep(missing, pos, "%s: can't show that the function passed to %s promises %s", missing, obj.FullName(), missing)
+			lack |= missing
+		}
+	}
+	if table&contract.NoPanic != 0 && lack&contract.NoPanic == 0 && contract.StdCompares(obj) && len(common.Args) > 0 {
+		elem := types.Type(nil)
+		if s, ok := common.Args[0].Type().Underlying().(*types.Slice); ok {
+			elem = s.Elem()
+		}
+		if elem == nil || !strictlyComparable(elem) {
+			rep(contract.NoPanic, pos, "%s: %s compares elements with ==, which panics on an interface holding an uncomparable value", contract.NoPanic, obj.FullName())
+			lack |= contract.NoPanic
+		}
+	}
+	return lack
+}
+
+// funcValueEffects returns what calling v, a func value, is known to keep:
+// a func parameter's Func contract, or a declared function's contract,
+// inference or table entry. An inferred NoPanic that needs arguments that
+// aren't nil doesn't count, since nothing checks the arguments passed.
+func funcValueEffects(res *Result, cres *contract.Result, v ssa.Value) contract.Effect {
+	if e, ok := cres.FuncEffects(v); ok {
+		return e
+	}
+	for {
+		ct, ok := v.(*ssa.ChangeType)
+		if !ok {
+			break
+		}
+		v = ct.X
+	}
+	fn, ok := v.(*ssa.Function)
+	if !ok || fn.Parent() != nil {
+		return 0
+	}
+	obj, ok := fn.Object().(*types.Func)
+	if !ok {
+		return 0 // a wrapper, such as a method value's
+	}
+	e := res.CallEffects(fn)
+	if len(res.Requires(fn)) > 0 {
+		e &^= contract.NoPanic
+	}
+	if contract.StdCompares(obj) || len(cres.FuncsOf(obj)) > 0 {
+		return e // its table effects depend on its arguments
+	}
+	return e | contract.StdEffects(obj)
+}
+
+// strictlyComparable reports whether == on values of type t can't panic: t
+// holds no interface, which panics when its dynamic type isn't comparable.
+// A type parameter may be an interface.
+func strictlyComparable(t types.Type) bool {
+	switch u := t.Underlying().(type) {
+	case *types.Interface:
+		return false
+	case *types.Array:
+		return strictlyComparable(u.Elem())
+	case *types.Struct:
+		for f := range u.Fields() {
+			if !strictlyComparable(f.Type()) {
+				return false
+			}
+		}
+	}
+	return true
 }
