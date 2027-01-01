@@ -228,9 +228,12 @@ func (r *runner) runPkg(id int) error {
 				break
 			}
 		}
-		if srcHash, ok := packageHash(p); cacheable && ok {
-			r.pkgKey[id], key = r.cache.key(srcHash, p, r.pkgID, r.pkgKey)
-		} else {
+		if cacheable {
+			if srcHash, ok := packageHash(p); ok {
+				r.pkgKey[id], key = r.cache.key(srcHash, p, r.pkgID, r.pkgKey)
+			}
+		}
+		if key == "" {
 			r.uncacheable[id] = true
 		}
 	}

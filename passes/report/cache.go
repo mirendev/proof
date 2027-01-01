@@ -172,10 +172,17 @@ func (c *diskCache) trim() {
 	_ = os.WriteFile(stamp, []byte("1"), 0o644)
 
 	cutoff := time.Now().Add(-5 * 24 * time.Hour)
-	matches, _ := filepath.Glob(filepath.Join(c.dir, "??", "*"))
-	for _, p := range matches {
-		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.ModTime().Before(cutoff) {
-			_ = os.Remove(p)
+	subdirs, _ := os.ReadDir(c.dir)
+	for _, sd := range subdirs {
+		if !sd.IsDir() || len(sd.Name()) != 2 {
+			continue
+		}
+		sub := filepath.Join(c.dir, sd.Name())
+		files, _ := os.ReadDir(sub)
+		for _, f := range files {
+			if info, err := f.Info(); err == nil && !f.IsDir() && info.ModTime().Before(cutoff) {
+				_ = os.Remove(filepath.Join(sub, f.Name()))
+			}
 		}
 	}
 }
