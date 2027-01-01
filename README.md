@@ -4,7 +4,7 @@
   <img alt="Proof — Pinky promises, enforced by math." src="doc/logo-light.png" width="480">
 </picture>
 
-**Latest release: [v1.1.0 "Skeleton Key"](https://github.com/mirendev/proof/releases/tag/v1.1.0)**, which checks code that doesn't import `constrain` yet with `-checked`, understands common Go locking patterns, and fixes simple leaks with `go fix`.
+**Latest release: [v1.2.0 "Long Division"](https://github.com/mirendev/proof/releases/tag/v1.2.0)**, which proves `NoPanic` for binary parsers with remainder contracts such as `len(b)%32 == 0` and length-checked `encoding/binary` calls, and accepts more correct fan-out, context and locking code.
 
 Proof checks contracts in Go programs. You state contracts at the top of a function with calls to the `constrain` package: what callers must establish, what the function guarantees, which locks it needs, and effects it never has, such as panicking or blocking. Then `proofvet` checks them under `go vet`. In ordinary builds the contract functions have empty bodies. The analyzers read the calls from the source.
 
