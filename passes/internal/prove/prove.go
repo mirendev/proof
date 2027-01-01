@@ -138,7 +138,7 @@ type analyzer struct {
 	probing map[hypKey]bool
 	widened map[hypKey]int64
 	probes  []hyp // this run's hypotheses left out, with their entry bound
-	// Each hypothesis is probed at most once, in at most maxProbeRuns runs:
+	// Each hypothesis is probed at most once, in at most MaxProbeRuns runs:
 	// an inner loop's widening can make an outer loop's bound break only in
 	// a later run, because until then the edge it is checked on was
 	// infeasible.
@@ -170,7 +170,7 @@ type analyzer struct {
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
 	// lastFailed says that the last everyCase failed, lastSplitCut that it
-	// had dropped disjunctions at maxSplit, and lastLoopCut the header of a
+	// had dropped disjunctions at MaxSplit, and lastLoopCut the header of a
 	// loop in loopCut whose value its goal depends on. An instruction's
 	// findings follow the check they are about.
 	lastFailed, lastSplitCut bool
@@ -182,9 +182,11 @@ type analyzer struct {
 	loopCut map[ref]*ssa.BasicBlock
 }
 
-// maxProbeRuns bounds the runs that probe hypotheses, so a function is
+// MaxProbeRuns bounds the runs that probe hypotheses, so a function is
 // analyzed a bounded number of extra times.
-const maxProbeRuns = 3
+//
+// Tests change it, as they do MaxSplit.
+var MaxProbeRuns = 3
 
 // A hyp is an inductive loop bound on a phi: phi - y <= c, or y - phi <= c for
 // a lower bound. It holds on entry to the loop by construction and is assumed
@@ -406,9 +408,9 @@ func (a *analyzer) report(instr ssa.Instruction, format string, args ...any) {
 	msg := fmt.Sprintf(format, args...)
 	if a.lastFailed {
 		if a.lastSplitCut {
-			msg += fmt.Sprintf(" (the prover set aside some branch conditions past its limit of %d cases, so this may still hold)", maxSplit)
+			msg += fmt.Sprintf(" (the prover set aside some branch conditions past its limit of %d cases, so this may still hold)", MaxSplit)
 		} else if h := a.lastLoopCut; h != nil {
-			msg += fmt.Sprintf(" (the prover stopped refining the bounds of the loop at line %d after %d passes, so this may still hold)", a.pass.Fset.Position(loopPos(h, a.fn)).Line, maxProbeRuns)
+			msg += fmt.Sprintf(" (the prover stopped refining the bounds of the loop at line %d after %d passes, so this may still hold)", a.pass.Fset.Position(loopPos(h, a.fn)).Line, MaxProbeRuns)
 		}
 	}
 	a.lastFailed = false
@@ -740,7 +742,7 @@ func (a *analyzer) wrapCongruence(v ssa.Value, depth int) (int64, int64, bool) {
 // don't rule out.
 //
 // It records whether it failed, and whether it had dropped disjunctions at
-// maxSplit, so that a finding reported for the failure can say that the
+// MaxSplit, so that a finding reported for the failure can say that the
 // prover gave up rather than found a case where the goal fails.
 func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
 	cases, dropped := ctx.cases()
@@ -2586,13 +2588,13 @@ func (a *analyzer) validate() bool {
 					if a.probing[h.key] {
 						continue // another back edge broke it too
 					}
-					if !a.probed[h.key] && a.probeRuns >= maxProbeRuns {
+					if !a.probed[h.key] && a.probeRuns >= MaxProbeRuns {
 						if a.loopCut == nil {
 							a.loopCut = map[ref]*ssa.BasicBlock{}
 						}
 						a.loopCut[a.mergeRef(phi)] = b
 					}
-					if !a.probed[h.key] && a.probeRuns < maxProbeRuns {
+					if !a.probed[h.key] && a.probeRuns < MaxProbeRuns {
 						if a.probing == nil {
 							a.probing, a.probed = map[hypKey]bool{}, map[hypKey]bool{}
 						}

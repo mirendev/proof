@@ -54,20 +54,21 @@ type facts struct {
 	ors [][]facts
 }
 
-// maxSplit bounds the cases that cases splits facts into. Disjunctions beyond
-// it are dropped, which only weakens the facts.
-const maxSplit = 32
+// MaxSplit bounds the cases that cases splits facts into. Disjunctions beyond
+// it are dropped, which only weakens the facts. Tests change it to check that
+// a larger limit never proves less.
+var MaxSplit = 32
 
 // cases returns the conjunctions that f allows, one per choice of an
 // alternative from each disjunction, and whether it dropped a disjunction at
-// maxSplit.
+// MaxSplit.
 func (f facts) cases() ([]facts, bool) {
 	base := f
 	base.ors = nil
 	out := []facts{base}
 	dropped := false
 	for _, or := range f.ors {
-		if len(out)*len(or) > maxSplit {
+		if len(out)*len(or) > MaxSplit {
 			dropped = true
 			continue
 		}
