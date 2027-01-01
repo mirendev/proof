@@ -84,8 +84,7 @@ var known = map[string]int{
 	"(*sync.WaitGroup).Wait":       waitsForever,
 	"(*sync.Cond).Wait":            waitsForever,
 	"(*os.Process).Wait":           waitsForever,
-	"(*os/exec.Cmd).Wait":          waitsForever,
-	"(*os/exec.Cmd).Run":           waitsForever,
+	"(*os/exec.Cmd).Start":         doesntWait,
 	"(*net.conn).Read":             waitsForever,
 	"(*net.conn).Write":            waitsForever,
 	"(*net.TCPListener).Accept":    waitsForever,
@@ -127,6 +126,66 @@ const (
 	doesntWait   = -1
 	waitsForever = -2
 )
+
+// cmdWaits lists the methods of *os/exec.Cmd that wait for its process. A
+// Cmd from exec.CommandContext kills the process when its context ends, but
+// Wait then still waits for the process to exit and for its output pipes to
+// close, which a grandchild that inherited them can hold open forever. A
+// positive WaitDelay bounds both. So a call waits only until the context
+// ends when the Cmd carries it and the function set WaitDelay to a positive
+// constant before the call; otherwise it can wait forever. The table is
+// part of the trusted base.
+var cmdWaits = map[string]bool{
+	"(*os/exec.Cmd).Run":            true,
+	"(*os/exec.Cmd).Wait":           true,
+	"(*os/exec.Cmd).Output":         true,
+	"(*os/exec.Cmd).CombinedOutput": true,
+}
+
+// waitDelaySet reports whether every store to cmd.WaitDelay in its function
+// stores a positive constant, and one of them comes before call on every
+// path to it.
+func waitDelaySet(cmd ssa.Value, call ssa.CallInstruction) bool {
+	set := false
+	for _, r := range *cmd.Referrers() {
+		fa, ok := r.(*ssa.FieldAddr)
+		if !ok || fa.X.Type().Underlying().(*types.Pointer).Elem().Underlying().(*types.Struct).Field(fa.Field).Name() != "WaitDelay" {
+			continue
+		}
+		for _, u := range *fa.Referrers() {
+			st, ok := u.(*ssa.Store)
+			if !ok || st.Addr != fa {
+				continue
+			}
+			c, ok := st.Val.(*ssa.Const)
+			if !ok || c.Value == nil || c.Int64() <= 0 {
+				return false
+			}
+			set = set || before(st, call)
+		}
+	}
+	return set
+}
+
+// before reports whether a runs before b on every path to b, in the same
+// function.
+func before(a, b ssa.Instruction) bool {
+	if a.Parent() != b.Parent() {
+		return false
+	}
+	if a.Block() != b.Block() {
+		return a.Block().Dominates(b.Block())
+	}
+	for _, instr := range a.Block().Instrs {
+		switch instr {
+		case a:
+			return true
+		case b:
+			return false
+		}
+	}
+	return false
+}
 
 // knownWait returns fn's table entry, if it has one.
 func knownWait(fn *types.Func) (int, bool) {
@@ -486,6 +545,18 @@ func (c *checker) call(call ssa.CallInstruction, n *node, d *derivation) {
 	desc := verb + " " + obj.FullName()
 	argDerived := func(k int) bool {
 		return k >= 0 && k < len(common.Args) && d.derived(common.Args[k])
+	}
+	if cmdWaits[obj.FullName()] {
+		why := obj.FullName()
+		if argDerived(0) {
+			if waitDelaySet(common.Args[0], call) {
+				n.items = append(n.items, item{pos: pos, desc: desc, s: state{untilCtx, ""}})
+				return
+			}
+			why += " with no WaitDelay set"
+		}
+		n.items = append(n.items, item{pos: pos, desc: desc, s: state{always, why}})
+		return
 	}
 	if k, ok := knownWait(obj); ok {
 		switch {
@@ -1318,6 +1389,7 @@ var derivers = map[string]int{
 	"context.WithDeadlineCause":       0,
 	"context.WithValue":               0,
 	"net/http.NewRequestWithContext":  0,
+	"os/exec.CommandContext":          0,
 	"(*net/http.Request).WithContext": 1,
 	"(*net/http.Request).Clone":       1,
 }

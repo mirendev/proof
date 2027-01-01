@@ -4,6 +4,7 @@ import (
 	"context"
 	"net"
 	"net/http"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -479,4 +480,57 @@ func UsesLeaky(ctx context.Context) { // want UsesLeaky:"waits\\(until param 0 e
 	constrain.Cancelable(ctx)
 	l := newLeaky(ctx, true)
 	<-l.done // want `Cancelable: channel receive can wait after ctx ends`
+}
+
+// A Cmd from exec.CommandContext is killed when ctx ends, and a positive
+// WaitDelay bounds the wait for the pipes a grandchild may hold open.
+func RunCommand(ctx context.Context, name string) ([]byte, error) { // want RunCommand:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	cmd := exec.CommandContext(ctx, name)
+	cmd.WaitDelay = time.Second
+	if err := cmd.Start(); err != nil {
+		return nil, err
+	}
+	if err := cmd.Wait(); err != nil {
+		return nil, err
+	}
+	again := exec.CommandContext(ctx, name)
+	again.WaitDelay = 100 * time.Millisecond
+	return again.CombinedOutput()
+}
+
+func NoWaitDelay(ctx context.Context, name string) error { // want NoWaitDelay:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	cmd := exec.CommandContext(ctx, name)
+	return cmd.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends \(\(\*os/exec.Cmd\).Run with no WaitDelay set\)`
+}
+
+func WaitDelaySometimes(ctx context.Context, name string, slow bool, d time.Duration) error { // want WaitDelaySometimes:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	cmd := exec.CommandContext(ctx, name)
+	if slow {
+		cmd.WaitDelay = time.Second
+	}
+	_, err := cmd.Output() // want `Cancelable: calls \(\*os/exec.Cmd\).Output, which can wait after ctx ends`
+	zero := exec.CommandContext(ctx, name)
+	zero.WaitDelay = time.Second
+	zero.WaitDelay = 0
+	_ = zero.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends`
+	unknown := exec.CommandContext(ctx, name)
+	unknown.WaitDelay = d
+	_ = unknown.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends`
+	late := exec.CommandContext(ctx, name)
+	_ = late.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends`
+	late.WaitDelay = time.Second
+	return err
+}
+
+func OtherContexts(ctx context.Context, name string) error { // want OtherContexts:"waits\\(until param 0 ends\\)"
+	constrain.Cancelable(ctx)
+	bare := exec.Command(name)
+	bare.WaitDelay = time.Second
+	_ = bare.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends`
+	other := exec.CommandContext(context.Background(), name)
+	other.WaitDelay = time.Second
+	return other.Run() // want `Cancelable: calls \(\*os/exec.Cmd\).Run, which can wait after ctx ends`
 }
