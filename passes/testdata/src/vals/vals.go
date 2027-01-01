@@ -1,6 +1,8 @@
 package vals
 
 import (
+	"bytes"
+	"path/filepath"
 	"slices"
 	"strings"
 	"unicode/utf8"
@@ -359,4 +361,36 @@ func Later(dst []byte, n int) int {
 	}
 	dst[n] = 2
 	return n
+}
+
+// The bytes search helpers return -1 or an index into their first argument,
+// and Ext returns a suffix of its path.
+func LineEnd(data []byte) []byte {
+	constrain.NoPanic()
+	if i := bytes.IndexAny(data, "\r\n"); i >= 0 {
+		return data[:i+1]
+	}
+	if i := bytes.LastIndexAny(data, "/."); i >= 0 {
+		return data[i:]
+	}
+	if i := bytes.IndexRune(data, 'é'); i >= 0 {
+		return data[i+1:]
+	}
+	return nil
+}
+
+func LineEndUnchecked(data []byte) byte {
+	constrain.NoPanic()
+	i := bytes.IndexAny(data, "\r\n")
+	return data[i] // want `cannot prove the index is in range`
+}
+
+func Stem(p string) string {
+	constrain.NoPanic()
+	return p[:len(p)-len(filepath.Ext(p))]
+}
+
+func PastExt(p string) string {
+	constrain.NoPanic()
+	return p[len(filepath.Ext(p))+1:] // want `cannot prove the slice bounds are in range`
 }

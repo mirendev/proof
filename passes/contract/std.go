@@ -75,6 +75,15 @@ var stdTable = map[string]stdEntry{
 	"bytes.Compare":       {search | NoAlloc, []string{"-1 <= res && res <= 1"}},
 	"bytes.Equal":         {search | NoAlloc, nil},
 	"bytes.Contains":      {search | NoAlloc, nil},
+	"bytes.IndexRune":     {search | NoAlloc, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"bytes.IndexAny":      {search | NoAlloc, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"bytes.LastIndexAny":  {search | NoAlloc, []string{"res == -1 || 0 <= res && res < len(s)"}},
+	"bytes.ContainsRune":  {search | NoAlloc, nil},
+	"bytes.ContainsAny":   {search | NoAlloc, nil},
+
+	"path.Ext":          {search | NoAlloc, []string{"len(res) <= len(path)"}},
+	"path/filepath.Ext": {search | NoAlloc, []string{"len(res) <= len(path)"}},
+	"path.Clean":        {search, nil},
 
 	"unicode.IsControl": {search | NoAlloc, nil},
 	"unicode.IsDigit":   {search | NoAlloc, nil},
@@ -88,6 +97,9 @@ var stdTable = map[string]stdEntry{
 	"unicode.IsSpace":   {search | NoAlloc, nil},
 	"unicode.IsSymbol":  {search | NoAlloc, nil},
 	"unicode.IsUpper":   {search | NoAlloc, nil},
+	"unicode.ToLower":   {search | NoAlloc, nil},
+	"unicode.ToUpper":   {search | NoAlloc, nil},
+	"unicode.ToTitle":   {search | NoAlloc, nil},
 
 	"hash/maphash.Bytes":  {search | NoAlloc, nil},
 	"hash/maphash.String": {search | NoAlloc, nil},

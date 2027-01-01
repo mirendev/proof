@@ -1,8 +1,12 @@
 package a
 
 import (
+	"bytes"
+	"path"
+	"path/filepath"
 	"slices"
 	"strings"
+	"unicode"
 
 	"b"
 
@@ -130,4 +134,27 @@ func (c *cell) Get() int { return c.v }
 
 func UseGetter(c *cell) Getter {
 	return c // want `NoPanic: converts \*a.cell to a.Getter, but \(\*a.cell\).Get does not promise NoPanic`
+}
+
+// Path, rune and byte search helpers only read their arguments. path.Clean
+// builds a new string when the path isn't clean already.
+func Scans(p string, data []byte, r rune) int {
+	constrain.NoBlock()
+	constrain.NoPanic()
+	constrain.NoWrite()
+	constrain.Terminates()
+	constrain.NoAlloc()
+	n := len(path.Ext(p)) + len(filepath.Ext(p))
+	n += bytes.IndexRune(data, r) + bytes.IndexAny(data, "\r\n") + bytes.LastIndexAny(data, "/.")
+	if bytes.ContainsAny(data, "ab") || bytes.ContainsRune(data, r) {
+		n++
+	}
+	return n + int(unicode.ToLower(r)+unicode.ToUpper(r)+unicode.ToTitle(r))
+}
+
+func Cleans(p string) string {
+	constrain.NoPanic()
+	constrain.Terminates()
+	constrain.NoAlloc()
+	return path.Clean(p) // want `NoAlloc: calls path.Clean, which does not promise NoAlloc`
 }
