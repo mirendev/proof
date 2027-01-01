@@ -12,6 +12,7 @@ import (
 	"go/token"
 	"go/types"
 	"io"
+	"maps"
 	"os"
 	"path/filepath"
 	"reflect"
@@ -31,9 +32,8 @@ import (
 const cacheFormatVersion = "proofreport-cache-v2"
 
 type cachedFact struct {
-	Analyzer string
-	Object   objectpath.Path
-	Fact     analysis.Fact
+	Object objectpath.Path
+	Fact   analysis.Fact
 }
 
 type cachedItem struct {
@@ -44,18 +44,12 @@ type cachedItem struct {
 }
 
 type diskEntry struct {
-	FactsHash   [32]byte
 	FactsBytes  []byte
 	HasRoot     bool
 	Root        Report       // non-deduped sections for root packages only
 	Trusted     []cachedItem // this package's own Trusted functions
 	Refinements []cachedItem // this package's own Where refinements
 	Problems    []Item       // non-empty constrain bodies
-}
-
-type depEdge struct {
-	importKey string
-	depID     int
 }
 
 type diskCache struct {
@@ -65,9 +59,13 @@ type diskCache struct {
 
 var (
 	registerFactsOnce sync.Once
-	exeHashOnce       sync.Once
-	exeHashVal        [32]byte
-	exeHashOK         bool
+	exeHash           = sync.OnceValues(func() ([32]byte, bool) {
+		exe, err := os.Executable()
+		if err != nil {
+			return [32]byte{}, false
+		}
+		return hashFile(exe)
+	})
 )
 
 func registerFactTypes(analyzers []*analysis.Analyzer) {
@@ -95,54 +93,41 @@ func openDiskCache() *diskCache {
 	if !filepath.IsAbs(dir) {
 		return nil
 	}
-
-	exeHashOnce.Do(func() {
-		if exe, err := os.Executable(); err == nil {
-			exeHashVal, exeHashOK = hashFile(exe)
-		}
-	})
-	if !exeHashOK {
+	exeSum, ok := exeHash()
+	if !ok {
 		return nil
 	}
-
 	var probe string
 	if f := contract.Analyzer.Flags.Lookup("probe"); f != nil {
 		probe = f.Value.String()
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "%s %x %q %q\n", cacheFormatVersion, exeHashVal, contract.Checked, probe)
+	fmt.Fprintf(h, "%s %x %q %q\n", cacheFormatVersion, exeSum, contract.Checked, probe)
 	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
+	h.Sum(sum[:0])
 	return &diskCache{dir: filepath.Join(dir, "proofreport"), toolSum: sum}
 }
 
-func (c *diskCache) key(srcHash [32]byte, edges []depEdge, pkgKey [][32]byte) ([32]byte, string) {
+func (c *diskCache) key(srcHash [32]byte, p *packages.Package, pkgID map[*packages.Package]int, pkgKey [][32]byte) ([32]byte, string) {
 	h := sha256.New()
 	h.Write(c.toolSum[:])
 	h.Write(srcHash[:])
-	for _, e := range edges {
-		fmt.Fprintf(h, "imp %q %x\n", e.importKey, pkgKey[e.depID])
+	for _, k := range slices.Sorted(maps.Keys(p.Imports)) {
+		fmt.Fprintf(h, "imp %q %x\n", k, pkgKey[pkgID[p.Imports[k]]])
 	}
 	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
+	h.Sum(sum[:0])
 	return sum, hex.EncodeToString(sum[:])
 }
 
-func (c *diskCache) path(key string) string {
-	return filepath.Join(c.dir, key[:2], key)
-}
-
 func (c *diskCache) get(key string) (*diskEntry, bool) {
-	p := c.path(key)
+	p := filepath.Join(c.dir, key[:2], key)
 	data, err := os.ReadFile(p)
 	if err != nil {
 		return nil, false
 	}
 	var entry diskEntry
-	if err := gob.NewDecoder(bytes.NewReader(data)).Decode(&entry); err != nil {
-		return nil, false
-	}
-	if sha256.Sum256(entry.FactsBytes) != entry.FactsHash {
+	if gob.NewDecoder(bytes.NewReader(data)).Decode(&entry) != nil {
 		return nil, false
 	}
 	if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) >= time.Hour {
@@ -154,33 +139,25 @@ func (c *diskCache) get(key string) (*diskEntry, bool) {
 
 func (c *diskCache) put(key string, entry *diskEntry) {
 	var buf bytes.Buffer
-	if err := gob.NewEncoder(&buf).Encode(entry); err != nil {
+	if gob.NewEncoder(&buf).Encode(entry) != nil {
 		return
 	}
-	dst := c.path(key)
-	dir := filepath.Dir(dst)
-	if err := os.MkdirAll(dir, 0o755); err != nil {
+	dst := filepath.Join(c.dir, key[:2], key)
+	if os.MkdirAll(filepath.Dir(dst), 0o755) != nil {
 		return
 	}
-	tmp, err := os.CreateTemp(dir, "tmp-*")
+	tmp, err := os.CreateTemp(filepath.Dir(dst), "tmp-*")
 	if err != nil {
 		return
 	}
 	tmpName := tmp.Name()
-	defer func() {
-		if tmpName != "" {
-			_ = os.Remove(tmpName)
-		}
-	}()
 	if _, err := tmp.Write(buf.Bytes()); err != nil {
 		tmp.Close()
+		os.Remove(tmpName)
 		return
 	}
-	if err := tmp.Close(); err != nil {
-		return
-	}
-	if os.Rename(tmpName, dst) == nil {
-		tmpName = ""
+	if tmp.Close() != nil || os.Rename(tmpName, dst) != nil {
+		os.Remove(tmpName)
 	}
 }
 
@@ -214,7 +191,7 @@ func hashFile(path string) ([32]byte, bool) {
 		return [32]byte{}, false
 	}
 	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
+	h.Sum(sum[:0])
 	return sum, true
 }
 
@@ -251,50 +228,40 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 		fmt.Fprintf(h, "ignored %q\n", f)
 	}
 	var sum [32]byte
-	copy(sum[:], h.Sum(nil))
+	h.Sum(sum[:0])
 	return sum, true
 }
 
-func encodeFacts(facts []cachedFact) ([]byte, [32]byte, error) {
+func encodeFacts(facts []cachedFact) ([]byte, error) {
+	if len(facts) == 0 {
+		return nil, nil
+	}
 	slices.SortFunc(facts, func(a, b cachedFact) int {
 		return cmp.Or(
-			cmp.Compare(a.Analyzer, b.Analyzer),
 			cmp.Compare(a.Object, b.Object),
 			cmp.Compare(reflect.TypeOf(a.Fact).String(), reflect.TypeOf(b.Fact).String()),
 		)
 	})
 	var buf bytes.Buffer
-	if len(facts) > 0 {
-		if err := gob.NewEncoder(&buf).Encode(facts); err != nil {
-			return nil, [32]byte{}, err
-		}
+	if err := gob.NewEncoder(&buf).Encode(facts); err != nil {
+		return nil, err
 	}
-	b := buf.Bytes()
-	return b, sha256.Sum256(b), nil
+	return buf.Bytes(), nil
 }
 
-func decodeFacts(factsBytes []byte, tpkg *types.Package, analyzerByName map[string]int, numAnalyzers int) []map[objectFactKey]analysis.Fact {
-	out := make([]map[objectFactKey]analysis.Fact, numAnalyzers)
-	if len(factsBytes) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
-		return out
+func decodeFacts(data []byte, tpkg *types.Package) map[objectFactKey]analysis.Fact {
+	if len(data) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
+		return nil
 	}
 	var list []cachedFact
-	if err := gob.NewDecoder(bytes.NewReader(factsBytes)).Decode(&list); err != nil {
-		return out
+	if gob.NewDecoder(bytes.NewReader(data)).Decode(&list) != nil {
+		return nil
 	}
+	out := make(map[objectFactKey]analysis.Fact, len(list))
 	for _, cf := range list {
-		ai, ok := analyzerByName[cf.Analyzer]
-		if !ok {
-			continue
+		if obj, err := objectpath.Object(tpkg, cf.Object); err == nil && obj != nil {
+			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
 		}
-		obj, err := objectpath.Object(tpkg, cf.Object)
-		if err != nil || obj == nil {
-			continue
-		}
-		if out[ai] == nil {
-			out[ai] = make(map[objectFactKey]analysis.Fact)
-		}
-		out[ai][objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
 	}
 	return out
 }
@@ -354,11 +321,7 @@ func typecheckFromSource(p *packages.Package) (*token.FileSet, []*ast.File, *typ
 	if p.Module != nil && p.Module.GoVersion != "" {
 		goVersion = "go" + strings.TrimPrefix(p.Module.GoVersion, "go")
 	}
-	tc := &types.Config{
-		Importer:  importer,
-		Sizes:     p.TypesSizes,
-		GoVersion: goVersion,
-	}
+	tc := &types.Config{Importer: importer, Sizes: p.TypesSizes, GoVersion: goVersion}
 	info := &types.Info{
 		Types:        make(map[ast.Expr]types.TypeAndValue),
 		Defs:         make(map[*ast.Ident]types.Object),

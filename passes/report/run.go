@@ -1,7 +1,6 @@
 package report
 
 import (
-	"cmp"
 	"fmt"
 	"go/ast"
 	"go/token"
@@ -27,10 +26,7 @@ type objectFactKey struct {
 	typ reflect.Type
 }
 
-type runStats struct {
-	cacheHits   int64
-	cacheMisses int64
-}
+var reportAnalyzers = []*analysis.Analyzer{contract.Analyzer, effects.Analyzer, needs.Analyzer}
 
 // Run analyzes pkgs and returns their report. Unlike checker.Analyze, it
 // analyzes packages bottom-up with bounded concurrency, caches per-package
@@ -39,61 +35,46 @@ type runStats struct {
 // analyzer results, syntax, and type info immediately so large repositories
 // fit in memory.
 func Run(pkgs []*packages.Package) (*Report, error) {
-	r, _, err := runReport(pkgs)
+	r, _, _, err := runReport(pkgs)
 	return r, err
 }
 
-func runReport(pkgs []*packages.Package) (*Report, runStats, error) {
+func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 	rn, err := newRunner(pkgs)
 	if err != nil {
-		return nil, runStats{}, err
+		return nil, 0, 0, err
 	}
 	if err := rn.execute(); err != nil {
-		return nil, runStats{}, err
+		return nil, 0, 0, err
 	}
 	if rn.cache != nil {
 		rn.cache.trim()
 	}
-	return rn.assemble(), runStats{
-		cacheHits:   rn.hits.Load(),
-		cacheMisses: rn.misses.Load(),
-	}, nil
+	return rn.assemble(), rn.hits.Load(), rn.misses.Load(), nil
 }
 
 type runner struct {
-	rootAnalyzers  []*analysis.Analyzer
 	rootOrder      []*analysis.Analyzer
 	depOrder       []*analysis.Analyzer
-	analyzerIdx    map[*analysis.Analyzer]int
-	analyzerByName map[string]int
-
 	all            []*packages.Package
+	pkgID          map[*packages.Package]int
 	isRoot         []bool
 	isDirectOfRoot []bool
-	importEdges    [][]depEdge
 	directImports  []map[int]bool
 	inDegree       []int
 	dependents     [][]int
-
-	cache       *diskCache
-	entries     []*diskEntry
-	pkgKey      [][32]byte
-	uncacheable []bool
-
-	sharedByTypes map[*types.Package]int
-	sharedOnce    []sync.Once
-	sharedFacts   [][]map[objectFactKey]analysis.Fact
-
-	hits   atomic.Int64
-	misses atomic.Int64
+	cache          *diskCache
+	entries        []*diskEntry
+	pkgKey         [][32]byte
+	uncacheable    []bool
+	hits, misses   atomic.Int64
 }
 
 func newRunner(pkgs []*packages.Package) (*runner, error) {
-	rootAnalyzers := []*analysis.Analyzer{contract.Analyzer, effects.Analyzer, needs.Analyzer}
-	if err := analysis.Validate(rootAnalyzers); err != nil {
+	if err := analysis.Validate(reportAnalyzers); err != nil {
 		return nil, err
 	}
-	rootOrder := topoAnalyzers(rootAnalyzers)
+	rootOrder := topoAnalyzers(reportAnalyzers)
 	registerFactTypes(rootOrder)
 
 	var factRoots []*analysis.Analyzer
@@ -102,81 +83,49 @@ func newRunner(pkgs []*packages.Package) (*runner, error) {
 			factRoots = append(factRoots, a)
 		}
 	}
-	depOrder := topoAnalyzers(factRoots)
-
-	analyzerIdx := make(map[*analysis.Analyzer]int, len(rootOrder))
-	analyzerByName := make(map[string]int, len(rootOrder))
-	for i, a := range rootOrder {
-		analyzerIdx[a] = i
-		analyzerByName[a.Name] = i
-	}
 
 	var all []*packages.Package
 	pkgID := map[*packages.Package]int{}
-	sharedByTypes := map[*types.Package]int{}
 	packages.Visit(pkgs, nil, func(p *packages.Package) {
-		id := len(all)
-		pkgID[p] = id
+		pkgID[p] = len(all)
 		all = append(all, p)
-		if p.Types != nil {
-			sharedByTypes[p.Types] = id
-		}
 	})
 
 	n := len(all)
-	isRoot := make([]bool, n)
-	for _, p := range pkgs {
-		isRoot[pkgID[p]] = true
-	}
-
-	importEdges := make([][]depEdge, n)
-	directImports := make([]map[int]bool, n)
-	inDegree := make([]int, n)
-	dependents := make([][]int, n)
-	isDirectOfRoot := make([]bool, n)
-	for id, p := range all {
-		edges := make([]depEdge, 0, len(p.Imports))
-		seen := make(map[int]bool, len(p.Imports))
-		for k, dep := range p.Imports {
-			depID := pkgID[dep]
-			edges = append(edges, depEdge{importKey: k, depID: depID})
-			if !seen[depID] {
-				seen[depID] = true
-				dependents[depID] = append(dependents[depID], id)
-				if isRoot[id] && !isRoot[depID] {
-					isDirectOfRoot[depID] = true
-				}
-			}
-		}
-		slices.SortFunc(edges, func(a, b depEdge) int {
-			return cmp.Compare(a.importKey, b.importKey)
-		})
-		importEdges[id] = edges
-		directImports[id] = seen
-		inDegree[id] = len(seen)
-	}
-
-	return &runner{
-		rootAnalyzers:  rootAnalyzers,
+	rn := &runner{
 		rootOrder:      rootOrder,
-		depOrder:       depOrder,
-		analyzerIdx:    analyzerIdx,
-		analyzerByName: analyzerByName,
+		depOrder:       topoAnalyzers(factRoots),
 		all:            all,
-		isRoot:         isRoot,
-		isDirectOfRoot: isDirectOfRoot,
-		importEdges:    importEdges,
-		directImports:  directImports,
-		inDegree:       inDegree,
-		dependents:     dependents,
+		pkgID:          pkgID,
+		isRoot:         make([]bool, n),
+		isDirectOfRoot: make([]bool, n),
+		directImports:  make([]map[int]bool, n),
+		inDegree:       make([]int, n),
+		dependents:     make([][]int, n),
 		cache:          openDiskCache(),
 		entries:        make([]*diskEntry, n),
 		pkgKey:         make([][32]byte, n),
 		uncacheable:    make([]bool, n),
-		sharedByTypes:  sharedByTypes,
-		sharedOnce:     make([]sync.Once, n),
-		sharedFacts:    make([][]map[objectFactKey]analysis.Fact, n),
-	}, nil
+	}
+	for _, p := range pkgs {
+		rn.isRoot[pkgID[p]] = true
+	}
+	for id, p := range all {
+		seen := make(map[int]bool, len(p.Imports))
+		for _, dep := range p.Imports {
+			depID := pkgID[dep]
+			if !seen[depID] {
+				seen[depID] = true
+				rn.dependents[depID] = append(rn.dependents[depID], id)
+				if rn.isRoot[id] && !rn.isRoot[depID] {
+					rn.isDirectOfRoot[depID] = true
+				}
+			}
+		}
+		rn.directImports[id] = seen
+		rn.inDegree[id] = len(seen)
+	}
+	return rn, nil
 }
 
 func (r *runner) execute() error {
@@ -193,9 +142,8 @@ func (r *runner) execute() error {
 	}
 	cond := sync.NewCond(&mu)
 
-	workers := max(runtime.GOMAXPROCS(0), 1)
 	var wg sync.WaitGroup
-	for range workers {
+	for range max(runtime.GOMAXPROCS(0), 1) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
@@ -244,12 +192,10 @@ func (r *runner) execute() error {
 
 func (r *runner) validatePkg(id int, order []*analysis.Analyzer) error {
 	p := r.all[id]
-	if p.Errors == nil {
-		if p.Name == "" || p.PkgPath == "" || p.Types == nil || p.Fset == nil || p.TypesSizes == nil ||
-			(r.isRoot[id] && (p.Syntax == nil || p.TypesInfo == nil)) ||
-			(!r.isRoot[id] && p.Syntax == nil && p.PkgPath != "unsafe" && (len(p.CompiledGoFiles) == 0 || p.ExportFile == "")) {
-			return fmt.Errorf("packages must be loaded with report.LoadMode or packages.LoadAllSyntax")
-		}
+	if p.Errors == nil && (p.Name == "" || p.PkgPath == "" || p.Types == nil || p.Fset == nil || p.TypesSizes == nil ||
+		(r.isRoot[id] && (p.Syntax == nil || p.TypesInfo == nil)) ||
+		(!r.isRoot[id] && p.Syntax == nil && p.PkgPath != "unsafe" && (len(p.CompiledGoFiles) == 0 || p.ExportFile == ""))) {
+		return fmt.Errorf("packages must be loaded with report.LoadMode or packages.LoadAllSyntax")
 	}
 	for _, a := range order {
 		if p.IllTyped && !a.RunDespiteErrors {
@@ -269,42 +215,31 @@ func (r *runner) runPkg(id int) error {
 		return err
 	}
 	defer func() {
-		// Release ASTs and type maps once this package finishes; downstream
-		// packages need only p.Types and exported facts.
 		p.Syntax = nil
 		p.TypesInfo = nil
 	}()
 
-	edges := r.importEdges[id]
-	canCache := r.cache != nil
-	for _, e := range edges {
-		if r.uncacheable[e.depID] {
-			canCache = false
-			break
+	var key string
+	if r.cache != nil {
+		cacheable := true
+		for depID := range r.directImports[id] {
+			if r.uncacheable[depID] {
+				cacheable = false
+				break
+			}
 		}
-	}
-	var (
-		srcHash [32]byte
-		key     string
-	)
-	if canCache {
-		var ok bool
-		if srcHash, ok = packageHash(p); !ok {
-			canCache = false
+		if srcHash, ok := packageHash(p); cacheable && ok {
+			r.pkgKey[id], key = r.cache.key(srcHash, p, r.pkgID, r.pkgKey)
+		} else {
+			r.uncacheable[id] = true
 		}
-	}
-	if !canCache {
-		r.uncacheable[id] = true
-	} else {
-		r.pkgKey[id], key = r.cache.key(srcHash, edges, r.pkgKey)
 	}
 
 	if p.PkgPath == "unsafe" && !r.isRoot[id] {
 		r.entries[id] = &diskEntry{}
 		return nil
 	}
-
-	if canCache {
+	if key != "" {
 		if cached, ok := r.cache.get(key); ok && (!r.isRoot[id] || cached.HasRoot) {
 			r.hits.Add(1)
 			r.entries[id] = cached
@@ -317,123 +252,78 @@ func (r *runner) runPkg(id int) error {
 	if err != nil {
 		return err
 	}
-	entry, ownFacts, err := r.analyzeUnit(id, order, u)
+	entry, err := r.analyzeUnit(id, order, u)
 	if err != nil {
 		return err
 	}
-	if u.shared {
-		r.sharedOnce[id].Do(func() {
-			r.sharedFacts[id] = ownFacts
-		})
-	}
 	r.entries[id] = entry
-	if canCache {
+	if key != "" {
 		r.cache.put(key, entry)
 	}
 	return nil
 }
 
-// pkgUnit holds one package's parsed/type-checked representation together with
-// fact lookup bound to its go/types package universe.
 type pkgUnit struct {
-	fset     *token.FileSet
-	files    []*ast.File
-	pkg      *types.Package
-	info     *types.Info
-	shared   bool
-	byTypes  map[*types.Package]int
-	transSet map[int]bool
-	trans    []int // transitive depIDs in this universe that may carry facts
-	facts    func(depID int) []map[objectFactKey]analysis.Fact
-}
-
-func (r *runner) sharedFactsFor(depID int) []map[objectFactKey]analysis.Fact {
-	r.sharedOnce[depID].Do(func() {
-		r.sharedFacts[depID] = decodeFacts(r.entries[depID].FactsBytes, r.all[depID].Types, r.analyzerByName, len(r.rootOrder))
-	})
-	return r.sharedFacts[depID]
-}
-
-func (r *runner) transDeps(id int) (map[int]bool, []int) {
-	seen := map[int]bool{}
-	var list []int
-	var walk func(int)
-	walk = func(cur int) {
-		for depID := range r.directImports[cur] {
-			if !seen[depID] {
-				seen[depID] = true
-				list = append(list, depID)
-				walk(depID)
-			}
-		}
-	}
-	walk(id)
-	return seen, list
+	fset    *token.FileSet
+	files   []*ast.File
+	pkg     *types.Package
+	info    *types.Info
+	byTypes map[*types.Package]int // transitive deps present in this unit's universe
+	trans   []int                  // subset of byTypes carrying facts
+	facts   func(depID int) map[objectFactKey]analysis.Fact
 }
 
 func (r *runner) loadUnit(id int) (*pkgUnit, error) {
 	p := r.all[id]
-	transSet, transList := r.transDeps(id)
-
-	if p.Syntax != nil {
-		var withFacts []int
-		for _, depID := range transList {
-			if tp := r.all[depID].Types; tp != nil && tp.Scope().Len() > 0 && len(r.entries[depID].FactsBytes) > 0 {
-				withFacts = append(withFacts, depID)
-			}
+	u := &pkgUnit{fset: p.Fset, files: p.Syntax, pkg: p.Types, info: p.TypesInfo}
+	pkgOf := func(dep *packages.Package) *types.Package { return dep.Types }
+	if p.Syntax == nil {
+		var (
+			localImports map[string]*types.Package
+			err          error
+		)
+		u.fset, u.files, u.pkg, u.info, localImports, err = typecheckFromSource(p)
+		if err != nil {
+			return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
-		return &pkgUnit{
-			fset:     p.Fset,
-			files:    p.Syntax,
-			pkg:      p.Types,
-			info:     p.TypesInfo,
-			shared:   true,
-			byTypes:  r.sharedByTypes,
-			transSet: transSet,
-			trans:    withFacts,
-			facts:    r.sharedFactsFor,
-		}, nil
+		pkgOf = func(dep *packages.Package) *types.Package { return localImports[dep.PkgPath] }
 	}
 
-	fset, files, tpkg, tinfo, localImports, err := typecheckFromSource(p)
-	if err != nil {
-		return nil, fmt.Errorf("%s: %w", p.PkgPath, err)
-	}
-	byTypes := make(map[*types.Package]int, len(localImports))
-	typesByID := make(map[int]*types.Package, len(localImports))
-	var withFacts []int
-	for _, depID := range transList {
-		tp := localImports[r.all[depID].PkgPath]
-		if tp == nil {
-			continue
-		}
-		byTypes[tp] = depID
-		typesByID[depID] = tp
-		if tp.Scope().Len() > 0 && len(r.entries[depID].FactsBytes) > 0 {
-			withFacts = append(withFacts, depID)
-		}
-	}
-	decoded := make(map[int][]map[objectFactKey]analysis.Fact)
-	return &pkgUnit{
-		fset:     fset,
-		files:    files,
-		pkg:      tpkg,
-		info:     tinfo,
-		byTypes:  byTypes,
-		transSet: transSet,
-		trans:    withFacts,
-		facts: func(depID int) []map[objectFactKey]analysis.Fact {
-			if fm, ok := decoded[depID]; ok {
-				return fm
+	u.byTypes = make(map[*types.Package]int)
+	typesByID := make(map[int]*types.Package)
+	seen := map[int]bool{}
+	var walk func(int)
+	walk = func(cur int) {
+		for depID := range r.directImports[cur] {
+			if seen[depID] {
+				continue
 			}
-			fm := decodeFacts(r.entries[depID].FactsBytes, typesByID[depID], r.analyzerByName, len(r.rootOrder))
-			decoded[depID] = fm
-			return fm
-		},
-	}, nil
+			seen[depID] = true
+			if tp := pkgOf(r.all[depID]); tp != nil {
+				u.byTypes[tp] = depID
+				typesByID[depID] = tp
+				if tp.Scope().Len() > 0 && len(r.entries[depID].FactsBytes) > 0 {
+					u.trans = append(u.trans, depID)
+				}
+			}
+			walk(depID)
+		}
+	}
+	walk(id)
+
+	decoded := make(map[int]map[objectFactKey]analysis.Fact)
+	u.facts = func(depID int) map[objectFactKey]analysis.Fact {
+		if m, ok := decoded[depID]; ok {
+			return m
+		}
+		m := decodeFacts(r.entries[depID].FactsBytes, typesByID[depID])
+		decoded[depID] = m
+		return m
+	}
+	return u, nil
 }
 
-func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*diskEntry, []map[objectFactKey]analysis.Fact, error) {
+func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*diskEntry, error) {
 	p := r.all[id]
 	mod := &analysis.Module{}
 	if p.Module != nil {
@@ -441,20 +331,21 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 	}
 
 	results := make(map[*analysis.Analyzer]any, len(order))
-	ownFacts := make([]map[objectFactKey]analysis.Fact, len(r.rootOrder))
 	var (
 		enc      objectpath.Encoder
 		rawFacts []cachedFact
 	)
 
 	for _, a := range order {
-		ai := r.analyzerIdx[a]
 		inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
 		for _, req := range a.Requires {
 			inputs[req] = results[req]
 		}
+		factFilter := make(map[reflect.Type]bool, len(a.FactTypes))
+		for _, f := range a.FactTypes {
+			factFilter[factType(f)] = true
+		}
 		localObj := map[objectFactKey]analysis.Fact{}
-		hasFacts := len(a.FactTypes) > 0
 
 		pass := &analysis.Pass{
 			Analyzer:     a,
@@ -474,32 +365,28 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 				if obj == nil {
 					panic("nil object")
 				}
-				if !hasFacts {
-					return false
-				}
 				typ := factType(ptr)
+				if !factFilter[typ] {
+					return false
+				}
+				var m map[objectFactKey]analysis.Fact
 				if obj.Pkg() == u.pkg {
-					if v, ok := localObj[objectFactKey{obj, typ}]; ok {
-						reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
-						return true
-					}
-					return false
-				}
-				depID, ok := u.byTypes[obj.Pkg()]
-				if !ok {
-					return false
-				}
-				if r.directImports[id][depID] {
-					if !exportedFrom(obj, obj.Pkg()) {
+					m = localObj
+				} else {
+					depID, ok := u.byTypes[obj.Pkg()]
+					if !ok {
 						return false
 					}
-				} else if !u.transSet[depID] || !exportedFrom(obj, nil) {
-					return false
+					var scope *types.Package
+					if r.directImports[id][depID] {
+						scope = obj.Pkg()
+					}
+					if !exportedFrom(obj, scope) {
+						return false
+					}
+					m = u.facts(depID)
 				}
-				if len(r.entries[depID].FactsBytes) == 0 {
-					return false
-				}
-				if v, ok := u.facts(depID)[ai][objectFactKey{obj, typ}]; ok {
+				if v, ok := m[objectFactKey{obj, typ}]; ok {
 					reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
 					return true
 				}
@@ -512,7 +399,7 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 				localObj[objectFactKey{obj, factType(fact)}] = fact
 			},
 			AllObjectFacts: func() []analysis.ObjectFact {
-				if !hasFacts {
+				if len(factFilter) == 0 {
 					return nil
 				}
 				var out []analysis.ObjectFact
@@ -520,13 +407,9 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 					out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
 				}
 				for _, depID := range u.trans {
-					m := u.facts(depID)[ai]
-					if len(m) == 0 {
-						continue
-					}
 					direct := r.directImports[id][depID]
-					for k, v := range m {
-						if direct || exportedFrom(k.obj, nil) {
+					for k, v := range u.facts(depID) {
+						if factFilter[k.typ] && (direct || exportedFrom(k.obj, nil)) {
 							out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
 						}
 					}
@@ -542,94 +425,66 @@ func (r *runner) analyzeUnit(id int, order []*analysis.Analyzer, u *pkgUnit) (*d
 			ExportPackageFact: func(analysis.Fact) {
 				panic("report: package facts are not supported")
 			},
-			AllPackageFacts: func() []analysis.PackageFact {
-				return nil
-			},
+			AllPackageFacts: func() []analysis.PackageFact { return nil },
 		}
 
 		res, err := a.Run(pass)
 		pass.ExportObjectFact = nil
 		pass.ExportPackageFact = nil
 		if err != nil {
-			return nil, nil, fmt.Errorf("%s@%s: %w", a.Name, p.PkgPath, err)
+			return nil, fmt.Errorf("%s@%s: %w", a.Name, p.PkgPath, err)
 		}
 		results[a] = res
 
-		if hasFacts && len(localObj) > 0 {
-			var kept map[objectFactKey]analysis.Fact
-			if u.shared {
-				kept = make(map[objectFactKey]analysis.Fact)
-			}
-			for k, v := range localObj {
-				if !exportedFrom(k.obj, u.pkg) {
-					continue
-				}
-				if u.shared {
-					kept[k] = v
-				}
+		for k, v := range localObj {
+			if exportedFrom(k.obj, u.pkg) {
 				if path, err := enc.For(k.obj); err == nil {
-					rawFacts = append(rawFacts, cachedFact{
-						Analyzer: a.Name,
-						Object:   path,
-						Fact:     v,
-					})
+					rawFacts = append(rawFacts, cachedFact{Object: path, Fact: v})
 				}
-			}
-			if u.shared && len(kept) > 0 {
-				ownFacts[ai] = kept
 			}
 		}
 	}
 
-	entry, err := r.extractEntry(id, u, results, rawFacts)
-	if err != nil {
-		return nil, nil, err
-	}
-	return entry, ownFacts, nil
+	return r.extractEntry(id, u, results, rawFacts)
 }
 
 func (r *runner) extractEntry(id int, u *pkgUnit, results map[*analysis.Analyzer]any, rawFacts []cachedFact) (*diskEntry, error) {
 	p := r.all[id]
-	factsBytes, factsHash, err := encodeFacts(rawFacts)
+	factsBytes, err := encodeFacts(rawFacts)
 	if err != nil {
 		return nil, fmt.Errorf("encode facts for %s: %w", p.PkgPath, err)
 	}
-	entry := &diskEntry{
-		FactsHash:  factsHash,
-		FactsBytes: factsBytes,
-	}
+	entry := &diskEntry{FactsBytes: factsBytes}
 	if p.PkgPath == constrainPath {
 		entry.Problems = checkConstrainFiles(u.fset, u.files)
 		slices.SortFunc(entry.Problems, compareItems)
 	}
 	if cres, ok := results[contract.Analyzer].(*contract.Result); ok {
 		for fn, ct := range cres.Contracts {
-			if ct.Trusted == "" || fn.Pkg() != u.pkg {
-				continue
+			if ct.Trusted != "" && fn.Pkg() == u.pkg {
+				entry.Trusted = append(entry.Trusted, cachedItem{
+					Key:      fn.FullName(),
+					Item:     Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)},
+					Exported: fn.Exported(),
+					Method:   fn.Signature().Recv() != nil,
+				})
 			}
-			entry.Trusted = append(entry.Trusted, cachedItem{
-				Key:      fn.FullName(),
-				Item:     Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)},
-				Exported: fn.Exported(),
-				Method:   fn.Signature().Recv() != nil,
-			})
 		}
 		for tn, tc := range cres.Types {
-			if tc.Where == nil || tn.Pkg() != u.pkg {
-				continue
+			if tc.Where != nil && tn.Pkg() == u.pkg {
+				name := tn.Pkg().Path() + "." + tn.Name()
+				entry.Refinements = append(entry.Refinements, cachedItem{
+					Key:  name,
+					Item: Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src},
+				})
 			}
-			name := tn.Pkg().Path() + "." + tn.Name()
-			entry.Refinements = append(entry.Refinements, cachedItem{
-				Key:  name,
-				Item: Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src},
-			})
 		}
 		slices.SortFunc(entry.Trusted, compareCachedItems)
 		slices.SortFunc(entry.Refinements, compareCachedItems)
 	}
 	if r.isRoot[id] {
 		localCol := collector{ownOnly: true}
-		for _, a := range r.rootAnalyzers {
+		for _, a := range reportAnalyzers {
 			localCol.add(p, results[a])
 		}
 		entry.HasRoot = true

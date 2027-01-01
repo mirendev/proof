@@ -54,24 +54,24 @@ func TestLoadModeColdAndWarmMatchCollect(t *testing.T) {
 	want := formatReport(Collect(g), srcDir)
 
 	// Cold run with LoadMode populates the disk cache.
-	r1, st1, err := runReport(loadGOPATH(t, testdata, LoadMode, patterns...))
+	r1, hits1, misses1, err := runReport(loadGOPATH(t, testdata, LoadMode, patterns...))
 	if err != nil {
 		t.Fatalf("cold run: %v", err)
 	}
-	if st1.cacheHits != 0 || st1.cacheMisses == 0 {
-		t.Fatalf("cold run stats: got hits=%d misses=%d, want 0 hits and >0 misses", st1.cacheHits, st1.cacheMisses)
+	if hits1 != 0 || misses1 == 0 {
+		t.Fatalf("cold run stats: got hits=%d misses=%d, want 0 hits and >0 misses", hits1, misses1)
 	}
 	if got := formatReport(r1, srcDir); got != want {
 		t.Fatalf("cold LoadMode report differed from Collect:\ngot:\n%s\nwant:\n%s", got, want)
 	}
 
 	// Warm run with fresh LoadMode load hits the cache for every package.
-	r2, st2, err := runReport(loadGOPATH(t, testdata, LoadMode, patterns...))
+	r2, hits2, misses2, err := runReport(loadGOPATH(t, testdata, LoadMode, patterns...))
 	if err != nil {
 		t.Fatalf("warm run: %v", err)
 	}
-	if st2.cacheMisses != 0 || st2.cacheHits != st1.cacheMisses {
-		t.Fatalf("warm run stats: got hits=%d misses=%d, want hits=%d misses=0", st2.cacheHits, st2.cacheMisses, st1.cacheMisses)
+	if misses2 != 0 || hits2 != misses1 {
+		t.Fatalf("warm run stats: got hits=%d misses=%d, want hits=%d misses=0", hits2, misses2, misses1)
 	}
 	if got := formatReport(r2, srcDir); got != want {
 		t.Fatalf("warm LoadMode report differed from Collect:\ngot:\n%s\nwant:\n%s", got, want)
@@ -86,23 +86,23 @@ func TestLoadModeColdAndWarmMatchCollect(t *testing.T) {
 	}
 	wantRefine := formatReport(Collect(gRef), srcDir)
 
-	r3, st3, err := runReport(loadGOPATH(t, testdata, LoadMode, "refine"))
+	r3, hits3, misses3, err := runReport(loadGOPATH(t, testdata, LoadMode, "refine"))
 	if err != nil {
 		t.Fatalf("promote refine: %v", err)
 	}
-	if st3.cacheMisses != 1 || st3.cacheHits == 0 {
-		t.Fatalf("promote refine stats: got hits=%d misses=%d, want >0 hits and 1 miss", st3.cacheHits, st3.cacheMisses)
+	if misses3 != 1 || hits3 == 0 {
+		t.Fatalf("promote refine stats: got hits=%d misses=%d, want >0 hits and 1 miss", hits3, misses3)
 	}
 	if got := formatReport(r3, srcDir); got != wantRefine {
 		t.Fatalf("promoted refine report differed:\ngot:\n%s\nwant:\n%s", got, wantRefine)
 	}
 
-	_, st4, err := runReport(loadGOPATH(t, testdata, LoadMode, "refine"))
+	_, hits4, misses4, err := runReport(loadGOPATH(t, testdata, LoadMode, "refine"))
 	if err != nil {
 		t.Fatalf("warm refine: %v", err)
 	}
-	if st4.cacheMisses != 0 {
-		t.Fatalf("warm refine stats: got hits=%d misses=%d, want 0 misses", st4.cacheHits, st4.cacheMisses)
+	if misses4 != 0 {
+		t.Fatalf("warm refine stats: got hits=%d misses=%d, want 0 misses", hits4, misses4)
 	}
 }
 
@@ -190,12 +190,12 @@ func Run(x int) int {
 	want := formatReport(Collect(g), srcDir)
 
 	// Cold run with LoadMode matches Collect, including indirect visibility rules.
-	r1, st1, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r1, hits1, misses1, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("cold: %v", err)
 	}
-	if st1.cacheHits != 0 || st1.cacheMisses == 0 {
-		t.Fatalf("cold stats: hits=%d misses=%d", st1.cacheHits, st1.cacheMisses)
+	if hits1 != 0 || misses1 == 0 {
+		t.Fatalf("cold stats: hits=%d misses=%d", hits1, misses1)
 	}
 	out1 := formatReport(r1, srcDir)
 	if out1 != want {
@@ -218,12 +218,12 @@ func Run(x int) int {
 	}
 
 	// Warm run: 100% cache hit and identical output.
-	r2, st2, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r2, hits2, misses2, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("warm: %v", err)
 	}
-	if st2.cacheMisses != 0 || st2.cacheHits != st1.cacheMisses {
-		t.Fatalf("warm stats: hits=%d misses=%d, want hits=%d misses=0", st2.cacheHits, st2.cacheMisses, st1.cacheMisses)
+	if misses2 != 0 || hits2 != misses1 {
+		t.Fatalf("warm stats: hits=%d misses=%d, want hits=%d misses=0", hits2, misses2, misses1)
 	}
 	if got := formatReport(r2, srcDir); got != want {
 		t.Fatalf("warm report differed from Collect:\ngot:\n%s\nwant:\n%s", got, want)
@@ -231,12 +231,12 @@ func Run(x int) int {
 
 	// Editing dep invalidates dep, mid, and app while leaving unchanged deps (constrain) cached.
 	write("dep/dep.go", "package dep\n\nfunc Safe(x int) int { panic(\"boom\") }\n")
-	r3, st3, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r3, hits3, misses3, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("behavior edit: %v", err)
 	}
-	if st3.cacheHits == 0 || st3.cacheMisses != 3 {
-		t.Fatalf("dep edit stats: hits=%d misses=%d, want >0 hits and 3 misses (dep, mid, app)", st3.cacheHits, st3.cacheMisses)
+	if hits3 == 0 || misses3 != 3 {
+		t.Fatalf("dep edit stats: hits=%d misses=%d, want >0 hits and 3 misses (dep, mid, app)", hits3, misses3)
 	}
 	if strings.Contains(formatReport(r3, srcDir), "mid.Wrap keeps NoPanic") {
 		t.Fatalf("stale inferred effect survived dep edit:\n%s", formatReport(r3, srcDir))
@@ -244,19 +244,19 @@ func Run(x int) int {
 
 	// Giving a constrain function a non-empty body must be detected on both cold and warm runs.
 	write("miren.dev/proof/constrain/c.go", "package constrain\n\nfunc NoPanic() { _ = 1 }\nfunc Trusted(string) {}\nfunc Where[T any](func(T) bool) {}\n")
-	r4, _, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r4, _, _, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("constrain body cold: %v", err)
 	}
 	if len(r4.Problems) != 1 || !strings.Contains(r4.Problems[0].Text, "constrain.NoPanic has a body") {
 		t.Fatalf("want constrain problem on cold run, got %v", r4.Problems)
 	}
-	r5, st5, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r5, _, misses5, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("constrain body warm: %v", err)
 	}
-	if st5.cacheMisses != 0 || len(r5.Problems) != 1 {
-		t.Fatalf("want cached constrain problem with 0 misses, got misses=%d problems=%v", st5.cacheMisses, r5.Problems)
+	if misses5 != 0 || len(r5.Problems) != 1 {
+		t.Fatalf("want cached constrain problem with 0 misses, got misses=%d problems=%v", misses5, r5.Problems)
 	}
 
 	// Loading with packages.LoadSyntax (missing NeedExportFile) must return the clear mode error.
@@ -278,12 +278,12 @@ func Run(x int) int {
 	if err != nil || corrupted == 0 {
 		t.Fatalf("corrupt cache walk: err=%v corrupted=%d", err, corrupted)
 	}
-	r6, st6, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
+	r6, hits6, _, err := runReport(loadGOPATH(t, gopath, LoadMode, "app"))
 	if err != nil {
 		t.Fatalf("corrupt cache recovery: %v", err)
 	}
-	if st6.cacheHits != 0 || len(r6.Problems) != 1 {
-		t.Fatalf("want full rebuild on corrupt cache, got hits=%d problems=%v", st6.cacheHits, r6.Problems)
+	if hits6 != 0 || len(r6.Problems) != 1 {
+		t.Fatalf("want full rebuild on corrupt cache, got hits=%d problems=%v", hits6, r6.Problems)
 	}
 
 	// Cache trimming deletes entries older than 5 days while preserving fresh ones.
@@ -294,20 +294,21 @@ func Run(x int) int {
 	now := time.Now()
 	staleKey := strings.Repeat("aa", 32)
 	freshKey := strings.Repeat("bb", 32)
-	emptyEntry := &diskEntry{FactsHash: sha256Empty()}
-	c.put(staleKey, emptyEntry)
-	c.put(freshKey, emptyEntry)
+	c.put(staleKey, &diskEntry{})
+	c.put(freshKey, &diskEntry{})
+	stalePath := filepath.Join(c.dir, staleKey[:2], staleKey)
+	freshPath := filepath.Join(c.dir, freshKey[:2], freshKey)
 	staleTime := now.Add(-6 * 24 * time.Hour)
-	if err := os.Chtimes(c.path(staleKey), staleTime, staleTime); err != nil {
+	if err := os.Chtimes(stalePath, staleTime, staleTime); err != nil {
 		t.Fatal(err)
 	}
 	// Reset trim marker so trim runs immediately.
 	_ = os.Remove(filepath.Join(c.dir, "trim"))
 	c.trim()
-	if _, err := os.Stat(c.path(staleKey)); !os.IsNotExist(err) {
+	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Fatalf("stale cache entry was not trimmed: err=%v", err)
 	}
-	if _, err := os.Stat(c.path(freshKey)); err != nil {
+	if _, err := os.Stat(freshPath); err != nil {
 		t.Fatalf("fresh cache entry was unexpectedly trimmed: err=%v", err)
 	}
 
@@ -315,16 +316,11 @@ func Run(x int) int {
 	// since go list itself requires GOCACHE for -export).
 	offPkgs := loadGOPATH(t, gopath, LoadMode, "app")
 	t.Setenv("GOCACHE", "off")
-	r7, st7, err := runReport(offPkgs)
+	r7, hits7, _, err := runReport(offPkgs)
 	if err != nil {
 		t.Fatalf("GOCACHE=off: %v", err)
 	}
-	if st7.cacheHits != 0 || len(r7.Problems) != 1 {
-		t.Fatalf("GOCACHE=off: got hits=%d problems=%v", st7.cacheHits, r7.Problems)
+	if hits7 != 0 || len(r7.Problems) != 1 {
+		t.Fatalf("GOCACHE=off: got hits=%d problems=%v", hits7, r7.Problems)
 	}
-}
-
-func sha256Empty() [32]byte {
-	_, sum, _ := encodeFacts(nil)
-	return sum
 }
