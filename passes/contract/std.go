@@ -154,7 +154,7 @@ var stdTable = map[string]stdEntry{
 
 	// These never return nil, which lets err != nil || ... hold where
 	// code returns one.
-	"errors.New": {0, []string{"res != nil"}},
+	"errors.New": {search, []string{"res != nil"}},
 	"fmt.Errorf": {0, []string{"err != nil"}},
 
 	"encoding/hex.DecodeString":   {search, nil},

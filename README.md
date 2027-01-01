@@ -318,7 +318,7 @@ You don't have to write contracts for your dependencies. For every function that
 
 - `NoBlock`, `NoAlloc`, `NoWrite` and `NoPanic`, by the same checks that prove declared contracts. A `NoPanic` can depend on some pointer parameters not being nil, which each caller then has to prove.
 - Which func parameters are only called during the call, as if marked `Scoped`.
-- Postconditions from a fixed set of templates, such as `0 <= n`, `n <= len(p)`, `len(r) == len(s)`, `r != nil`, `i == -1 || 0 <= i && i < len(s)`, and the same guarded by `!ok ||` or `err != nil ||`. A candidate is kept when every return meets it.
+- Postconditions from a fixed set of templates, such as `0 <= n`, `n <= len(p)`, `len(r) == len(s)`, `r != nil`, `err != nil`, `i == -1 || 0 <= i && i < len(s)`, and the same guarded by `!ok ||` or `err != nil ||`. A candidate is kept when every return meets it.
 
 So the off-by-one below is caught although `find` has no contract:
 

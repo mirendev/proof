@@ -2,6 +2,8 @@ package vals
 
 import (
 	"bytes"
+	"errors"
+	"fmt"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -393,4 +395,15 @@ func Stem(p string) string {
 func PastExt(p string) string {
 	constrain.NoPanic()
 	return p[len(filepath.Ext(p))+1:] // want `cannot prove the slice bounds are in range`
+}
+
+func ParseIndex(xs []int, i int) (int, error) {
+	constrain.Ensures(func(v int, err error) bool { return err != nil || 0 <= v && v < len(xs) })
+	if i < 0 {
+		return -1, errors.New("negative")
+	}
+	if i >= len(xs) {
+		return -1, fmt.Errorf("index %d out of range", i)
+	}
+	return i, nil
 }

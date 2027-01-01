@@ -149,6 +149,7 @@ func candidates(fn *ssa.Function) []contract.Pred {
 			guard, src = contract.Conj{Diffs: []contract.Diff{le(val(g), zero, 0)}}, "!"+g.name
 		case errSlot:
 			guard, src = contract.Conj{Nils: []contract.NilTest{{Slot: g.slot}}}, g.name+" != nil"
+			out = append(out, contract.Pred{Src: src, Cases: []contract.Conj{guard}})
 		default:
 			continue
 		}
