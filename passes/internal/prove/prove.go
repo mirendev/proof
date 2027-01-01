@@ -169,6 +169,17 @@ type analyzer struct {
 	diags    []Diag
 	// failed lists the indexes of own's Ensures that failed on a return.
 	failed map[int]bool
+	// lastFailed says that the last everyCase failed, lastSplitCut that it
+	// had dropped disjunctions at maxSplit, and lastLoopCut the header of a
+	// loop in loopCut whose value its goal depends on. An instruction's
+	// findings follow the check they are about.
+	lastFailed, lastSplitCut bool
+	lastLoopCut              *ssa.BasicBlock
+	// loopCut maps a loop value to its loop's header when a bound on it that
+	// a back edge broke was rejected because the probe runs ran out, not
+	// because the back edges keep no bound. It lasts across runs, as
+	// rejected does.
+	loopCut map[ref]*ssa.BasicBlock
 }
 
 // maxProbeRuns bounds the runs that probe hypotheses, so a function is
@@ -384,12 +395,51 @@ func (a *analyzer) contractOf(common *ssa.CallCommon) *contract.Contract {
 	return a.cres.Contracts[obj.Origin()]
 }
 
+// report records a finding at instr. When the check it follows failed only
+// after a limit dropped facts, the finding says so, since the obligation may
+// still hold.
 func (a *analyzer) report(instr ssa.Instruction, format string, args ...any) {
 	pos := instr.Pos()
 	if !pos.IsValid() {
 		pos = a.fn.Pos()
 	}
-	a.diags = append(a.diags, Diag{pos, fmt.Sprintf(format, args...)})
+	msg := fmt.Sprintf(format, args...)
+	if a.lastFailed {
+		if a.lastSplitCut {
+			msg += fmt.Sprintf(" (the prover set aside some branch conditions past its limit of %d cases, so this may still hold)", maxSplit)
+		} else if h := a.lastLoopCut; h != nil {
+			msg += fmt.Sprintf(" (the prover stopped refining the bounds of the loop at line %d after %d passes, so this may still hold)", a.pass.Fset.Position(loopPos(h, a.fn)).Line, maxProbeRuns)
+		}
+	}
+	a.lastFailed = false
+	a.diags = append(a.diags, Diag{pos, msg})
+}
+
+// cutLoop returns the header of a loop in loopCut whose value is one of
+// terms, or one fact in ctx away from one, as j is from i after j := i + 1.
+// It returns nil when there is none.
+func (a *analyzer) cutLoop(ctx facts, terms []term) *ssa.BasicBlock {
+	if len(a.loopCut) == 0 {
+		return nil
+	}
+	for _, t := range terms {
+		if h := a.loopCut[t.r]; h != nil {
+			return h
+		}
+	}
+	for _, d := range ctx.diffs {
+		for _, t := range terms {
+			if d.x == t || d.y == t {
+				if h := a.loopCut[d.x.r]; h != nil {
+					return h
+				}
+				if h := a.loopCut[d.y.r]; h != nil {
+					return h
+				}
+			}
+		}
+	}
+	return nil
 }
 
 // ctx returns the facts that hold in b after the instructions whose facts are
@@ -440,7 +490,8 @@ func (a *analyzer) joinConds(d, idom *ssa.BasicBlock, depth int) ([]facts, bool)
 			if len(alt.diffs) == 0 && len(alt.nonNil) == 0 && len(alt.isNil) == 0 && len(alt.mods) == 0 && len(alt.ors) == 0 {
 				return nil, false
 			}
-			alts = append(alts, alt.cases()...)
+			cs, _ := alt.cases()
+			alts = append(alts, cs...)
 			if len(alts) > 4 {
 				return nil, false
 			}
@@ -687,16 +738,23 @@ func (a *analyzer) wrapCongruence(v ssa.Value, depth int) (int64, int64, bool) {
 
 // everyCase reports whether ok holds in every case of ctx that its facts
 // don't rule out.
+//
+// It records whether it failed, and whether it had dropped disjunctions at
+// maxSplit, so that a finding reported for the failure can say that the
+// prover gave up rather than found a case where the goal fails.
 func (a *analyzer) everyCase(ctx facts, terms []term, ok func(f facts, s *solved) bool) bool {
-	for _, f := range ctx.cases() {
+	cases, dropped := ctx.cases()
+	for _, f := range cases {
 		s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 		if s.infeasible || a.nilContradiction(f, s) {
 			continue
 		}
 		if !ok(f, s) {
+			a.lastFailed, a.lastSplitCut, a.lastLoopCut = true, dropped, a.cutLoop(ctx, terms)
 			return false
 		}
 	}
+	a.lastFailed, a.lastSplitCut, a.lastLoopCut = false, false, nil
 	return true
 }
 
@@ -1237,6 +1295,7 @@ func (a *analyzer) block(b *ssa.BasicBlock) {
 	var local facts
 	a.phis(b)
 	for _, instr := range b.Instrs {
+		a.lastFailed = false
 		ctx := func() facts { return a.ctx(b, local) }
 		switch i := instr.(type) {
 		case *ssa.BinOp:
@@ -2207,7 +2266,8 @@ func (a *analyzer) phiCongruences(b *ssa.BasicBlock, phi merge, edges []int) []c
 		if !ok {
 			return nil
 		}
-		for _, f := range a.edge(b.Preds[i], b).cases() {
+		cs, _ := a.edge(b.Preds[i], b).cases()
+		for _, f := range cs {
 			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, v.t)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
@@ -2336,7 +2396,8 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi merge, edges []int, sides [
 		}
 		// The bound along an edge is the loosest over the cases its facts
 		// allow; a case they rule out bounds nothing.
-		for _, f := range a.edge(pred, b).cases() {
+		cs, _ := a.edge(pred, b).cases()
+		for _, f := range cs {
 			s := solve(f, a.pass.TypesSizes, a.cres.Refinement, terms...)
 			if s.infeasible || a.nilContradiction(f, s) {
 				continue
@@ -2524,6 +2585,12 @@ func (a *analyzer) validate() bool {
 				case done && held[j]:
 					if a.probing[h.key] {
 						continue // another back edge broke it too
+					}
+					if !a.probed[h.key] && a.probeRuns >= maxProbeRuns {
+						if a.loopCut == nil {
+							a.loopCut = map[ref]*ssa.BasicBlock{}
+						}
+						a.loopCut[a.mergeRef(phi)] = b
 					}
 					if !a.probed[h.key] && a.probeRuns < maxProbeRuns {
 						if a.probing == nil {

@@ -59,13 +59,16 @@ type facts struct {
 const maxSplit = 32
 
 // cases returns the conjunctions that f allows, one per choice of an
-// alternative from each disjunction.
-func (f facts) cases() []facts {
+// alternative from each disjunction, and whether it dropped a disjunction at
+// maxSplit.
+func (f facts) cases() ([]facts, bool) {
 	base := f
 	base.ors = nil
 	out := []facts{base}
+	dropped := false
 	for _, or := range f.ors {
 		if len(out)*len(or) > maxSplit {
+			dropped = true
 			continue
 		}
 		var next []facts
@@ -82,7 +85,7 @@ func (f facts) cases() []facts {
 		}
 		out = next
 	}
-	return out
+	return out, dropped
 }
 
 // le adds x <= y + c. A fact whose constants overflow is dropped, which only
