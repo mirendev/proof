@@ -9,14 +9,16 @@ import (
 )
 
 // A merge is a value that a block takes from its predecessors: an SSA phi,
-// or a local variable read at the start of a block where paths meet. go/ssa
-// keeps a variable in memory, without phis, when a predicate captures it, as
-// constrain.Requires(func() bool { return len(b) > 0 }) captures b; a loop
-// that reassigns b still merges its values at the header, and the prover
-// bounds such a merge as it bounds a phi.
+// or a local variable or a field read at the start of a block where paths
+// meet. go/ssa keeps a variable in memory, without phis, when a predicate
+// captures it, as constrain.Requires(func() bool { return len(b) > 0 })
+// captures b; a loop that reassigns b still merges its values at the header,
+// and the prover bounds such a merge as it bounds a phi. A field that some
+// path stores, as in if o.n <= 0 { o.n = 10 }, merges the same way.
 type merge struct {
 	phi   *ssa.Phi
 	alloc *ssa.Alloc
+	field *memLoc // the field in the state at the start of block
 	block *ssa.BasicBlock
 }
 
@@ -31,6 +33,9 @@ func (m merge) Type() types.Type {
 	if m.phi != nil {
 		return m.phi.Type()
 	}
+	if m.field != nil {
+		return m.field.typ
+	}
 	return m.alloc.Type().(*types.Pointer).Elem()
 }
 
@@ -38,6 +43,9 @@ func (m merge) Type() types.Type {
 func (a *analyzer) mergeRef(m merge) ref {
 	if m.phi != nil {
 		return ref{v: m.phi}
+	}
+	if m.field != nil {
+		return ref{m: m.field}
 	}
 	return a.mem.loc(ref{v: m.alloc}, nil, memVer{block: m.block}, m.Type())
 }
@@ -47,12 +55,20 @@ func (a *analyzer) incoming(m merge, i int) (ref, bool) {
 	if m.phi != nil {
 		return a.canon(m.phi.Edges[i]), true
 	}
+	if m.field != nil {
+		end, ok := a.mem.atEnd(m.block.Preds[i])
+		if !ok {
+			return ref{}, false
+		}
+		return a.mem.loc(m.field.base, m.field.seg, end, m.field.typ), true
+	}
 	return a.varAtEnd(m.alloc, m.block.Preds[i])
 }
 
 // merges returns the values that b merges: its phis of integer, slice or
-// string type, then the tracked variables that exist before b, when b has
-// more than one predecessor.
+// string type, then, when b has more than one predecessor, the tracked
+// variables that exist before b, and the stored fields that don't have one
+// value along every edge.
 func (a *analyzer) merges(b *ssa.BasicBlock) []merge {
 	var out []merge
 	for _, instr := range b.Instrs {
@@ -72,7 +88,56 @@ func (a *analyzer) merges(b *ssa.BasicBlock) []merge {
 			out = append(out, merge{alloc: alloc, block: b})
 		}
 	}
+	if start := (memVer{block: b}); a.mem.before[b.Instrs[0]] == start {
+		for _, f := range a.storedFields() {
+			if !a.exists(f.base, b) {
+				continue
+			}
+			if l := a.mem.loc(f.base, f.seg, start, f.typ).m; l.ver == start {
+				out = append(out, merge{field: l, block: b})
+			}
+		}
+	}
 	return out
+}
+
+// maxStoredFields bounds the fields that the prover merges where paths meet,
+// since each costs a bound per edge and candidate at every such block.
+const maxStoredFields = 16
+
+// storedFields returns the integer, slice and string fields that the
+// function stores, each read in the state after one of its stores.
+func (a *analyzer) storedFields() []*memLoc {
+	if a.stored != nil {
+		return a.stored
+	}
+	a.stored = []*memLoc{}
+	seen := map[locKey]bool{}
+	for _, b := range a.fn.Blocks {
+		for _, instr := range b.Instrs {
+			st, ok := instr.(*ssa.Store)
+			if !ok || !a.mem.writes(st) {
+				continue
+			}
+			typ := st.Addr.Type().(*types.Pointer).Elem()
+			if _, ok := phiKind(typ); !ok {
+				continue
+			}
+			t := a.mem.target(st)
+			if len(t.seg) == 0 {
+				continue
+			}
+			f := a.mem.loc(t.base, t.seg, memVer{instr: st}, typ).m
+			if k := (locKey{base: f.base, path: f.path}); !seen[k] {
+				seen[k] = true
+				a.stored = append(a.stored, f)
+			}
+			if len(a.stored) == maxStoredFields {
+				return a.stored
+			}
+		}
+	}
+	return a.stored
 }
 
 // trackedVars returns the variables that go/ssa keeps in memory only

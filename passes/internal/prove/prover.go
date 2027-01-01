@@ -126,6 +126,16 @@ func (f *facts) concat(g facts) {
 	f.ors = append(f.ors, g.ors...)
 }
 
+// mention reports whether a bound or congruence in f, or in one of its
+// alternatives, is about t.
+func (f facts) mention(t term) bool {
+	return slices.ContainsFunc(f.diffs, func(d diff) bool { return d.x == t || d.y == t }) ||
+		slices.ContainsFunc(f.mods, func(c congruence) bool { return c.t == t }) ||
+		slices.ContainsFunc(f.ors, func(alts []facts) bool {
+			return slices.ContainsFunc(alts, func(g facts) bool { return g.mention(t) })
+		})
+}
+
 // shift turns x <= y + c into x.t - y.t <= c - x.k + y.k.
 func shift(c int64, x, y lin) (int64, bool) {
 	c, ok := sub(c, x.k)

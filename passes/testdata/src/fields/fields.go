@@ -221,3 +221,128 @@ func ThroughPlainInterface(v *Vec, r interface{ Read() int }, i int) int {
 	_ = r.Read()
 	return v.At(i) // want `cannot prove At's precondition`
 }
+
+type Opts struct {
+	n, m int
+	name string
+	in   struct{ lo, hi int }
+}
+
+// Each branch stores a field or checked it, so both hold where they meet.
+func Defaults(o Opts) Opts {
+	constrain.Ensures(func(r Opts) bool { return r.n > 0 && r.m >= 4 && len(r.name) > 0 })
+	if o.n <= 0 {
+		o.n = 10
+	}
+	if o.m < 4 {
+		o.m = 4
+	}
+	if o.name == "" {
+		o.name = "x"
+	}
+	return o
+}
+
+func DefaultsPtr(o *Opts) {
+	constrain.Requires(func() bool { return o != nil })
+	constrain.Ensures(func() bool { return o.n > 0 && o.in.hi >= 1 })
+	if o.n <= 0 {
+		o.n = 10
+	}
+	if o.in.hi < 1 {
+		o.in.hi = 1
+		o.in.lo = 0
+	}
+}
+
+func WrongGuard(o Opts) Opts {
+	constrain.Ensures(func(r Opts) bool { return r.n > 0 })
+	if o.n < 0 {
+		o.n = 10
+	}
+	return o // want `cannot prove postcondition r.n > 0`
+}
+
+func OneBranch(o *Opts, b bool) { // want `cannot prove postcondition o.n > 0`
+	constrain.Requires(func() bool { return o != nil && o.n > 0 })
+	constrain.Ensures(func() bool { return o.n > 0 })
+	if b {
+		o.n = 0
+	}
+}
+
+// A store through another pointer may reach the field.
+func OtherBase(o, p *Opts) { // want `cannot prove postcondition o.n > 0`
+	constrain.Requires(func() bool { return o != nil && p != nil })
+	constrain.Ensures(func() bool { return o.n > 0 })
+	o.n = 10
+	p.n = 0
+}
+
+// Storing a struct stores its fields, and storing a field changes the struct.
+func Whole(o *Opts) { // want `cannot prove postcondition o.in.lo == 1`
+	constrain.Requires(func() bool { return o != nil })
+	constrain.Ensures(func() bool { return o.in.lo == 1 })
+	o.in.lo = 1
+	o.in = struct{ lo, hi int }{}
+}
+
+// A base that changes names another struct.
+func Rebased(o, p *Opts) { // want `cannot prove postcondition o.n > 0`
+	constrain.Requires(func() bool { return o != nil && p != nil })
+	constrain.Ensures(func() bool { return o.n > 0 })
+	q := o
+	for range 2 {
+		q.n = 1
+		q.m = 0
+		q = p
+	}
+}
+
+func CallBetween(o *Opts) { // want `cannot prove postcondition o.n > 0`
+	constrain.Requires(func() bool { return o != nil })
+	constrain.Ensures(func() bool { return o.n > 0 })
+	o.n = 1
+	o.reset()
+	o.m = 2
+}
+
+func (o *Opts) reset() { o.n = 0 }
+
+func positive(x int) {
+	constrain.NoWrite()
+	constrain.NoPanic()
+	constrain.Requires(func() bool { return x > 0 })
+}
+
+// Paths that meet in code that never runs don't hide that it never runs.
+func DeadJoin(o *Opts, k int) {
+	constrain.Requires(func() bool { return o != nil && k > 0 })
+	if k <= 0 {
+		if o.n == 0 {
+			o.n = 1
+		}
+		positive(o.m)
+	}
+}
+
+func LoopKeeps(o *Opts, k int) {
+	constrain.Requires(func() bool { return o != nil })
+	constrain.Ensures(func() bool { return o.n >= 1 })
+	o.n = 1
+	for i := 0; i < k; i++ {
+		if o.n < 100 {
+			o.n++
+		}
+		o.m = i
+	}
+}
+
+func LoopBreaks(o *Opts, k int) { // want `cannot prove postcondition o.n >= 1`
+	constrain.Requires(func() bool { return o != nil })
+	constrain.Ensures(func() bool { return o.n >= 1 })
+	o.n = 1
+	for i := 0; i < k; i++ {
+		o.n--
+	}
+}
