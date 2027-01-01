@@ -264,7 +264,7 @@ func (a *analyzer) analyze() []Diag {
 					if i > 0 {
 						also = " together with the preconditions before it"
 					}
-					vacuous = append(vacuous, Diag{a.requiresPos(i), fmt.Sprintf("precondition %s can never hold%s, so no caller can call %s and the checks in it prove nothing", p.Src, also, a.fn.Name())})
+					vacuous = append(vacuous, Diag{RequiresPos(a.fn, i), fmt.Sprintf("precondition %s can never hold%s, so no caller can call %s and the checks in it prove nothing", p.Src, also, a.fn.Name())})
 				}
 			}
 		}
@@ -2074,10 +2074,10 @@ func (a *analyzer) impossible(f facts) bool {
 	return a.everyCase(f, nil, func(facts, *solved) bool { return false })
 }
 
-// requiresPos returns the position of the i-th constrain.Requires call in
+// RequiresPos returns the position of the i-th constrain.Requires call in
 // fn's contract.
-func (a *analyzer) requiresPos(i int) token.Pos {
-	for _, instr := range a.fn.Blocks[0].Instrs {
+func RequiresPos(fn *ssa.Function, i int) token.Pos {
+	for _, instr := range fn.Blocks[0].Instrs {
 		call, ok := instr.(*ssa.Call)
 		if !ok {
 			continue
@@ -2089,7 +2089,7 @@ func (a *analyzer) requiresPos(i int) token.Pos {
 			i--
 		}
 	}
-	return a.fn.Pos()
+	return fn.Pos()
 }
 
 func (a *analyzer) isAssume(fn *ssa.Function) bool {

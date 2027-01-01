@@ -18,6 +18,7 @@ import (
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/analysis/passes/buildssa"
+	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
 	"miren.dev/proof/passes/effects"
@@ -29,6 +30,14 @@ var Analyzer = &analysis.Analyzer{
 	Doc:      "prove Requires at each call, Ensures at each return, that NoPanic functions have no implicit panics, and that NoOverflow functions don't wrap",
 	Requires: []*analysis.Analyzer{contract.Analyzer, buildssa.Analyzer, effects.Infer},
 	Run:      run,
+}
+
+// unneeded asks for a report of each precondition that no check in its
+// function needs.
+var unneeded bool
+
+func init() {
+	Analyzer.Flags.BoolVar(&unneeded, "unneeded", false, "report each Requires that no check in its function needs, since callers must meet it for nothing")
 }
 
 func run(pass *analysis.Pass) (any, error) {
@@ -65,11 +74,46 @@ func run(pass *analysis.Pass) (any, error) {
 		noPanic := c != nil && c.Effects&contract.NoPanic != 0
 		terminates := c != nil && c.Effects&contract.Terminates != 0
 		noOverflow := c != nil && c.Effects&contract.NoOverflow != 0
-		for _, d := range p.Check(fn, own, noPanic, terminates, noOverflow) {
+		diags := p.Check(fn, own, noPanic, terminates, noOverflow)
+		for _, d := range diags {
 			pass.Reportf(d.Pos, "%s", d.Msg)
+		}
+		if unneeded && own != nil {
+			for i, req := range own.Requires {
+				if !needed(p, infs, fn, obj, own, i, diags) {
+					pass.Reportf(prove.RequiresPos(fn, i), "no check in %s needs precondition %s, yet every caller must meet it", fn.Name(), req.Src)
+				}
+			}
 		}
 	}
 	return nil, nil
+}
+
+// needed reports whether fn's i-th precondition does any work: dropping it
+// makes a check in fn fail, or loses a NoPanic or a postcondition that
+// inference found for fn and its callers rely on. diags are fn's findings
+// with every precondition.
+func needed(p *prove.Prover, infs *effects.Inferences, fn *ssa.Function, obj *types.Func, own *contract.Contract, i int, diags []prove.Diag) bool {
+	without := *own
+	without.Requires = slices.Delete(slices.Clone(own.Requires), i, i+1)
+	noPanic := own.Effects&contract.NoPanic != 0
+	if slices.ContainsFunc(p.Check(fn, &without, noPanic, own.Effects&contract.Terminates != 0, own.Effects&contract.NoOverflow != 0), func(d prove.Diag) bool {
+		return !slices.Contains(diags, d)
+	}) {
+		return true
+	}
+	if !noPanic && infs.Effects(obj)&contract.NoPanic != 0 && !p.NoPanic(fn, &without) {
+		return true
+	}
+	if ens := infs.Ensures(fn); len(ens) > 0 {
+		with, wo := p.Holds(fn, own.Requires, ens), p.Holds(fn, without.Requires, ens)
+		for k := range ens {
+			if with[k] && !wo[k] {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 // generics reports each instantiation of a generic function, or of a generic

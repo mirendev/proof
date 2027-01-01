@@ -21,6 +21,14 @@ func Test(t *testing.T) {
 	analysistest.Run(t, dir(), obligations.Analyzer, pkgs...)
 }
 
+func TestUnneeded(t *testing.T) {
+	if err := obligations.Analyzer.Flags.Set("unneeded", "true"); err != nil {
+		t.Fatal(err)
+	}
+	defer obligations.Analyzer.Flags.Set("unneeded", "false")
+	analysistest.Run(t, dir(), obligations.Analyzer, "unneeded")
+}
+
 // TestLimits checks that the prover's limits only weaken it: with more cases
 // split and more passes over loops, every obligation that proved still
 // proves. A limit that made it prove less would mean that dropping facts, or
