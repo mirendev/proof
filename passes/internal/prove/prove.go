@@ -75,8 +75,12 @@ type Diag struct {
 // It also proves that every value fn makes of a refined type meets the
 // type's Where. NoPanic and Holds don't, since inference asks about panics
 // and results, and obligations reports the Where findings.
+//
+// It also reports a Requires or an Assume that can never hold where it is
+// stated, since every check that relies on it then proves nothing.
 func (p *Prover) Check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, noOverflow bool) []Diag {
-	return p.check(fn, own, noPanic, terminates, noOverflow, true)
+	a := &analyzer{Prover: p, fn: fn, own: own, noPanic: noPanic, terminates: terminates, noOverflow: noOverflow, refine: true, vacuity: true, rejected: map[hypKey]bool{}}
+	return a.analyze()
 }
 
 func (p *Prover) check(fn *ssa.Function, own *contract.Contract, noPanic, terminates, noOverflow, refine bool) []Diag {
@@ -119,6 +123,7 @@ type analyzer struct {
 	terminates bool
 	noOverflow bool
 	refine     bool // prove the Where of each refined value fn makes
+	vacuity    bool // report a Requires or Assume that can never hold
 	rejected   map[hypKey]bool
 	// rejectedMods holds the loop congruences that a back edge broke.
 	rejectedMods map[modKey]bool
@@ -226,7 +231,8 @@ func (a *analyzer) analyze() []Diag {
 	if a.own != nil && len(a.own.Ensures) > 0 && (a.fn.Recover != nil || hasDefer(a.fn)) {
 		return []Diag{{a.fn.Pos(), "cannot check Ensures in a function with defer, which may change its results"}}
 	}
-	for {
+	var vacuous []Diag
+	for run := 0; ; run++ {
 		a.global = map[*ssa.BasicBlock]*facts{}
 		a.local = map[*ssa.BasicBlock]facts{}
 		a.bigSpans = map[term]span{}
@@ -236,8 +242,17 @@ func (a *analyzer) analyze() []Diag {
 		a.diags = nil
 		a.failed = nil
 		if a.own != nil {
-			for _, p := range a.own.Requires {
+			for i, p := range a.own.Requires {
 				a.apply(a.at(a.fn.Blocks[0]), p, a.paramSlot, a.mem.entry)
+				// The entry's facts are only the Requires so far, and the
+				// loop hypotheses of later runs don't change them.
+				if run == 0 && a.vacuity && vacuous == nil && a.impossible(*a.at(a.fn.Blocks[0])) {
+					also := ""
+					if i > 0 {
+						also = " together with the preconditions before it"
+					}
+					vacuous = append(vacuous, Diag{a.requiresPos(i), fmt.Sprintf("precondition %s can never hold%s, so no caller can call %s and the checks in it prove nothing", p.Src, also, a.fn.Name())})
+				}
 			}
 		}
 		for _, b := range order {
@@ -252,7 +267,7 @@ func (a *analyzer) analyze() []Diag {
 	}
 	var out []Diag
 	seen := map[Diag]bool{}
-	for _, d := range a.diags {
+	for _, d := range append(vacuous, a.diags...) {
 		if !seen[d] {
 			seen[d] = true
 			out = append(out, d)
@@ -1878,7 +1893,16 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		return
 	}
 	if callee := common.StaticCallee(); callee != nil && a.isAssume(callee) {
+		if !a.vacuity {
+			a.assume(call, local)
+			return
+		}
+		// Code that can't run is left alone: it is often defensive.
+		before := ctx()
 		a.assume(call, local)
+		if asm := a.assumes[common.Pos()]; asm != nil && !a.impossible(before) && a.impossible(ctx()) {
+			a.report(call, "Assume %s contradicts what holds here, so nothing after it is checked", asm.Pred.Src)
+		}
 		return
 	}
 	args := func(s contract.Slot) ssa.Value {
@@ -1945,8 +1969,24 @@ func (a *analyzer) call(ctx func() facts, call ssa.CallInstruction, local *facts
 		}
 		return nil
 	}
+	// Nothing checks a Trusted function's Ensures, so report them where
+	// they make the code after the call impossible.
+	trusted := a.vacuity && c != nil && c.Trusted != "" && len(c.Ensures) > 0
+	var before facts
+	if trusted {
+		before = ctx()
+	}
 	for _, p := range ensures {
 		a.apply(a.at(v.Block()), p, results, a.mem.after(v))
+	}
+	if trusted && !a.impossible(before) && a.impossible(ctx()) {
+		name := common.Value.Name()
+		if common.IsInvoke() {
+			name = common.Method.Name()
+		} else if callee := common.StaticCallee(); callee != nil {
+			name = callee.Name()
+		}
+		a.report(call, "%s is Trusted, and its postconditions can never hold here, so nothing after this call is checked", name)
 	}
 }
 
@@ -1966,6 +2006,29 @@ func (a *analyzer) appended(ctx facts, common *ssa.CallCommon) (int64, bool) {
 		return 0, false
 	}
 	return add(hi, n.k)
+}
+
+// impossible reports whether no case of f can hold.
+func (a *analyzer) impossible(f facts) bool {
+	return a.everyCase(f, nil, func(facts, *solved) bool { return false })
+}
+
+// requiresPos returns the position of the i-th constrain.Requires call in
+// fn's contract.
+func (a *analyzer) requiresPos(i int) token.Pos {
+	for _, instr := range a.fn.Blocks[0].Instrs {
+		call, ok := instr.(*ssa.Call)
+		if !ok {
+			continue
+		}
+		if f := call.Common().StaticCallee(); f != nil && f.Pkg != nil && f.Pkg.Pkg.Path() == "miren.dev/proof/constrain" && f.Name() == "Requires" {
+			if i == 0 {
+				return call.Pos()
+			}
+			i--
+		}
+	}
+	return a.fn.Pos()
 }
 
 func (a *analyzer) isAssume(fn *ssa.Function) bool {
