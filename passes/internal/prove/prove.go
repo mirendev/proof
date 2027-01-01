@@ -122,7 +122,8 @@ type analyzer struct {
 	rejected   map[hypKey]bool
 	// rejectedMods holds the loop congruences that a back edge broke.
 	rejectedMods map[modKey]bool
-	mods         []int64 // what moduli returns, once computed
+	mods         []int64      // what moduli returns, once computed
+	tracked      []*ssa.Alloc // what trackedVars returns, once computed
 	// The bound from the entry edges can be too tight to be inductive, as
 	// i <= len(xs) - 201 is when len(xs) is 200 and i starts at -1. When a
 	// back edge breaks it, the hypothesis is left out for one run, in which
@@ -187,12 +188,12 @@ type modHyp struct {
 }
 
 type modKey struct {
-	phi  *ssa.Phi
+	phi  merge
 	m, r int64
 }
 
 type hypKey struct {
-	phi   *ssa.Phi
+	phi   merge
 	y     term
 	upper bool
 }
@@ -689,6 +690,12 @@ func (a *analyzer) canon(v ssa.Value) ref {
 				continue
 			}
 		case *ssa.UnOp:
+			if alloc, ok := a.isTracked(x.X); ok && x.Op == token.MUL {
+				if r, ok := a.varBefore(alloc, x); ok {
+					return r
+				}
+				return ref{v: v}
+			}
 			if x.Op == token.MUL {
 				if r, ok := a.read(x.X, a.mem.before[x], x.Type()); ok {
 					return r
@@ -1942,15 +1949,8 @@ func phiKind(t types.Type) (contract.AtomKind, bool) {
 }
 
 func (a *analyzer) phis(b *ssa.BasicBlock) {
-	for _, instr := range b.Instrs {
-		phi, ok := instr.(*ssa.Phi)
-		if !ok {
-			break
-		}
-		kind, ok := phiKind(phi.Type())
-		if !ok {
-			continue
-		}
+	for _, phi := range a.merges(b) {
+		kind, _ := phiKind(phi.Type())
 		var entries, backs []int
 		for i, p := range b.Preds {
 			if _, done := a.local[p]; done {
@@ -1962,7 +1962,7 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 		if len(entries) == 0 {
 			continue
 		}
-		p := lin{term{kind, ref{v: phi}}, 0}
+		p := lin{term{kind, a.mergeRef(phi)}, 0}
 		var sides []side
 		for _, y := range a.candidates(b, phi, entries) {
 			for _, upper := range []bool{true, false} {
@@ -2008,16 +2008,20 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 
 // edgeValue returns phi's incoming value along edge i, as a value or a
 // length by phi's kind.
-func (a *analyzer) edgeValue(phi *ssa.Phi, i int) (lin, bool) {
-	if kind, _ := phiKind(phi.Type()); kind != contract.Value {
-		return a.lenOf(phi.Edges[i], kind)
+func (a *analyzer) edgeValue(phi merge, i int) (lin, bool) {
+	r, ok := a.incoming(phi, i)
+	if !ok {
+		return lin{}, false
 	}
-	return a.lin(phi.Edges[i])
+	if kind, _ := phiKind(phi.Type()); kind != contract.Value {
+		return a.lenRef(r, kind)
+	}
+	return a.linRef(r)
 }
 
 // phiCongruences returns the congruences, as (m, r) with a zero term, that
 // phi's value has along every case of every given edge.
-func (a *analyzer) phiCongruences(b *ssa.BasicBlock, phi *ssa.Phi, edges []int) []congruence {
+func (a *analyzer) phiCongruences(b *ssa.BasicBlock, phi merge, edges []int) []congruence {
 	var out []congruence
 	started := false
 	for _, i := range edges {
@@ -2138,20 +2142,13 @@ type side struct {
 // edgeBounds returns, for each side, the loosest of the tightest bounds on
 // phi's incoming values along the given edges, and whether there is one. It
 // solves each case of an edge once for all the sides.
-func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, sides []side) ([]int64, []bool) {
-	kind, _ := phiKind(phi.Type())
+func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi merge, edges []int, sides []side) ([]int64, []bool) {
 	worst := make([]int64, len(sides))
 	found := make([]bool, len(sides))
 	failed := make([]bool, len(sides))
 	for _, i := range edges {
 		pred := b.Preds[i]
-		var v lin
-		var ok bool
-		if kind == contract.Value {
-			v, ok = a.lin(phi.Edges[i])
-		} else {
-			v, ok = a.lenOf(phi.Edges[i], kind)
-		}
+		v, ok := a.edgeValue(phi, i)
 		if !ok {
 			return worst, make([]bool, len(sides))
 		}
@@ -2206,7 +2203,7 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi *ssa.Phi, edges []int, side
 // candidates returns the terms to bound phi against: 0 and every term that
 // exists before b and that the entry edge's facts or the conditions of the
 // branches that b dominates mention.
-func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []term {
+func (a *analyzer) candidates(b *ssa.BasicBlock, phi merge, entries []int) []term {
 	pred := b.Preds[entries[0]]
 	f := a.ctx(pred, a.local[pred])
 	for _, d := range a.fn.Blocks {
@@ -2222,8 +2219,9 @@ func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []
 			diffs = append(diffs, alt.diffs...)
 		}
 	}
+	self := a.mergeRef(phi)
 	addTerm := func(t term) {
-		if seen[t] || t.r == (ref{v: phi}) {
+		if seen[t] || t.r == self {
 			return
 		}
 		seen[t] = true
@@ -2231,23 +2229,9 @@ func (a *analyzer) candidates(b *ssa.BasicBlock, phi *ssa.Phi, entries []int) []
 			out = append(out, t)
 		}
 	}
-	for _, instr := range b.Instrs {
-		p, ok := instr.(*ssa.Phi)
-		if !ok {
-			break
-		}
-		kind, ok := phiKind(p.Type())
-		if !ok {
-			continue
-		}
+	for _, p := range a.merges(b) {
 		for _, e := range entries {
-			var v lin
-			if kind == contract.Value {
-				v, ok = a.lin(p.Edges[e])
-			} else {
-				v, ok = a.lenOf(p.Edges[e], kind)
-			}
-			if ok {
+			if v, ok := a.edgeValue(p, e); ok {
 				addTerm(v.t)
 			}
 		}
@@ -2284,8 +2268,8 @@ func (a *analyzer) exists(r ref, b *ssa.BasicBlock) bool {
 // all held.
 func (a *analyzer) validate() bool {
 	// A phi's hypotheses share its back edges, so check them together.
-	var phis []*ssa.Phi
-	byPhi := map[*ssa.Phi][]hyp{}
+	var phis []merge
+	byPhi := map[merge][]hyp{}
 	for _, h := range a.hyps {
 		if byPhi[h.key.phi] == nil {
 			phis = append(phis, h.key.phi)
@@ -2398,16 +2382,9 @@ func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
 	if a.rangeLoopEnds(h) {
 		return true
 	}
-	for _, instr := range h.Instrs {
-		phi, ok := instr.(*ssa.Phi)
-		if !ok {
-			break
-		}
-		kind, ok := phiKind(phi.Type())
-		if !ok {
-			continue
-		}
-		p := lin{term{kind, ref{v: phi}}, 0}
+	for _, phi := range a.merges(h) {
+		kind, _ := phiKind(phi.Type())
+		p := lin{term{kind, a.mergeRef(phi)}, 0}
 		dirs := []bool{false}
 		if kind == contract.Value {
 			dirs = []bool{true, false}
@@ -2430,20 +2407,14 @@ func (a *analyzer) loopEnds(h *ssa.BasicBlock, backs []int) bool {
 
 // everyBack reports whether ok holds along every back edge into h, in every
 // case of the facts there, given the value that phi takes along the edge.
-func (a *analyzer) everyBack(h *ssa.BasicBlock, phi *ssa.Phi, kind contract.AtomKind, backs []int, ok func(s *solved, next lin) bool) bool {
+func (a *analyzer) everyBack(h *ssa.BasicBlock, phi merge, kind contract.AtomKind, backs []int, ok func(s *solved, next lin) bool) bool {
 	for _, i := range backs {
 		pred := h.Preds[i]
-		var next lin
-		var isLin bool
-		if kind == contract.Value {
-			next, isLin = a.lin(phi.Edges[i])
-		} else {
-			next, isLin = a.lenOf(phi.Edges[i], kind)
-		}
+		next, isLin := a.edgeValue(phi, i)
 		if !isLin {
 			return false
 		}
-		terms := []term{{kind, ref{v: phi}}, next.t}
+		terms := []term{{kind, a.mergeRef(phi)}, next.t}
 		if !a.everyCase(a.edge(pred, h), terms, func(_ facts, s *solved) bool { return ok(s, next) }) {
 			return false
 		}

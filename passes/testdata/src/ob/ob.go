@@ -789,3 +789,76 @@ func BuildIndexOff(n uint64, ids [][32]byte) byte {
 	}
 	return indexed(index) // want `cannot prove indexed's precondition`
 }
+
+// A loop may step the variable that a Requires captures: go/ssa keeps it in
+// memory, and the prover merges its values at the loop header as a phi's.
+func piecesInPlace(slots []byte) int {
+	constrain.Requires(func() bool { return len(slots)%32 == 0 })
+	constrain.NoPanic()
+	constrain.Terminates()
+	n := 0
+	for len(slots) > 0 {
+		id := [32]byte(slots)
+		n += int(id[0])
+		slots = slots[32:]
+	}
+	return n
+}
+
+func piecesInPlaceHalf(slots []byte) int { // want `NoPanic: cannot prove the slice is long enough to convert`
+	constrain.Requires(func() bool { return len(slots)%32 == 0 })
+	constrain.NoPanic()
+	n := 0
+	for len(slots) > 0 {
+		id := [32]byte(slots)
+		n += int(id[0])
+		slots = slots[16:]
+	}
+	return n
+}
+
+func countDown(n int) int {
+	constrain.Requires(func() bool { return 0 <= n && n <= 8 })
+	constrain.NoPanic()
+	constrain.Terminates()
+	var xs [8]int
+	s := 0
+	for n > 0 {
+		n--
+		s += xs[n]
+	}
+	return s
+}
+
+func countUp(n int) int {
+	constrain.Requires(func() bool { return 0 <= n && n <= 8 })
+	constrain.NoPanic()
+	var xs [8]int
+	s := 0
+	for n < 100 {
+		s += xs[n] // want `NoPanic: cannot prove the index is in range`
+		n++
+	}
+	return s
+}
+
+// A store on one branch merges with the value from the other.
+func branchy(i int, wide bool) int {
+	constrain.Requires(func() bool { return 0 <= i && i < 4 })
+	constrain.NoPanic()
+	var xs [8]int
+	if wide {
+		i += 4
+	}
+	return xs[i]
+}
+
+func branchyWrong(i int, wide bool) int {
+	constrain.Requires(func() bool { return 0 <= i && i < 4 })
+	constrain.NoPanic()
+	var xs [8]int
+	if wide {
+		i += 5
+	}
+	return xs[i] // want `NoPanic: cannot prove the index is in range`
+}
