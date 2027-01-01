@@ -25,6 +25,7 @@ import (
 	"slices"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/analysis/passes/buildssa"
 	"golang.org/x/tools/go/ssa"
 
 	"miren.dev/proof/passes/contract"
@@ -37,6 +38,8 @@ type Prover struct {
 	cres    *contract.Result
 	assumes map[token.Pos]*contract.Assumption
 	inf     Inferred
+	globals map[*ssa.Global]*globalConst
+	initFn  *ssa.Function
 }
 
 // Inferred is what inference says about callees, which this package can't
@@ -57,7 +60,11 @@ func New(pass *analysis.Pass, cres *contract.Result, inf Inferred) *Prover {
 	for call, a := range cres.Assumes {
 		assumes[call.Lparen] = a
 	}
-	return &Prover{pass: pass, cres: cres, assumes: assumes, inf: inf}
+	p := &Prover{pass: pass, cres: cres, assumes: assumes, inf: inf}
+	if ssaRes, ok := pass.ResultOf[buildssa.Analyzer].(*buildssa.SSA); ok {
+		p.initGlobals(ssaRes)
+	}
+	return p
 }
 
 // A Diag is an obligation that the prover couldn't prove.
@@ -782,6 +789,9 @@ func (a *analyzer) linRef(r ref) (lin, bool) {
 		}
 		return l.plus(r.m.off)
 	}
+	if n, ok := a.globalInt(r); ok {
+		return lin{zero, n}, true
+	}
 	switch v := r.v.(type) {
 	case *ssa.Const:
 		if v.Value == nil {
@@ -831,6 +841,9 @@ func (a *analyzer) lenRef(r ref, kind contract.AtomKind) (lin, bool) {
 	if conv, ok := r.v.(*ssa.Convert); ok && kind == contract.Len && bytesOrString(conv.X.Type()) && bytesOrString(conv.Type()) {
 		// Converting between string and []byte copies the bytes.
 		return a.lenOf(conv.X, contract.Len)
+	}
+	if n, ok := a.globalLen(r, kind); ok {
+		return lin{zero, n}, true
 	}
 	c, isConst := r.v.(*ssa.Const)
 	switch t := t.(type) {
@@ -2253,6 +2266,9 @@ func (a *analyzer) exists(r ref, b *ssa.BasicBlock) bool {
 		case m.ver.instr != nil && !strictly(m.ver.instr.Block()):
 			return false
 		case m.ver.block != nil && !strictly(m.ver.block):
+			return false
+		}
+		if m.idx != (ref{}) && !a.exists(m.idx, b) {
 			return false
 		}
 		return a.exists(m.base, b)
