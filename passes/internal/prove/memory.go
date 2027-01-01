@@ -4,6 +4,7 @@ import (
 	"fmt"
 	"go/token"
 	"go/types"
+	"slices"
 	"strings"
 
 	"golang.org/x/tools/go/ssa"
@@ -33,7 +34,9 @@ func (r ref) typ() types.Type {
 //
 // Two reads of the same path in the same state see the same value, so facts
 // learned from one read hold for the other. Any write that might reach the path,
-// a call, or a channel operation starts a new state.
+// a call, or a channel operation starts a new state. A store to another field of
+// the same base can't reach the path, so a read after it is named by the state
+// before it, and so is a read after paths meet that all leave the path alone.
 type memLoc struct {
 	base ref
 	path string // field indices, such as "0.2"
@@ -73,6 +76,19 @@ type memory struct {
 	isPred func(*ssa.Function) bool
 	// noWrite reports whether a call's callee promises NoWrite.
 	noWrite func(*ssa.CallCommon) bool
+	// canon names the base that a store's address starts from, and exists
+	// reports whether a base has one value throughout a block. targets
+	// caches where each store writes, and origin what unwritten returns.
+	canon   func(ssa.Value) ref
+	exists  func(ref, *ssa.BasicBlock) bool
+	targets map[*ssa.Store]target
+	origin  map[locKey]memVer
+}
+
+// A target is the field path from base that a store writes.
+type target struct {
+	base ref
+	seg  []int
 }
 
 type indexKey struct {
@@ -89,6 +105,117 @@ func (m *memory) after(instr ssa.Instruction) memVer {
 	return m.before[instr]
 }
 
+// target returns where a store writes. Naming the base may step back around a
+// loop to the same store, which until then may write anywhere.
+func (m *memory) target(st *ssa.Store) target {
+	if t, ok := m.targets[st]; ok {
+		return t
+	}
+	if m.targets == nil {
+		m.targets = map[*ssa.Store]target{}
+	}
+	m.targets[st] = target{}
+	addr, seg := fieldPath(st.Addr)
+	t := target{m.canon(addr), seg}
+	m.targets[st] = t
+	return t
+}
+
+// fieldPath splits an address into the one it starts from and the fields it
+// selects from there.
+func fieldPath(addr ssa.Value) (ssa.Value, []int) {
+	var seg []int
+	for {
+		fa, ok := addr.(*ssa.FieldAddr)
+		if !ok {
+			slices.Reverse(seg)
+			return addr, seg
+		}
+		seg = append(seg, fa.Field)
+		addr = fa.X
+	}
+}
+
+// apart reports whether two paths from the same base select memory that
+// doesn't overlap: they part at some field, and neither contains the other.
+func apart(x, y []int) bool {
+	for i := range min(len(x), len(y)) {
+		if x[i] != y[i] {
+			return true
+		}
+	}
+	return false
+}
+
+// unwritten returns the earliest state from which no store to the path from
+// base leads to ver, so that the path reads the same value in both. It steps
+// back over stores to other fields of the same base, and over a block where
+// paths meet when the field has one value along all of them.
+func (m *memory) unwritten(base ref, seg []int, ver memVer) memVer {
+	if len(seg) == 0 || ver == immutable {
+		return ver
+	}
+	k := locKey{base, pathString(seg), ver}
+	if v, ok := m.origin[k]; ok {
+		if v == ver {
+			return ver // the earliest, or being found further up the stack
+		}
+		return m.unwritten(base, seg, v)
+	}
+	if m.origin == nil {
+		m.origin = map[locKey]memVer{}
+	}
+	m.origin[k] = ver
+	from := ver
+	if st, ok := ver.instr.(*ssa.Store); ok {
+		if t := m.target(st); t.base == base && apart(t.seg, seg) {
+			from = m.unwritten(base, seg, m.before[st])
+		}
+	} else if b := ver.block; b != nil && len(b.Preds) > 0 && m.exists(base, b) {
+		from = m.meet(base, seg, ver)
+	}
+	m.origin[k] = from
+	return from
+}
+
+// meet returns the one state that the path from base has in every
+// predecessor of ver's block, or ver. A loop that doesn't store the path
+// brings ver itself back to its header, which adds no other value.
+func (m *memory) meet(base ref, seg []int, ver memVer) memVer {
+	from := ver
+	for _, p := range ver.block.Preds {
+		end, ok := m.atEnd(p)
+		if !ok {
+			return ver
+		}
+		switch v := m.unwritten(base, seg, end); {
+		case v == ver || v == from:
+		case from == ver:
+			from = v
+		default:
+			return ver
+		}
+	}
+	return from
+}
+
+// atEnd returns the state at the end of b, if code can reach b.
+func (m *memory) atEnd(b *ssa.BasicBlock) (memVer, bool) {
+	last := b.Instrs[len(b.Instrs)-1]
+	if _, ok := m.before[last]; !ok {
+		return memVer{}, false
+	}
+	return m.after(last), true
+}
+
+func pathString(seg []int) string {
+	var path []string
+	for _, i := range seg {
+		path = append(path, fmt.Sprint(i))
+	}
+	return strings.Join(path, ".")
+}
+
 func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 	if len(seg) == 0 && ver == immutable {
 		return base
@@ -103,11 +230,8 @@ func (m *memory) loc(base ref, seg []int, ver memVer, typ types.Type) ref {
 			return m.loc(b.base, append(append([]int{}, b.seg...), seg...), b.ver, typ)
 		}
 	}
-	var path []string
-	for _, i := range seg {
-		path = append(path, fmt.Sprint(i))
-	}
-	k := locKey{base, strings.Join(path, "."), ver}
+	ver = m.unwritten(base, seg, ver)
+	k := locKey{base, pathString(seg), ver}
 	l := m.locs[k]
 	if l == nil {
 		l = &memLoc{base: base, path: k.path, seg: seg, ver: ver, typ: typ}

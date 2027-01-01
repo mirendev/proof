@@ -124,6 +124,7 @@ type analyzer struct {
 	rejectedMods map[modKey]bool
 	mods         []int64      // what moduli returns, once computed
 	tracked      []*ssa.Alloc // what trackedVars returns, once computed
+	stored       []*memLoc    // what storedFields returns, once computed
 	// The bound from the entry edges can be too tight to be inductive, as
 	// i <= len(xs) - 201 is when len(xs) is 200 and i starts at -1. When a
 	// back edge breaks it, the hypothesis is left out for one run, in which
@@ -218,8 +219,10 @@ func (a *analyzer) analyze() []Diag {
 		}
 		return false
 	})
+	a.mem.canon, a.mem.exists = a.canon, a.exists
 	a.frozenVars = map[*ssa.Alloc]ssa.Value{}
 	a.number(order)
+	a.mem.targets, a.mem.origin = nil, nil // named before number was done
 	if a.own != nil && len(a.own.Ensures) > 0 && (a.fn.Recover != nil || hasDefer(a.fn)) {
 		return []Diag{{a.fn.Pos(), "cannot check Ensures in a function with defer, which may change its results"}}
 	}
@@ -725,15 +728,7 @@ func (a *analyzer) canon(v ssa.Value) ref {
 // memory. Stores to other local variables don't start memory states, so reads
 // of those have no name beyond the load itself, and read returns false.
 func (a *analyzer) read(addr ssa.Value, ver memVer, typ types.Type) (ref, bool) {
-	var seg []int
-	for {
-		fa, ok := addr.(*ssa.FieldAddr)
-		if !ok {
-			break
-		}
-		seg = append([]int{fa.Field}, seg...)
-		addr = fa.X
-	}
+	addr, seg := fieldPath(addr)
 	if alloc, ok := addr.(*ssa.Alloc); ok {
 		if v := a.frozen(alloc); v != nil {
 			return a.mem.loc(a.canon(v), seg, immutable, typ), true
@@ -1959,7 +1954,7 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 				backs = append(backs, i)
 			}
 		}
-		if len(entries) == 0 {
+		if len(entries) == 0 || phi.field != nil && !a.bounded(b, phi, entries) {
 			continue
 		}
 		p := lin{term{kind, a.mergeRef(phi)}, 0}
@@ -1977,6 +1972,11 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 				continue
 			}
 			key, c := hypKey{phi, sd.y, sd.upper}, cs[j]
+			if phi.field != nil && c == math.MinInt64 {
+				// No edge can be taken, which the facts at hand show. This
+				// bound would overflow in the solver and hide that.
+				continue
+			}
 			if len(backs) > 0 && a.probing[key] {
 				a.probes = append(a.probes, hyp{key: key, c: c, backs: backs})
 				continue
@@ -2004,6 +2004,21 @@ func (a *analyzer) phis(b *ssa.BasicBlock) {
 			}
 		}
 	}
+}
+
+// bounded reports whether something is known about phi's value along every
+// given edge, without which no bound can hold for phi and solving is wasted.
+func (a *analyzer) bounded(b *ssa.BasicBlock, phi merge, edges []int) bool {
+	for _, i := range edges {
+		v, ok := a.edgeValue(phi, i)
+		if !ok {
+			return false
+		}
+		if v.t != zero && !a.edge(b.Preds[i], b).mention(v.t) {
+			return false
+		}
+	}
+	return true
 }
 
 // edgeValue returns phi's incoming value along edge i, as a value or a
@@ -2202,23 +2217,12 @@ func (a *analyzer) edgeBounds(b *ssa.BasicBlock, phi merge, edges []int, sides [
 
 // candidates returns the terms to bound phi against: 0 and every term that
 // exists before b and that the entry edge's facts or the conditions of the
-// branches that b dominates mention.
+// branches that b dominates mention. A field is bounded only against 0 and its
+// own incoming values, since code that stores fields in loops would otherwise
+// relate each of them to every other term.
 func (a *analyzer) candidates(b *ssa.BasicBlock, phi merge, entries []int) []term {
-	pred := b.Preds[entries[0]]
-	f := a.ctx(pred, a.local[pred])
-	for _, d := range a.fn.Blocks {
-		if br, ok := d.Instrs[len(d.Instrs)-1].(*ssa.If); ok && b.Dominates(d) {
-			a.cond(&f, br.Cond, true)
-		}
-	}
 	seen := map[term]bool{zero: true}
 	out := []term{zero}
-	diffs := f.diffs
-	for _, or := range f.ors {
-		for _, alt := range or {
-			diffs = append(diffs, alt.diffs...)
-		}
-	}
 	self := a.mergeRef(phi)
 	addTerm := func(t term) {
 		if seen[t] || t.r == self {
@@ -2229,11 +2233,33 @@ func (a *analyzer) candidates(b *ssa.BasicBlock, phi merge, entries []int) []ter
 			out = append(out, t)
 		}
 	}
-	for _, p := range a.merges(b) {
+	addIncoming := func(p merge) {
 		for _, e := range entries {
 			if v, ok := a.edgeValue(p, e); ok {
 				addTerm(v.t)
 			}
+		}
+	}
+	if phi.field != nil {
+		addIncoming(phi)
+		return out
+	}
+	pred := b.Preds[entries[0]]
+	f := a.ctx(pred, a.local[pred])
+	for _, d := range a.fn.Blocks {
+		if br, ok := d.Instrs[len(d.Instrs)-1].(*ssa.If); ok && b.Dominates(d) {
+			a.cond(&f, br.Cond, true)
+		}
+	}
+	diffs := f.diffs
+	for _, or := range f.ors {
+		for _, alt := range or {
+			diffs = append(diffs, alt.diffs...)
+		}
+	}
+	for _, p := range a.merges(b) {
+		if p.field == nil {
+			addIncoming(p)
 		}
 	}
 	for _, d := range diffs {
