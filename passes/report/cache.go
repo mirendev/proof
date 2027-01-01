@@ -4,7 +4,6 @@ import (
 	"bytes"
 	"cmp"
 	"crypto/sha256"
-	"encoding/binary"
 	"encoding/gob"
 	"encoding/hex"
 	"fmt"
@@ -12,13 +11,11 @@ import (
 	"go/parser"
 	"go/token"
 	"go/types"
-	"hash"
 	"io"
 	"os"
 	"path/filepath"
 	"reflect"
 	"slices"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -31,12 +28,7 @@ import (
 	"miren.dev/proof/passes/contract"
 )
 
-const (
-	cacheFormatVersion = "proofreport-cache-v1"
-	cacheMtimeInterval = time.Hour
-	cacheTrimInterval  = 24 * time.Hour
-	cacheTrimLimit     = 5 * 24 * time.Hour
-)
+const cacheFormatVersion = "proofreport-cache-v2"
 
 type cachedFact struct {
 	Analyzer string
@@ -45,11 +37,6 @@ type cachedFact struct {
 }
 
 type cachedItem struct {
-	Key  string
-	Item Item
-}
-
-type trustedItem struct {
 	Key      string
 	Item     Item
 	Exported bool
@@ -60,10 +47,10 @@ type diskEntry struct {
 	FactsHash   [32]byte
 	FactsBytes  []byte
 	HasRoot     bool
-	Root        Report        // non-deduped sections for root packages only
-	Trusted     []trustedItem // this package's own Trusted functions
-	Refinements []cachedItem  // this package's own Where refinements
-	Problems    []Item        // non-empty constrain bodies
+	Root        Report       // non-deduped sections for root packages only
+	Trusted     []cachedItem // this package's own Trusted functions
+	Refinements []cachedItem // this package's own Where refinements
+	Problems    []Item       // non-empty constrain bodies
 }
 
 type depEdge struct {
@@ -118,13 +105,12 @@ func openDiskCache() *diskCache {
 		return nil
 	}
 
-	h := sha256.New()
-	writeStr(h, cacheFormatVersion)
-	h.Write(exeHashVal[:])
-	writeStr(h, contract.Checked)
+	var probe string
 	if f := contract.Analyzer.Flags.Lookup("probe"); f != nil {
-		writeStr(h, f.Value.String())
+		probe = f.Value.String()
 	}
+	h := sha256.New()
+	fmt.Fprintf(h, "%s %x %q %q\n", cacheFormatVersion, exeHashVal, contract.Checked, probe)
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
 	return &diskCache{dir: filepath.Join(dir, "proofreport"), toolSum: sum}
@@ -134,10 +120,8 @@ func (c *diskCache) key(srcHash [32]byte, edges []depEdge, pkgKey [][32]byte) ([
 	h := sha256.New()
 	h.Write(c.toolSum[:])
 	h.Write(srcHash[:])
-	writeInt64(h, int64(len(edges)))
 	for _, e := range edges {
-		writeStr(h, e.importKey)
-		h.Write(pkgKey[e.depID][:])
+		fmt.Fprintf(h, "imp %q %x\n", e.importKey, pkgKey[e.depID])
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
@@ -161,10 +145,9 @@ func (c *diskCache) get(key string) (*diskEntry, bool) {
 	if sha256.Sum256(entry.FactsBytes) != entry.FactsHash {
 		return nil, false
 	}
-	if info, err := os.Stat(p); err == nil {
-		if now := time.Now(); now.Sub(info.ModTime()) >= cacheMtimeInterval {
-			_ = os.Chtimes(p, now, now)
-		}
+	if info, err := os.Stat(p); err == nil && time.Since(info.ModTime()) >= time.Hour {
+		now := time.Now()
+		_ = os.Chtimes(p, now, now)
 	}
 	return &entry, true
 }
@@ -174,48 +157,7 @@ func (c *diskCache) put(key string, entry *diskEntry) {
 	if err := gob.NewEncoder(&buf).Encode(entry); err != nil {
 		return
 	}
-	writeAtomic(c.path(key), buf.Bytes())
-}
-
-// trim deletes cache entries older than cacheTrimLimit at most once per day,
-// matching Go's build cache policy since go clean -cache ignores proofreport/.
-func (c *diskCache) trim(now time.Time) {
-	trimFile := filepath.Join(c.dir, "trim.txt")
-	if data, err := os.ReadFile(trimFile); err == nil {
-		if sec, err := strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64); err == nil {
-			if d := now.Sub(time.Unix(sec, 0)); d < cacheTrimInterval && d > -cacheMtimeInterval {
-				return
-			}
-		}
-	}
-	writeAtomic(trimFile, []byte(strconv.FormatInt(now.Unix(), 10)))
-
-	cutoff := now.Add(-cacheTrimLimit - cacheMtimeInterval)
-	subdirs, err := os.ReadDir(c.dir)
-	if err != nil {
-		return
-	}
-	for _, sd := range subdirs {
-		if !sd.IsDir() || len(sd.Name()) != 2 {
-			continue
-		}
-		subpath := filepath.Join(c.dir, sd.Name())
-		files, err := os.ReadDir(subpath)
-		if err != nil {
-			continue
-		}
-		for _, f := range files {
-			if f.IsDir() {
-				continue
-			}
-			if info, err := f.Info(); err == nil && info.ModTime().Before(cutoff) {
-				_ = os.Remove(filepath.Join(subpath, f.Name()))
-			}
-		}
-	}
-}
-
-func writeAtomic(dst string, data []byte) {
+	dst := c.path(key)
 	dir := filepath.Dir(dst)
 	if err := os.MkdirAll(dir, 0o755); err != nil {
 		return
@@ -225,17 +167,39 @@ func writeAtomic(dst string, data []byte) {
 		return
 	}
 	tmpName := tmp.Name()
-	if _, err := tmp.Write(data); err != nil {
+	defer func() {
+		if tmpName != "" {
+			_ = os.Remove(tmpName)
+		}
+	}()
+	if _, err := tmp.Write(buf.Bytes()); err != nil {
 		tmp.Close()
-		os.Remove(tmpName)
 		return
 	}
 	if err := tmp.Close(); err != nil {
-		os.Remove(tmpName)
 		return
 	}
-	if err := os.Rename(tmpName, dst); err != nil {
-		os.Remove(tmpName)
+	if os.Rename(tmpName, dst) == nil {
+		tmpName = ""
+	}
+}
+
+// trim deletes cache entries older than 5 days at most once per day, matching
+// Go's build cache policy since go clean -cache ignores proofreport/.
+func (c *diskCache) trim() {
+	stamp := filepath.Join(c.dir, "trim")
+	if info, err := os.Stat(stamp); err == nil && time.Since(info.ModTime()) < 24*time.Hour {
+		return
+	}
+	_ = os.MkdirAll(c.dir, 0o755)
+	_ = os.WriteFile(stamp, []byte("1"), 0o644)
+
+	cutoff := time.Now().Add(-5 * 24 * time.Hour)
+	matches, _ := filepath.Glob(filepath.Join(c.dir, "??", "*"))
+	for _, p := range matches {
+		if info, err := os.Stat(p); err == nil && !info.IsDir() && info.ModTime().Before(cutoff) {
+			_ = os.Remove(p)
+		}
 	}
 }
 
@@ -246,24 +210,12 @@ func hashFile(path string) ([32]byte, bool) {
 	}
 	defer f.Close()
 	h := sha256.New()
-	var buf [32 * 1024]byte
-	if _, err := io.CopyBuffer(h, f, buf[:]); err != nil {
+	if _, err := io.Copy(h, f); err != nil {
 		return [32]byte{}, false
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
 	return sum, true
-}
-
-func writeStr(h hash.Hash, s string) {
-	writeInt64(h, int64(len(s)))
-	io.WriteString(h, s)
-}
-
-func writeInt64(h hash.Hash, v int64) {
-	var b [8]byte
-	binary.LittleEndian.PutUint64(b[:], uint64(v))
-	h.Write(b[:])
 }
 
 // packageHash hashes a package's identity, build settings, and compiled Go files.
@@ -276,35 +228,27 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 	if p.PkgPath == "unsafe" {
 		return sha256.Sum256([]byte("unsafe")), true
 	}
-	h := sha256.New()
-	writeStr(h, p.ID)
-	writeStr(h, p.PkgPath)
-	writeStr(h, p.Name)
+	var goVer string
 	if p.Module != nil {
-		writeStr(h, p.Module.GoVersion)
-	} else {
-		writeStr(h, "")
+		goVer = p.Module.GoVersion
 	}
+	h := sha256.New()
+	fmt.Fprintf(h, "pkg %q %q %q %q\n", p.ID, p.PkgPath, p.Name, goVer)
 	if p.TypesSizes != nil {
-		writeInt64(h, p.TypesSizes.Sizeof(types.Typ[types.Int]))
-		writeInt64(h, p.TypesSizes.Alignof(types.Typ[types.Int64]))
+		fmt.Fprintf(h, "sizes %d %d\n", p.TypesSizes.Sizeof(types.Typ[types.Int]), p.TypesSizes.Alignof(types.Typ[types.Int64]))
 	}
-	writeInt64(h, int64(len(p.CompiledGoFiles)))
 	for _, f := range p.CompiledGoFiles {
 		fh, ok := hashFile(f)
 		if !ok {
 			return [32]byte{}, false
 		}
-		writeStr(h, f)
-		h.Write(fh[:])
+		fmt.Fprintf(h, "file %q %x\n", f, fh)
 	}
-	writeInt64(h, int64(len(p.OtherFiles)))
 	for _, f := range p.OtherFiles {
-		writeStr(h, f)
+		fmt.Fprintf(h, "other %q\n", f)
 	}
-	writeInt64(h, int64(len(p.IgnoredFiles)))
 	for _, f := range p.IgnoredFiles {
-		writeStr(h, f)
+		fmt.Fprintf(h, "ignored %q\n", f)
 	}
 	var sum [32]byte
 	copy(sum[:], h.Sum(nil))
@@ -353,6 +297,10 @@ func decodeFacts(factsBytes []byte, tpkg *types.Package, analyzerByName map[stri
 		out[ai][objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
 	}
 	return out
+}
+
+func compareCachedItems(a, b cachedItem) int {
+	return cmp.Or(cmp.Compare(a.Key, b.Key), compareItems(a.Item, b.Item))
 }
 
 type importerFunc func(path string) (*types.Package, error)

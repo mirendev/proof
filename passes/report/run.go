@@ -12,7 +12,6 @@ import (
 	"slices"
 	"sync"
 	"sync/atomic"
-	"time"
 
 	"golang.org/x/tools/go/analysis"
 	"golang.org/x/tools/go/packages"
@@ -53,7 +52,7 @@ func runReport(pkgs []*packages.Package) (*Report, runStats, error) {
 		return nil, runStats{}, err
 	}
 	if rn.cache != nil {
-		rn.cache.trim(time.Now())
+		rn.cache.trim()
 	}
 	return rn.assemble(), runStats{
 		cacheHits:   rn.hits.Load(),
@@ -608,7 +607,7 @@ func (r *runner) extractEntry(id int, u *pkgUnit, results map[*analysis.Analyzer
 			if ct.Trusted == "" || fn.Pkg() != u.pkg {
 				continue
 			}
-			entry.Trusted = append(entry.Trusted, trustedItem{
+			entry.Trusted = append(entry.Trusted, cachedItem{
 				Key:      fn.FullName(),
 				Item:     Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)},
 				Exported: fn.Exported(),
@@ -625,12 +624,8 @@ func (r *runner) extractEntry(id int, u *pkgUnit, results map[*analysis.Analyzer
 				Item: Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src},
 			})
 		}
-		slices.SortFunc(entry.Trusted, func(a, b trustedItem) int {
-			return cmp.Or(cmp.Compare(a.Key, b.Key), compareItems(a.Item, b.Item))
-		})
-		slices.SortFunc(entry.Refinements, func(a, b cachedItem) int {
-			return cmp.Or(cmp.Compare(a.Key, b.Key), compareItems(a.Item, b.Item))
-		})
+		slices.SortFunc(entry.Trusted, compareCachedItems)
+		slices.SortFunc(entry.Refinements, compareCachedItems)
 	}
 	if r.isRoot[id] {
 		localCol := collector{ownOnly: true}

@@ -269,7 +269,7 @@ func Run(x int) int {
 	cacheRoot := filepath.Join(gocache, "proofreport")
 	corrupted := 0
 	err = filepath.WalkDir(cacheRoot, func(path string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Base(path) == "trim.txt" {
+		if err != nil || d.IsDir() || filepath.Base(path) == "trim" {
 			return err
 		}
 		corrupted++
@@ -301,9 +301,9 @@ func Run(x int) int {
 	if err := os.Chtimes(c.path(staleKey), staleTime, staleTime); err != nil {
 		t.Fatal(err)
 	}
-	// Reset trim.txt so trim runs immediately.
-	_ = os.Remove(filepath.Join(c.dir, "trim.txt"))
-	c.trim(now)
+	// Reset trim marker so trim runs immediately.
+	_ = os.Remove(filepath.Join(c.dir, "trim"))
+	c.trim()
 	if _, err := os.Stat(c.path(staleKey)); !os.IsNotExist(err) {
 		t.Fatalf("stale cache entry was not trimmed: err=%v", err)
 	}
