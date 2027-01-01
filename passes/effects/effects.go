@@ -1656,8 +1656,11 @@ func stdArgsLack(res *Result, cres *contract.Result, obj *types.Func, common *ss
 	}
 	if table&contract.NoPanic != 0 && lack&contract.NoPanic == 0 && contract.StdCompares(obj) && len(common.Args) > 0 {
 		elem := types.Type(nil)
-		if s, ok := common.Args[0].Type().Underlying().(*types.Slice); ok {
-			elem = s.Elem()
+		switch t := common.Args[0].Type().Underlying().(type) {
+		case *types.Slice:
+			elem = t.Elem()
+		case *types.Map:
+			elem = t.Elem()
 		}
 		if elem == nil || !strictlyComparable(elem) {
 			rep(contract.NoPanic, pos, "%s: %s compares elements with ==, which panics on an interface holding an uncomparable value", contract.NoPanic, obj.FullName())

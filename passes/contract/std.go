@@ -181,9 +181,7 @@ var stdTable = map[string]stdEntry{
 	"unicode/utf8.RuneCount":              {search, []string{"0 <= res && res <= len(p)"}},
 	"unicode/utf8.ValidString":            {search, nil},
 
-	// Comparing interface values can panic, and the funcs passed can do
-	// anything, so these promise values only.
-	"maps.Equal":          {NoBlock | NoWrite | Terminates | NoAlloc, nil},
+	// The funcs passed can do anything, so these promise values only.
 	"slices.IndexFunc":    {0, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.BinarySearch": {0, []string{"0 <= res0 && res0 <= len(x)"}},
 	// SortFunc keeps these only when cmp does too, and the ones that
@@ -194,21 +192,24 @@ var stdTable = map[string]stdEntry{
 	"slices.Contains": {search | NoAlloc, nil},
 	"slices.Index":    {search | NoAlloc, []string{"res == -1 || 0 <= res && res < len(s)"}},
 	"slices.Equal":    {search | NoAlloc, nil},
+	"maps.Equal":      {search | NoAlloc, nil},
 }
 
 // stdCompares lists generic functions in stdTable that compare the elements
-// of their first argument, a slice, with ==, which panics on interfaces
-// holding values of an uncomparable type. Their NoPanic holds only for
-// element types without interfaces.
+// of their first argument, a slice or the values of a map, with ==, which
+// panics on interfaces holding values of an uncomparable type. Their NoPanic
+// holds only for element types without interfaces. A map's keys are already
+// hashed, so looking them up again can't panic.
 var stdCompares = map[string]bool{
 	"slices.Compact":  true,
 	"slices.Contains": true,
 	"slices.Index":    true,
 	"slices.Equal":    true,
+	"maps.Equal":      true,
 }
 
 // StdCompares reports whether fn is in the table of functions that compare
-// the elements of their first argument with ==.
+// the elements or map values of their first argument with ==.
 func StdCompares(fn *types.Func) bool {
 	return stdCompares[fn.Origin().FullName()]
 }

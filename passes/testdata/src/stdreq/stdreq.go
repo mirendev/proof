@@ -5,6 +5,7 @@ package stdreq
 import (
 	"bytes"
 	"encoding/binary"
+	"maps"
 	"slices"
 
 	"miren.dev/proof/constrain"
@@ -111,4 +112,17 @@ func FindsAny(xs, ys []any, ws []withErr, w withErr) bool {
 	return slices.Contains(xs, 1) && // want `NoPanic: slices.Contains compares elements with ==`
 		slices.Index(ws, w) >= 0 && // want `NoPanic: slices.Index compares elements with ==`
 		slices.Equal(xs, ys) // want `NoPanic: slices.Equal compares elements with ==`
+}
+
+// maps.Equal compares values with ==; its keys are already hashed.
+func SameMaps(a, b map[any][32]byte) bool {
+	constrain.NoPanic()
+	constrain.NoWrite()
+	return maps.Equal(a, b)
+}
+
+func SameAnyMaps(a, b map[string]any, c, d map[int]withErr) bool {
+	constrain.NoPanic()
+	return maps.Equal(a, b) && // want `NoPanic: maps.Equal compares elements with ==`
+		maps.Equal(c, d) // want `NoPanic: maps.Equal compares elements with ==`
 }
