@@ -11,7 +11,7 @@ import (
 )
 
 func Test(t *testing.T) {
-	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), release.Analyzer, "releasedep", "release")
+	analysistest.Run(t, filepath.Join(analysistest.TestData(), "..", "..", "testdata"), release.Analyzer, "releasedep", "releasesrv", "release")
 }
 
 // -checked turns the checks on in packages that don't import constrain.

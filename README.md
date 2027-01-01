@@ -263,7 +263,7 @@ A send into a buffer that always has room can't wait, as in `errc := make(chan e
 
 A struct type with one `context.Context` field that is set only where a value of the type is made keeps that context: its methods wait until it ends, and a value made with a context derived from `ctx` counts as `ctx` where it's the receiver. A channel field of such a type that only its constructor makes, and that the goroutine the constructor always starts closes on every path, waits as long as that constructor does, as for `w.cancel(); <-w.done` in a worker's `Close`.
 
-In packages that import `constrain`, a value to release that a function gets, from a call that hands one over or by making one, must on every path that returns be released, have its release deferred, be returned, or be handed on: stored, sent, captured by a goroutine or closure, or passed to a function that releases it on every path. A path where the call returned a non-nil error, or where the value is nil, has nothing to release:
+In packages that import `constrain`, a value to release that a function gets, from a call that hands one over or by making one, must on every path that returns be released, have its release deferred, be returned, or be handed on: stored, sent, captured by a goroutine or closure, or passed to a function that releases it on every path. A constructor that starts a goroutine on the value and returns it, as in `go s.run(); return s`, hands it to its caller, unless the goroutine may release it itself. A path where the call returned a non-nil error, or where the value is nil, has nothing to release:
 
 ```go
 func (s *Store) Put(k, v []byte) error {
