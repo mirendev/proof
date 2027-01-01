@@ -211,6 +211,29 @@ func Maps(m map[string]int) {
 	m["a"] = 1 // want `map is not nil`
 }
 
+// A range loop's body runs only for an element of the map or string, so the
+// map isn't nil there and the string isn't empty, even after a delete.
+func RangeMap(v any, other map[string]any) any {
+	constrain.NoPanic()
+	if m, ok := v.(map[string]any); ok {
+		for k, item := range m {
+			delete(m, k)
+			m[k] = item
+			other[k] = item // want `map is not nil`
+		}
+		m["done"] = true // want `map is not nil`
+	}
+	return v
+}
+
+func RangeString(s string) byte {
+	constrain.NoPanic()
+	for range s {
+		return s[0]
+	}
+	return s[0] // want `index is in range`
+}
+
 func Assumed(xs []int) int {
 	constrain.NoPanic()
 	n := len(xs) / 2

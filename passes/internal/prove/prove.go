@@ -482,6 +482,23 @@ func (a *analyzer) cond(f *facts, v ssa.Value, val bool) {
 	case *ssa.BinOp:
 		a.compare(f, v, val)
 		return
+	case *ssa.Extract:
+		// The ok of a range loop's next is true only while a map or
+		// string has an element left: a nil map has none, and a string
+		// can't change.
+		next, ok := v.Tuple.(*ssa.Next)
+		if !ok || v.Index != 0 || !val {
+			break
+		}
+		if rng, ok := next.Iter.(*ssa.Range); ok {
+			if next.IsString {
+				if l, ok := a.lenOf(rng.X, contract.Len); ok {
+					f.le(lin{zero, 1}, l, 0)
+				}
+			} else {
+				f.nonNil = append(f.nonNil, a.canon(rng.X))
+			}
+		}
 	}
 	// Any other bool, such as a result or a parameter, is 1 or 0.
 	if b, ok := a.lin(v); ok {
