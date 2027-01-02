@@ -12,43 +12,22 @@ import (
 )
 
 func TestCheckVersion(t *testing.T) {
-	dir := t.TempDir()
-	write := func(name, content string) string {
-		p := filepath.Join(dir, name)
-		if err := os.WriteFile(p, []byte(content), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		return p
-	}
-	mod1275 := write("go1275.mod", "module m\n\nrequire (\n\texample.com/a v1.0.0\n)\n\ngo 1.27.5\n")
-	mod127 := write("go127.mod", "module m\n\ngo 1.27\n")
-	mod126 := write("go126.mod", "module m\n\ngo 1.26.0\n")
-	work1275 := write("go1275.work", "go 1.27.5\n\nuse (\n\t.\n)\n")
-
 	tests := []struct {
-		name, bin string
-		info      goEnv
-		wantErr   []string
+		name, bin, tc string
+		wantErr       []string
 	}{
-		{"exact match", "go1.27.5", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
-		{"older patch allowed", "go1.27.0", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
-		{"newer binary", "go1.27.5", goEnv{GOMOD: mod126, GOVERSION: "go1.26.4"}, nil},
-		{"older than go.mod", "go1.26.4", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, []string{"built with go1.26.4", "older than go 1.27.5 in go.mod", "reinstall", "GOTOOLCHAIN=go1.27.5"}},
-		{"minor-only go.mod uses GOVERSION hint", "go1.26.4", goEnv{GOMOD: mod127, GOVERSION: "go1.27.5"}, []string{"older than go 1.27 in go.mod", "GOTOOLCHAIN=go1.27.5"}},
-		{"minor-only go.mod adds .0", "go1.26.4", goEnv{GOMOD: mod127}, []string{"older than go 1.27 in go.mod", "GOTOOLCHAIN=go1.27.0"}},
-		{"older than go.work", "go1.26.4", goEnv{GOMOD: mod126, GOWORK: work1275, GOVERSION: "go1.27.5"}, []string{"older than go 1.27.5 in go.work", "GOTOOLCHAIN=go1.27.5"}},
-		{"older than active toolchain", "go1.26.4", goEnv{GOMOD: mod126, GOVERSION: "go1.27.5"}, []string{"older than the active Go toolchain go1.27.5", "GOTOOLCHAIN=go1.27.5"}},
-		{"devel active toolchain hint", "go1.27.5", goEnv{GOMOD: mod1275, GOVERSION: "devel go1.28-abc1234 Thu Jan 1"}, []string{"older than the active Go toolchain devel go1.28", "GOTOOLCHAIN=go1.28.0 "}},
-		{"no module", "go1.26.4", goEnv{GOMOD: os.DevNull, GOVERSION: "go1.26.4"}, nil},
-		{"devel newer binary", "devel go1.28-abc1234 Thu Jan 1", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
-		{"go1.28-devel binary", "go1.28-devel_abc1234", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
-		{"devel older binary", "devel go1.26-abc1234", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, []string{"older than go 1.27.5 in go.mod"}},
-		{"custom suffix", "go1.27.5-X:boringcrypto", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
-		{"unknown runtime skipped", "custom-dev", goEnv{GOMOD: mod1275, GOVERSION: "go1.27.5"}, nil},
+		{"exact match", "go1.27.5", "go1.27.5", nil},
+		{"older patch allowed", "go1.27.0", "go1.27.5", nil},
+		{"newer binary", "go1.27.5", "go1.26.4", nil},
+		{"older binary", "go1.26.4", "go1.27.5", []string{"built with go1.26.4", "Go toolchain go1.27.5", "GOTOOLCHAIN=go1.27.5"}},
+		{"devel newer binary", "devel go1.28-abc1234 Thu Jan 1", "go1.27.5", nil},
+		{"devel active toolchain", "go1.27.5", "devel go1.28-abc1234 Thu Jan 1", []string{"Go toolchain devel go1.28", "GOTOOLCHAIN=go1.28.0 "}},
+		{"custom suffix", "go1.27.5-X:boringcrypto", "go1.27.5", nil},
+		{"unknown skipped", "custom-dev", "go1.27.5", nil},
 	}
 	for _, tt := range tests {
 		t.Run(tt.name, func(t *testing.T) {
-			err := checkVersion(tt.bin, tt.info)
+			err := checkVersion(tt.bin, tt.tc)
 			if len(tt.wantErr) == 0 {
 				if err != nil {
 					t.Fatalf("unexpected error: %v", err)
@@ -68,23 +47,6 @@ func TestCheckVersion(t *testing.T) {
 }
 
 func TestLoad(t *testing.T) {
-	// End-to-end check that Load rejects a module requiring a newer Go version.
-	t.Run("binary too old", func(t *testing.T) {
-		dir := t.TempDir()
-		if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n\ngo 1.99.0\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte("package m\n"), 0o644); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("GOTOOLCHAIN", "local")
-		if _, err := Load(dir, packages.NeedName, "./..."); err == nil {
-			t.Fatalf("expected error for go 1.99.0 module")
-		} else if !strings.Contains(err.Error(), "older than go 1.99.0 in go.mod") || !strings.Contains(err.Error(), "GOTOOLCHAIN=go1.99.0") {
-			t.Errorf("unexpected error: %v", err)
-		}
-	})
-
 	if runtime.GOOS == "windows" {
 		return
 	}
