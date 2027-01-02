@@ -23,24 +23,27 @@ import (
 
 const constrainPath = "miren.dev/proof/constrain"
 
+type needs struct {
+	caps contract.Caps
+	bad  bool
+}
+
 // A fnContract is what proofgen reads from a function's leading constrain
 // calls.
 type fnContract struct {
 	requires, ensures []*ast.FuncLit
 	fails             *ast.CallExpr // the constrain.Fails(...) call, if any
-	needs             contract.Caps
-	badNeeds          bool
+	needs             needs
 	trusted, noPanic  bool
 }
 
 // gen writes the tests of one package.
 type gen struct {
-	pkg         *packages.Package
-	where       map[*types.TypeName]*ast.FuncLit
-	pkgNeeds    contract.Caps
-	pkgBadNeeds bool
-	imports     map[string]string // name to path
-	decls       []*ast.FuncDecl   // the package's functions
+	pkg      *packages.Package
+	where    map[*types.TypeName]*ast.FuncLit
+	pkgNeeds needs
+	imports  map[string]string // name to path
+	decls    []*ast.FuncDecl   // the package's functions
 	// scripted marks a file whose tests make calls from a script, which
 	// needs the proofScript helper.
 	scripted bool
@@ -62,7 +65,7 @@ func generate(pkg *packages.Package) ([]byte, int, []string) {
 				continue
 			}
 			if decl.Name.Name == "_" && decl.Recv == nil {
-				g.readWhere(decl)
+				g.readBlock(decl)
 				continue
 			}
 			decls = append(decls, decl)
@@ -139,13 +142,11 @@ func (g *gen) constrainCall(stmt ast.Stmt) (*ast.CallExpr, string) {
 	return call, fn.Name()
 }
 
-func (g *gen) readWhere(decl *ast.FuncDecl) {
+func (g *gen) readBlock(decl *ast.FuncDecl) {
 	for _, stmt := range decl.Body.List {
 		call, name := g.constrainCall(stmt)
 		if name == "Needs" {
-			caps, bad := contract.ParseNeeds(g.pkg.TypesInfo, call)
-			g.pkgNeeds |= caps
-			g.pkgBadNeeds = g.pkgBadNeeds || len(bad) > 0
+			g.readNeeds(call, &g.pkgNeeds)
 			continue
 		}
 		if name != "Where" {
@@ -160,6 +161,12 @@ func (g *gen) readWhere(decl *ast.FuncDecl) {
 			g.where[named.Obj()] = lit
 		}
 	}
+}
+
+func (g *gen) readNeeds(call *ast.CallExpr, dst *needs) {
+	caps, bad := contract.ParseNeeds(g.pkg.TypesInfo, call)
+	dst.caps |= caps
+	dst.bad = dst.bad || len(bad) > 0
 }
 
 func (g *gen) read(decl *ast.FuncDecl) fnContract {
@@ -184,9 +191,7 @@ func (g *gen) read(decl *ast.FuncDecl) fnContract {
 				c.fails = call
 			}
 		case "Needs":
-			caps, bad := contract.ParseNeeds(g.pkg.TypesInfo, call)
-			c.needs |= caps
-			c.badNeeds = c.badNeeds || len(bad) > 0
+			g.readNeeds(call, &c.needs)
 		case "Trusted":
 			c.trusted = true
 		case "NoPanic":
@@ -198,14 +203,14 @@ func (g *gen) read(decl *ast.FuncDecl) fnContract {
 
 // needsSkip returns why c's effective constrain.Needs rules out fuzzing, or "".
 func (g *gen) needsSkip(c fnContract) string {
-	caps, bad, via := c.needs, c.badNeeds, "declares "
-	if !caps.Declared() {
-		caps, bad, via = g.pkgNeeds, g.pkgBadNeeds, "inherits package "
+	n, via := c.needs, "declares "
+	if !n.caps.Declared() {
+		n, via = g.pkgNeeds, "inherits package "
 	}
-	if bad {
+	if n.bad {
 		return via + "malformed constrain.Needs"
 	}
-	if set := caps.Set(); set != 0 {
+	if set := n.caps.Set(); set != 0 {
 		return via + "constrain.Needs(" + strings.ReplaceAll(set.String(), "|", ", ") + ")"
 	}
 	return ""
