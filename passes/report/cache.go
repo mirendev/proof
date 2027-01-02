@@ -166,18 +166,14 @@ func hashFile(path string) ([32]byte, bool) {
 // shortcut: hashes CompiledGoFiles from disk (ignores packages.Config.Overlay),
 // callers using overlays should set GOCACHE=off.
 func packageHash(p *packages.Package) ([32]byte, bool) {
-	if p.IllTyped || len(p.Errors) > 0 {
-		return [32]byte{}, false
-	}
 	var goVer string
 	if p.Module != nil {
 		goVer = p.Module.GoVersion
 	}
 	h := sha256.New()
-	fmt.Fprintf(h, "pkg %q %q %q %q\nother %q\nignored %q\n", p.ID, p.PkgPath, p.Name, goVer, p.OtherFiles, p.IgnoredFiles)
-	if p.TypesSizes != nil {
-		fmt.Fprintf(h, "sizes %d %d\n", p.TypesSizes.Sizeof(types.Typ[types.Int]), p.TypesSizes.Alignof(types.Typ[types.Int64]))
-	}
+	fmt.Fprintf(h, "pkg %q %q %q %q\nother %q\nignored %q\nsizes %d %d\n",
+		p.ID, p.PkgPath, p.Name, goVer, p.OtherFiles, p.IgnoredFiles,
+		p.TypesSizes.Sizeof(types.Typ[types.Int]), p.TypesSizes.Alignof(types.Typ[types.Int64]))
 	for _, f := range p.CompiledGoFiles {
 		fh, ok := hashFile(f)
 		if !ok {
