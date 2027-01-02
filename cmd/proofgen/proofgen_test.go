@@ -41,13 +41,38 @@ func Test(t *testing.T) {
 		t.Fatal(err)
 	}
 	for _, want := range []string{
-		"wrote good/proof_fuzz_test.go: 15 fuzz tests",
+		"wrote good/proof_fuzz_test.go: 17 fuzz tests",
 		"wrote bad/proof_fuzz_test.go: 10 fuzz tests",
+		"wrote impure/proof_fuzz_test.go: 2 fuzz tests",
 		"skipped (*gen/good.Box).Get: can't build a receiver of type *Box: no function in its package returns one",
 		"skipped gen/good.Drain: can't fuzz ch of type chan int",
+		"skipped gen/good.Generate: declares constrain.Needs(Clock, Net, Random, Proc)",
+		"skipped gen/good.MultiNeeds: declares constrain.Needs(Fs, Net, Env)",
+		"skipped gen/good.DynNeeds: declares malformed constrain.Needs",
+		"skipped gen/good.SpreadNeeds: declares malformed constrain.Needs",
+		"skipped gen/good.BadBitNeeds: declares malformed constrain.Needs",
+		"skipped (*gen/good.DiskStore).Count: can't build a receiver of type *DiskStore: can't fuzz the parameters of MakeDiskStore; NewDiskStore declares constrain.Needs(Fs)",
+		"skipped gen/impure.Inherit: inherits package constrain.Needs(Fs)",
+		"skipped gen/impure.Override: declares constrain.Needs(Clock)",
+		"skipped (*gen/impure.Handle).Value: can't build a receiver of type *Handle: NewHandle inherits package constrain.Needs(Fs)",
 	} {
 		if !strings.Contains(log.String(), want) {
 			t.Errorf("proofgen output lacks %q:\n%s", want, log.String())
+		}
+	}
+
+	for pkg, unwanted := range map[string][]string{
+		"good":   {"Generate", "MultiNeeds", "DynNeeds", "SpreadNeeds", "BadBitNeeds", "DiskStore", "NewCache", "Flush"},
+		"impure": {"Inherit", "Override", "Handle", "Sync"},
+	} {
+		got, err := os.ReadFile(filepath.Join(dir, pkg, fileName))
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, s := range unwanted {
+			if strings.Contains(string(got), s) {
+				t.Errorf("%s's generated tests unexpectedly reference %q", pkg, s)
+			}
 		}
 	}
 
@@ -59,6 +84,9 @@ func Test(t *testing.T) {
 	}
 	if out, err := goTest("./good"); err != nil {
 		t.Errorf("good's generated tests fail: %v\n%s", err, out)
+	}
+	if out, err := goTest("./impure"); err != nil {
+		t.Errorf("impure's generated tests fail: %v\n%s", err, out)
 	}
 	out, err := goTest("./bad")
 	if err == nil {
@@ -101,5 +129,39 @@ func Test(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "bad", fileName)); !os.IsNotExist(err) {
 		t.Errorf("bad's tests outlive its contracts: %v", err)
+	}
+
+	// Empty package Needs() still generates tests; malformed package Needs skips
+	// inheriting functions and removes stale generated tests.
+	impurePath := filepath.Join(dir, "impure", "impure.go")
+	writeImpure := func(src string) {
+		t.Helper()
+		if err := os.WriteFile(impurePath, []byte(src), 0o666); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeImpure("package impure\nimport \"miren.dev/proof/constrain\"\nfunc _() { constrain.Needs() }\nfunc F(x int) int { constrain.Ensures(func(r int) bool { return r <= 10 }); return min(x, 10) }\n")
+	log.Reset()
+	if err := run(dir, []string{"./impure"}, &log); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(log.String(), "wrote impure/proof_fuzz_test.go: 1 fuzz tests") {
+		t.Errorf("empty package Needs() output lacks expected write:\n%s", log.String())
+	}
+	writeImpure("package impure\nimport \"miren.dev/proof/constrain\"\nvar dyn = constrain.Fs\nfunc _() { constrain.Needs(dyn) }\nfunc F(x int) int { constrain.Ensures(func(r int) bool { return r <= 10 }); return min(x, 10) }\n")
+	log.Reset()
+	if err := run(dir, []string{"./impure"}, &log); err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"skipped gen/impure.F: inherits package malformed constrain.Needs",
+		"removed impure/proof_fuzz_test.go",
+	} {
+		if !strings.Contains(log.String(), want) {
+			t.Errorf("malformed package Needs output lacks %q:\n%s", want, log.String())
+		}
+	}
+	if _, err := os.Stat(filepath.Join(dir, "impure", fileName)); !os.IsNotExist(err) {
+		t.Errorf("impure's tests outlive malformed package Needs: %v", err)
 	}
 }

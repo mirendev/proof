@@ -17,24 +17,30 @@ import (
 
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/typeutil"
+
+	"miren.dev/proof/passes/contract"
 )
 
 const constrainPath = "miren.dev/proof/constrain"
 
-// A contract is what proofgen reads from a function's leading constrain
+// A fnContract is what proofgen reads from a function's leading constrain
 // calls.
-type contract struct {
+type fnContract struct {
 	requires, ensures []*ast.FuncLit
 	fails             *ast.CallExpr // the constrain.Fails(...) call, if any
+	needs             contract.Caps
+	badNeeds          bool
 	trusted, noPanic  bool
 }
 
 // gen writes the tests of one package.
 type gen struct {
-	pkg     *packages.Package
-	where   map[*types.TypeName]*ast.FuncLit
-	imports map[string]string // name to path
-	decls   []*ast.FuncDecl   // the package's functions
+	pkg         *packages.Package
+	where       map[*types.TypeName]*ast.FuncLit
+	pkgNeeds    contract.Caps
+	pkgBadNeeds bool
+	imports     map[string]string // name to path
+	decls       []*ast.FuncDecl   // the package's functions
 	// scripted marks a file whose tests make calls from a script, which
 	// needs the proofScript helper.
 	scripted bool
@@ -136,6 +142,12 @@ func (g *gen) constrainCall(stmt ast.Stmt) (*ast.CallExpr, string) {
 func (g *gen) readWhere(decl *ast.FuncDecl) {
 	for _, stmt := range decl.Body.List {
 		call, name := g.constrainCall(stmt)
+		if name == "Needs" {
+			caps, bad := contract.ParseNeeds(g.pkg.TypesInfo, call)
+			g.pkgNeeds |= caps
+			g.pkgBadNeeds = g.pkgBadNeeds || len(bad) > 0
+			continue
+		}
 		if name != "Where" {
 			continue
 		}
@@ -150,8 +162,8 @@ func (g *gen) readWhere(decl *ast.FuncDecl) {
 	}
 }
 
-func (g *gen) read(decl *ast.FuncDecl) contract {
-	var c contract
+func (g *gen) read(decl *ast.FuncDecl) fnContract {
+	var c fnContract
 	for _, stmt := range decl.Body.List {
 		call, name := g.constrainCall(stmt)
 		if call == nil || name == "Assume" {
@@ -171,6 +183,10 @@ func (g *gen) read(decl *ast.FuncDecl) contract {
 			if c.fails == nil {
 				c.fails = call
 			}
+		case "Needs":
+			caps, bad := contract.ParseNeeds(g.pkg.TypesInfo, call)
+			c.needs |= caps
+			c.badNeeds = c.badNeeds || len(bad) > 0
 		case "Trusted":
 			c.trusted = true
 		case "NoPanic":
@@ -178,6 +194,21 @@ func (g *gen) read(decl *ast.FuncDecl) contract {
 		}
 	}
 	return c
+}
+
+// needsSkip returns why c's effective constrain.Needs rules out fuzzing, or "".
+func (g *gen) needsSkip(c fnContract) string {
+	caps, bad, via := c.needs, c.badNeeds, "declares "
+	if !caps.Declared() {
+		caps, bad, via = g.pkgNeeds, g.pkgBadNeeds, "inherits package "
+	}
+	if bad {
+		return via + "malformed constrain.Needs"
+	}
+	if set := caps.Set(); set != 0 {
+		return via + "constrain.Needs(" + strings.ReplaceAll(set.String(), "|", ", ") + ")"
+	}
+	return ""
 }
 
 func firstArg(call *ast.CallExpr) ast.Expr {
@@ -213,7 +244,10 @@ type arg struct {
 }
 
 // test writes the fuzz test for fn, or returns why it can't.
-func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
+func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c fnContract) string {
+	if why := g.needsSkip(c); why != "" {
+		return why
+	}
 	sig := fn.Signature()
 	if sig.TypeParams().Len() > 0 || sig.RecvTypeParams().Len() > 0 {
 		return "it has type parameters"
@@ -281,7 +315,7 @@ func (g *gen) test(decl *ast.FuncDecl, fn *types.Func, c contract) string {
 	var fails []failKind
 	hasFails := c.fails != nil
 	if hasFails {
-		if n := sig.Results().Len(); n == 0 || !isError(sig.Results().At(n-1).Type()) {
+		if n := sig.Results().Len(); n == 0 || !contract.IsError(sig.Results().At(n-1).Type()) {
 			g.imports = saved
 			return "its Fails clause needs a function whose last result is an error"
 		}
@@ -745,6 +779,7 @@ func (g *gen) whereExpr(lit *ast.FuncLit, fuzz string) string {
 // A ctor is a constructor that builds a receiver from fuzz inputs.
 type ctor struct {
 	fn       *types.Func
+	decl     *ast.FuncDecl
 	args     []arg
 	requires []*ast.FuncLit
 	ptr      bool // it returns a pointer
@@ -790,10 +825,10 @@ func (g *gen) constructor(t types.Type, input func() string) (*ctor, string) {
 		}
 		sig := fn.Signature()
 		res := sig.Results()
-		if sig.TypeParams().Len() > 0 || res.Len() == 0 || res.Len() > 2 || res.Len() == 2 && !isError(res.At(1).Type()) {
+		if sig.TypeParams().Len() > 0 || res.Len() == 0 || res.Len() > 2 || res.Len() == 2 && !contract.IsError(res.At(1).Type()) {
 			continue
 		}
-		k := &ctor{fn: fn, err: res.Len() == 2}
+		k := &ctor{fn: fn, decl: decl, err: res.Len() == 2}
 		r := types.Unalias(res.At(0).Type())
 		rp, rIsPtr := r.(*types.Pointer)
 		switch {
@@ -817,19 +852,27 @@ func (g *gen) constructor(t types.Type, input func() string) (*ctor, string) {
 		}
 		return strings.Compare(a.fn.Name(), b.fn.Name())
 	})
-	var why []string
+	var unfuzzable, impure []string
 	for _, k := range cands {
-		if g.ctorArgs(k, input) {
+		c := g.read(k.decl)
+		if why := g.needsSkip(c); why != "" {
+			impure = append(impure, k.fn.Name()+" "+why)
+			continue
+		}
+		if g.ctorArgs(k, c, input) {
 			return k, ""
 		}
-		why = append(why, k.fn.Name())
+		unfuzzable = append(unfuzzable, k.fn.Name())
 	}
-	return nil, "can't fuzz the parameters of " + strings.Join(why, ", ")
+	if len(unfuzzable) > 0 {
+		impure = append([]string{"can't fuzz the parameters of " + strings.Join(unfuzzable, ", ")}, impure...)
+	}
+	return nil, strings.Join(impure, "; ")
 }
 
 // ctorArgs fills in a constructor's fuzz inputs and Requires, and reports
 // false when a parameter can't come from one.
-func (g *gen) ctorArgs(k *ctor, input func() string) bool {
+func (g *gen) ctorArgs(k *ctor, c fnContract, input func() string) bool {
 	var args []arg
 	params := k.fn.Signature().Params()
 	for i := range params.Len() {
@@ -849,16 +892,8 @@ func (g *gen) ctorArgs(k *ctor, input func() string) bool {
 		args[i] = a
 	}
 	k.args = args
-	for _, decl := range g.decls {
-		if g.pkg.TypesInfo.Defs[decl.Name] == k.fn {
-			k.requires = g.read(decl).requires
-		}
-	}
+	k.requires = c.requires
 	return true
-}
-
-func isError(t types.Type) bool {
-	return types.Identical(t, types.Universe.Lookup("error").Type())
 }
 
 // construct writes the statements that build the receiver recv from the
@@ -945,7 +980,11 @@ func (g *gen) steps(t types.Type) []step {
 		if !ok || !types.Identical(p.Elem(), named) || sig.Variadic() {
 			continue
 		}
-		st := step{fn: fn, requires: g.read(decl).requires}
+		c := g.read(decl)
+		if g.needsSkip(c) != "" {
+			continue
+		}
+		st := step{fn: fn, requires: c.requires}
 		if n := sig.Recv().Name(); n != "_" {
 			st.recv = n
 		}

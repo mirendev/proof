@@ -20,9 +20,12 @@
 // nil is skipped. Before the call under test, such a receiver goes through
 // up to 64 calls to its type's pointer methods, which an extra []byte
 // input picks and gives arguments to, so the test reaches states that
-// take several calls. It lists the functions it skips. Run it again
-// after changing a contract; it rewrites the file, and removes it when
-// nothing is left to test.
+// take several calls. Functions that declare non-empty constrain.Needs
+// (directly or via the package's func _() default) are skipped, and
+// constructors and pointer methods that do aren't used to build or drive
+// receivers. It lists the functions it skips. Run it again after changing
+// a contract; it rewrites the file, and removes it when nothing is left to
+// test.
 package main
 
 import (
