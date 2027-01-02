@@ -117,6 +117,18 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 		t.Fatalf("warm: hits=%d misses=%d", h2, m2)
 	}
 
+	// Promoting dep to root reports dep.local; reusing cached root dep in app keeps dep.local hidden.
+	wantDep := collectExpected(t, gopath, "dep")
+	if !strings.Contains(wantDep, "dep.local") {
+		t.Fatalf("expected dep.local in dep reference:\n%s", wantDep)
+	}
+	if _, m := runCompare(t, gopath, wantDep, "dep"); m != 1 {
+		t.Fatalf("promote dep: misses=%d (want 1)", m)
+	}
+	if _, m := runCompare(t, gopath, want, "app"); m != 0 {
+		t.Fatalf("app reusing cached root dep: misses=%d (want 0)", m)
+	}
+
 	// Editing dep invalidates dep, mid, and app while leaving constrain cached.
 	write("dep/dep.go", "package dep\nfunc Safe(x int) int { panic(\"boom\") }\n")
 	if r3, h3, m3, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || h3 == 0 || m3 != 3 || len(r3.Inferred) != 0 {
