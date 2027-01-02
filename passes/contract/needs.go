@@ -3,6 +3,8 @@ package contract
 import (
 	"go/ast"
 	"go/constant"
+	"go/token"
+	"go/types"
 	"strings"
 
 	"golang.org/x/tools/go/analysis"
@@ -48,26 +50,36 @@ func (c Caps) Declared() bool { return c&declaredCaps != 0 }
 // Set returns the capabilities, without the mark of a declaration.
 func (c Caps) Set() Caps { return c & AllCaps }
 
-// readNeeds reads constrain.Needs(caps...), whose arguments are constant
-// capabilities, and returns them marked as declared.
-func readNeeds(pass *analysis.Pass, call *ast.CallExpr) Caps {
+// ParseNeeds parses constrain.Needs(caps...), whose arguments are constant
+// capabilities, returning them marked as declared along with the position of
+// each invalid argument (or the ellipsis, if variadic).
+func ParseNeeds(info *types.Info, call *ast.CallExpr) (Caps, []token.Pos) {
 	caps := declaredCaps
 	if call.Ellipsis.IsValid() {
-		pass.Reportf(call.Ellipsis, "constrain.Needs takes constant capabilities, such as constrain.Clock")
-		return caps
+		return caps, []token.Pos{call.Ellipsis}
 	}
+	var bad []token.Pos
 	for _, arg := range call.Args {
-		tv := pass.TypesInfo.Types[arg]
+		tv := info.Types[arg]
 		var v uint64
 		ok := tv.Value != nil && tv.Value.Kind() == constant.Int
 		if ok {
 			v, ok = constant.Uint64Val(tv.Value)
 		}
-		if !ok || Caps(v)&^AllCaps != 0 {
-			pass.Reportf(arg.Pos(), "constrain.Needs takes constant capabilities, such as constrain.Clock")
+		if !ok || v&^uint64(AllCaps) != 0 {
+			bad = append(bad, arg.Pos())
 			continue
 		}
 		caps |= Caps(v)
+	}
+	return caps, bad
+}
+
+// readNeeds reads constrain.Needs(caps...) and reports any invalid arguments.
+func readNeeds(pass *analysis.Pass, call *ast.CallExpr) Caps {
+	caps, bad := ParseNeeds(pass.TypesInfo, call)
+	for _, pos := range bad {
+		pass.Reportf(pos, "constrain.Needs takes constant capabilities, such as constrain.Clock")
 	}
 	return caps
 }
