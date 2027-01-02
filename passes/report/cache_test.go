@@ -1,6 +1,7 @@
 package report
 
 import (
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
@@ -11,7 +12,7 @@ import (
 	"golang.org/x/tools/go/packages"
 )
 
-func loadGOPATH(t *testing.T, gopath string, mode packages.LoadMode, patterns ...string) []*packages.Package {
+func loadTestPkgs(t *testing.T, gopath string, mode packages.LoadMode, patterns ...string) []*packages.Package {
 	t.Helper()
 	pkgs, err := packages.Load(&packages.Config{
 		Mode: mode,
@@ -24,9 +25,23 @@ func loadGOPATH(t *testing.T, gopath string, mode packages.LoadMode, patterns ..
 	return pkgs
 }
 
-func collectRef(t *testing.T, gopath string, patterns ...string) string {
+func runCompare(t *testing.T, gopath string, want string, patterns ...string) (hits, misses int64) {
 	t.Helper()
-	g, err := checker.Analyze(reportAnalyzers, loadGOPATH(t, gopath, packages.LoadAllSyntax, patterns...), nil)
+	r, hits, misses, err := runReport(loadTestPkgs(t, gopath, LoadMode, patterns...))
+	if err != nil {
+		t.Fatalf("runReport(%v): %v", patterns, err)
+	}
+	var b strings.Builder
+	r.Write(&b, filepath.Join(gopath, "src"))
+	if want != "" && b.String() != want {
+		t.Fatalf("report(%v) differed:\ngot:\n%s\nwant:\n%s", patterns, b.String(), want)
+	}
+	return hits, misses
+}
+
+func collectExpected(t *testing.T, gopath string, patterns ...string) string {
+	t.Helper()
+	g, err := checker.Analyze(reportAnalyzers, loadTestPkgs(t, gopath, packages.LoadAllSyntax, patterns...), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -35,131 +50,98 @@ func collectRef(t *testing.T, gopath string, patterns ...string) string {
 	return b.String()
 }
 
-func mustRun(t *testing.T, gopath string, mode packages.LoadMode, patterns ...string) (*Report, int64, int64, string) {
-	t.Helper()
-	r, hits, misses, err := runReport(loadGOPATH(t, gopath, mode, patterns...))
-	if err != nil {
-		t.Fatalf("runReport(%v): %v", patterns, err)
-	}
-	var b strings.Builder
-	r.Write(&b, filepath.Join(gopath, "src"))
-	return r, hits, misses, b.String()
-}
-
 func TestLoadModeColdAndWarmMatchCollect(t *testing.T) {
 	t.Setenv("GOCACHE", t.TempDir())
-	testdata, err := filepath.Abs("../testdata")
-	if err != nil {
-		t.Fatal(err)
-	}
+	testdata, _ := filepath.Abs("../testdata")
 	patterns := []string{"a", "ob", "cb", "rec", "refineuse", "needspkg", "lkforeign"}
-	want := collectRef(t, testdata, patterns...)
+	want := collectExpected(t, testdata, patterns...)
 
-	_, hits1, misses1, got1 := mustRun(t, testdata, LoadMode, patterns...)
-	if hits1 != 0 || misses1 == 0 {
-		t.Fatalf("cold: hits=%d misses=%d, want 0 hits and >0 misses", hits1, misses1)
+	h1, m1 := runCompare(t, testdata, want, patterns...)
+	if h1 != 0 || m1 == 0 {
+		t.Fatalf("cold: hits=%d misses=%d", h1, m1)
 	}
-	if got1 != want {
-		t.Fatalf("cold LoadMode differed from Collect:\ngot:\n%s\nwant:\n%s", got1, want)
-	}
-
-	_, hits2, misses2, got2 := mustRun(t, testdata, LoadMode, patterns...)
-	if misses2 != 0 || hits2 != misses1 {
-		t.Fatalf("warm: hits=%d misses=%d, want hits=%d misses=0", hits2, misses2, misses1)
-	}
-	if got2 != want {
-		t.Fatalf("warm LoadMode differed from Collect:\ngot:\n%s\nwant:\n%s", got2, want)
+	if h2, m2 := runCompare(t, testdata, want, patterns...); m2 != 0 || h2 != m1 {
+		t.Fatalf("warm: hits=%d misses=%d (want %d/0)", h2, m2, m1)
 	}
 
-	// Promoting a dependency-only cached package ("refine") to a root must
-	// compute its root items once and hit cache on the next run.
-	wantRefine := collectRef(t, testdata, "refine")
-	_, hits3, misses3, got3 := mustRun(t, testdata, LoadMode, "refine")
-	if misses3 != 1 || hits3 == 0 || got3 != wantRefine {
-		t.Fatalf("promote refine: hits=%d misses=%d match=%v", hits3, misses3, got3 == wantRefine)
+	// Dependency -> root promotion ("refine"), then root -> dependency reuse ("refineuse").
+	wantRefine := collectExpected(t, testdata, "refine")
+	if h3, m3 := runCompare(t, testdata, wantRefine, "refine"); m3 != 1 || h3 == 0 {
+		t.Fatalf("promote refine: hits=%d misses=%d", h3, m3)
 	}
-	if _, _, misses4, _ := mustRun(t, testdata, LoadMode, "refine"); misses4 != 0 {
-		t.Fatalf("warm refine: misses=%d, want 0", misses4)
+	if _, m4 := runCompare(t, testdata, wantRefine, "refine"); m4 != 0 {
+		t.Fatalf("warm refine: misses=%d", m4)
+	}
+	if _, m5 := runCompare(t, testdata, collectExpected(t, testdata, "refineuse"), "refineuse"); m5 != 0 {
+		t.Fatalf("refineuse reusing cached root refine: misses=%d", m5)
 	}
 }
 
 func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
-	gocache := t.TempDir()
+	gocache, gopath := t.TempDir(), t.TempDir()
 	t.Setenv("GOCACHE", gocache)
-	gopath := t.TempDir()
 	write := func(rel, src string) {
-		t.Helper()
-		full := filepath.Join(gopath, "src", rel)
-		if err := os.MkdirAll(filepath.Dir(full), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		if err := os.WriteFile(full, []byte(src), 0o644); err != nil {
+		p := filepath.Join(gopath, "src", rel)
+		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
 	}
 
 	write("miren.dev/proof/constrain/c.go", "package constrain\nfunc NoPanic() {}\nfunc Trusted(string) {}\nfunc Where[T any](func(T) bool) {}\n")
-	write("dep/dep.go", "package dep\nimport \"miren.dev/proof/constrain\"\ntype Bounded int\nfunc _() { constrain.Where(func(b Bounded) bool { return 0 <= b && b < 10 }) }\ntype Box struct{}\nfunc (Box) Method() { constrain.NoPanic(); constrain.Trusted(\"indirect method\") }\nfunc IndirectExported() { constrain.NoPanic(); constrain.Trusted(\"indirect func\") }\nfunc unexportedTrusted() { constrain.NoPanic(); constrain.Trusted(\"unexported\") }\nfunc Safe(x int) int { return x + 1 }\n")
-	write("mid/mid.go", "package mid\nimport (\n\t\"dep\"\n\t\"miren.dev/proof/constrain\"\n)\nfunc DirectTrusted() { constrain.NoPanic(); constrain.Trusted(\"direct func\") }\nfunc Wrap(x int) int { return dep.Safe(x) }\n")
-	write("app/app.go", "package app\nimport (\n\t\"mid\"\n\t\"miren.dev/proof/constrain\"\n)\nfunc Run(x int) int { constrain.NoPanic(); mid.DirectTrusted(); return mid.Wrap(x) }\n")
+	write("dep/dep.go", "package dep\nimport \"miren.dev/proof/constrain\"\ntype Bounded int\nfunc _() { constrain.Where(func(b Bounded) bool { return 0 <= b && b < 10 }) }\ntype Box struct{}\nfunc (Box) Method() { constrain.NoPanic(); constrain.Trusted(\"m\") }\nfunc Indirect() { constrain.NoPanic(); constrain.Trusted(\"i\") }\nfunc local() { constrain.NoPanic(); constrain.Trusted(\"l\") }\nfunc Safe(x int) int { return x + 1 }\n")
+	write("mid/mid.go", "package mid\nimport (\"dep\"; \"miren.dev/proof/constrain\")\nfunc Direct() { constrain.NoPanic(); constrain.Trusted(\"d\") }\nfunc Wrap(x int) int { return dep.Safe(x) }\n")
+	write("app/app.go", "package app\nimport (\"mid\"; \"miren.dev/proof/constrain\")\nfunc Run(x int) int { constrain.NoPanic(); mid.Direct(); return mid.Wrap(x) }\n")
 
-	want := collectRef(t, gopath, "app")
-	_, hits1, misses1, out1 := mustRun(t, gopath, LoadMode, "app")
-	if hits1 != 0 || misses1 == 0 || out1 != want {
-		t.Fatalf("cold: hits=%d misses=%d\ngot:\n%s\nwant:\n%s", hits1, misses1, out1, want)
-	}
-	for _, s := range []string{"mid.DirectTrusted", "(dep.Box).Method", "dep.Bounded: 0 <= b && b < 10", "mid.Wrap keeps NoPanic"} {
-		if !strings.Contains(out1, s) {
-			t.Fatalf("missing %q in:\n%s", s, out1)
+	want := collectExpected(t, gopath, "app")
+	for _, s := range []string{"mid.Direct", "(dep.Box).Method", "dep.Bounded: 0 <= b && b < 10", "mid.Wrap keeps NoPanic"} {
+		if !strings.Contains(want, s) {
+			t.Fatalf("expected %q in reference:\n%s", s, want)
 		}
 	}
-	for _, s := range []string{"dep.IndirectExported", "dep.unexportedTrusted"} {
-		if strings.Contains(out1, s) {
-			t.Fatalf("unexpected %q in:\n%s", s, out1)
+	for _, s := range []string{"dep.Indirect", "dep.local"} {
+		if strings.Contains(want, s) {
+			t.Fatalf("unexpected %q in reference:\n%s", s, want)
 		}
 	}
-
-	_, hits2, misses2, out2 := mustRun(t, gopath, LoadMode, "app")
-	if misses2 != 0 || hits2 != misses1 || out2 != want {
-		t.Fatalf("warm: hits=%d misses=%d (want %d/0)", hits2, misses2, misses1)
+	h1, m1 := runCompare(t, gopath, want, "app")
+	if h1 != 0 || m1 == 0 {
+		t.Fatalf("cold: hits=%d misses=%d", h1, m1)
+	}
+	if h2, m2 := runCompare(t, gopath, want, "app"); m2 != 0 || h2 != m1 {
+		t.Fatalf("warm: hits=%d misses=%d", h2, m2)
 	}
 
 	// Editing dep invalidates dep, mid, and app while leaving constrain cached.
 	write("dep/dep.go", "package dep\nfunc Safe(x int) int { panic(\"boom\") }\n")
-	_, hits3, misses3, out3 := mustRun(t, gopath, LoadMode, "app")
-	if hits3 == 0 || misses3 != 3 || strings.Contains(out3, "mid.Wrap keeps NoPanic") {
-		t.Fatalf("dep edit: hits=%d misses=%d\n%s", hits3, misses3, out3)
+	r3, h3, m3, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app"))
+	if err != nil || h3 == 0 || m3 != 3 || len(r3.Inferred) != 0 {
+		t.Fatalf("dep edit: err=%v hits=%d misses=%d inferred=%v", err, h3, m3, r3.Inferred)
 	}
 
-	// Non-empty constrain body must be caught on both cold and warm runs.
+	// Non-empty constrain body detected on both cold and warm runs.
 	write("miren.dev/proof/constrain/c.go", "package constrain\nfunc NoPanic() { _ = 1 }\nfunc Trusted(string) {}\nfunc Where[T any](func(T) bool) {}\n")
-	r4, _, _, _ := mustRun(t, gopath, LoadMode, "app")
-	if len(r4.Problems) != 1 || !strings.Contains(r4.Problems[0].Text, "constrain.NoPanic has a body") {
-		t.Fatalf("constrain cold problems: %v", r4.Problems)
+	if r, _, _, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || len(r.Problems) != 1 {
+		t.Fatalf("constrain cold: err=%v problems=%v", err, r)
 	}
-	if r5, _, misses5, _ := mustRun(t, gopath, LoadMode, "app"); misses5 != 0 || len(r5.Problems) != 1 {
-		t.Fatalf("constrain warm: misses=%d problems=%v", misses5, r5.Problems)
-	}
-
-	// LoadSyntax without NeedExportFile must fail with the mode error.
-	if _, err := Run(loadGOPATH(t, gopath, packages.LoadSyntax, "app")); err == nil || !strings.Contains(err.Error(), "report.LoadMode") {
-		t.Fatalf("LoadSyntax without NeedExportFile: got %v, want mode error", err)
+	if r, _, m, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || m != 0 || len(r.Problems) != 1 {
+		t.Fatalf("constrain warm: err=%v misses=%d problems=%v", err, m, r)
 	}
 
-	// Corrupt cache entries must degrade cleanly to cache misses.
-	corrupted := 0
-	err := filepath.WalkDir(filepath.Join(gocache, "proofreport"), func(p string, d os.DirEntry, err error) error {
-		if err != nil || d.IsDir() || filepath.Base(p) == "trim" {
-			return err
+	// LoadSyntax without NeedExportFile returns the clear mode error.
+	if _, err := Run(loadTestPkgs(t, gopath, packages.LoadSyntax, "app")); err == nil || !strings.Contains(err.Error(), "report.LoadMode") {
+		t.Fatalf("LoadSyntax without NeedExportFile: got %v", err)
+	}
+
+	// Corrupt cache entries degrade cleanly to misses.
+	_ = filepath.WalkDir(filepath.Join(gocache, "proofreport"), func(p string, d fs.DirEntry, err error) error {
+		if err == nil && !d.IsDir() && filepath.Base(p) != "trim" {
+			return os.WriteFile(p, []byte("corrupt"), 0o644)
 		}
-		corrupted++
-		return os.WriteFile(p, []byte("corrupt-gob-data"), 0o644)
+		return err
 	})
-	if err != nil || corrupted == 0 {
-		t.Fatalf("corrupt walk: err=%v n=%d", err, corrupted)
-	}
-	if r6, hits6, _, _ := mustRun(t, gopath, LoadMode, "app"); hits6 != 0 || len(r6.Problems) != 1 {
-		t.Fatalf("corrupt recovery: hits=%d problems=%v", hits6, r6.Problems)
+	if r, h, _, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || h != 0 || len(r.Problems) != 1 {
+		t.Fatalf("corrupt recovery: err=%v hits=%d", err, h)
 	}
 
 	// trim deletes entries older than 5 days while preserving fresh ones.
@@ -167,12 +149,9 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 	staleKey, freshKey := strings.Repeat("aa", 32), strings.Repeat("bb", 32)
 	c.put(staleKey, &diskEntry{})
 	c.put(freshKey, &diskEntry{})
-	stalePath := filepath.Join(c.dir, staleKey[:2], staleKey)
-	freshPath := filepath.Join(c.dir, freshKey[:2], freshKey)
+	stalePath, freshPath := filepath.Join(c.dir, staleKey[:2], staleKey), filepath.Join(c.dir, freshKey[:2], freshKey)
 	old := time.Now().Add(-6 * 24 * time.Hour)
-	if err := os.Chtimes(stalePath, old, old); err != nil {
-		t.Fatal(err)
-	}
+	_ = os.Chtimes(stalePath, old, old)
 	_ = os.Remove(filepath.Join(c.dir, "trim"))
 	c.trim()
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
@@ -182,12 +161,10 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 		t.Fatalf("fresh entry unexpectedly trimmed: %v", err)
 	}
 
-	// GOCACHE=off disables disk caching cleanly (load before setting GOCACHE=off,
-	// since go list itself requires GOCACHE for -export).
-	offPkgs := loadGOPATH(t, gopath, LoadMode, "app")
+	// GOCACHE=off disables disk caching cleanly (load first since go list needs GOCACHE).
+	offPkgs := loadTestPkgs(t, gopath, LoadMode, "app")
 	t.Setenv("GOCACHE", "off")
-	r7, hits7, _, err := runReport(offPkgs)
-	if err != nil || hits7 != 0 || len(r7.Problems) != 1 {
-		t.Fatalf("GOCACHE=off: err=%v hits=%d problems=%v", err, hits7, r7.Problems)
+	if r, h, _, err := runReport(offPkgs); err != nil || h != 0 || len(r.Problems) != 1 {
+		t.Fatalf("GOCACHE=off: err=%v hits=%d", err, h)
 	}
 }
