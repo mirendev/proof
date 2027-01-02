@@ -319,7 +319,7 @@ func ChunkOffsetTooWide(b []byte) int {
 	ks := make([][32]byte, len(b)/32)
 	var sum int
 	for i := range ks {
-		sum = i * 33 // want `multiplication doesn't overflow int`
+		sum = i * (1 << 21) // want `multiplication doesn't overflow int`
 	}
 	return sum
 }

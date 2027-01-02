@@ -1409,6 +1409,8 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 	switch v.Op {
 	case token.ADD, token.SUB:
 		a.arith(ctx(), v)
+	case token.AND, token.AND_NOT:
+		a.bits(ctx(), v)
 	case token.QUO, token.REM:
 		y, ok := a.lin(v.Y)
 		if !ok {
@@ -1431,6 +1433,58 @@ func (a *analyzer) binOp(ctx func() facts, v *ssa.BinOp, local *facts) {
 				a.cannot(v, "the shift count is not negative")
 			}
 		}
+		if v.Op == token.SHR {
+			a.bits(ctx(), v)
+		}
+	}
+}
+
+// bits bounds v = x & y, x &^ y or x >> y. A result with no bit that its
+// nonnegative operand lacks lies between 0 and that operand: x & y for
+// either, x &^ y and x >> y for x. x >> c by a constant is also at most x's
+// constant upper bound shifted, as x >> 4 <= 15 for a byte. So a masked or
+// shifted byte indexes a table of the right size.
+func (a *analyzer) bits(ctx facts, v *ssa.BinOp) {
+	x, ok1 := a.lin(v.X)
+	y, ok2 := a.lin(v.Y)
+	if !ok1 || !isInteger(v.Type()) {
+		return
+	}
+	xpos, ypos := true, ok2 && v.Op == token.AND
+	shift := a.constOf(v.Y)
+	if v.Op != token.SHR || shift == nil || *shift < 0 || *shift > 63 {
+		shift = nil
+	}
+	var hi int64
+	hasHi := shift != nil
+	a.everyCase(ctx, []term{x.t}, func(_ facts, s *solved) bool {
+		xpos = xpos && s.holds(lin{zero, 0}, x, 0)
+		if ypos {
+			ypos = s.holds(lin{zero, 0}, y, 0)
+		}
+		if hasHi {
+			b, ok := s.bound(x.t, zero)
+			if ok {
+				b, ok = add(b, x.k)
+			}
+			if hasHi = ok && b >= 0; hasHi {
+				hi = max(hi, b>>*shift)
+			}
+		}
+		return true
+	})
+	r := lin{term{contract.Value, a.canon(v)}, 0} // the same term as an identical earlier operation
+	f := a.at(v.Block())
+	if xpos {
+		f.le(lin{zero, 0}, r, 0)
+		f.le(r, x, 0)
+		if hasHi {
+			f.le(r, lin{zero, hi}, 0)
+		}
+	}
+	if ypos {
+		f.le(lin{zero, 0}, r, 0)
+		f.le(r, y, 0)
 	}
 }
 

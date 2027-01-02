@@ -405,21 +405,37 @@ func (s *solved) shortest(sources []int) (*paths, bool) {
 	return p, false
 }
 
-// maxLen bounds the length of a slice by the address space: the runtime
-// refuses to make a slice whose elements would not fit in it, even through
-// unsafe.Slice. This is an assumption about the runtime, not about Go.
+// maxLen bounds the length of a slice or string by the largest allocation:
+// the runtime refuses to allocate more than 1<<48 bytes at once on any 64-bit
+// target, and no more than the address space on a 32-bit one. So the loop
+// for i := 0; i <= len(s); i++ can't wrap. unsafe.Slice and unsafe.String
+// aren't held to it, which the assumption that unsafe changes nothing
+// covers. This is an assumption about the runtime, not about Go.
 func maxLen(t types.Type, sizes types.Sizes, maxInt int64) int64 {
-	s, ok := t.Underlying().(*types.Slice)
-	if !ok || !sized(s.Elem()) {
+	var size int64
+	switch u := t.Underlying().(type) {
+	case *types.Slice:
+		if !sized(u.Elem()) {
+			return maxInt
+		}
+		size = sizes.Sizeof(u.Elem())
+	case *types.Basic:
+		if u.Info()&types.IsString == 0 {
+			return maxInt
+		}
+		size = 1
+	default:
 		return maxInt
 	}
-	size := sizes.Sizeof(s.Elem())
 	bits := 8 * sizes.Sizeof(types.Typ[types.Uintptr])
 	if size <= 0 || bits > 64 {
 		return maxInt
 	}
-	addr := uint64(math.MaxUint64) >> (64 - bits)
-	if n := addr / uint64(size); n < uint64(maxInt) {
+	alloc := uint64(math.MaxUint64) >> (64 - bits)
+	if bits == 64 {
+		alloc = 1 << 48
+	}
+	if n := alloc / uint64(size); n < uint64(maxInt) {
 		return int64(n)
 	}
 	return maxInt

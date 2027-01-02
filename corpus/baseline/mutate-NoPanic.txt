@@ -28,6 +28,7 @@ github.com/spf13/cobra	completions.go:585:51: skip-guard in helpOrVersionFlagPre
 github.com/spf13/pflag	flag.go:1049:5: force-branch in stripUnknownFlagValue	1
 github.com/stretchr/testify	assert/assertions.go:626:19: index+1 in truncatingFormat	1
 github.com/stretchr/testify	mock/mock.go:293:28: index+1 in InOrder	1
+go.opentelemetry.io/otel	attribute/value.go:1233:5: force-branch in appendJSONString	1
 go.opentelemetry.io/otel	baggage/baggage.go:428:16: loop-bound in replaceInvalidUTF8Sequences	1
 go.opentelemetry.io/otel	baggage/baggage.go:429:50: index+1 in replaceInvalidUTF8Sequences	1
 go.opentelemetry.io/otel/trace	auto.go:326:42: index+1 in convAttrValue	1
@@ -40,7 +41,6 @@ go.opentelemetry.io/otel/trace	tracestate.go:54:26: index+1 in checkValue	1
 go.yaml.in/yaml/v3	yaml.go:148:5: force-branch in *Node.Decode	1
 go.yaml.in/yaml/v3	yaml.go:167:5: force-branch in unmarshal	1
 golang.org/x/crypto	bn256/bn256.go:415:23: index+1 in *bnPool.Get	1
-golang.org/x/crypto	ocsp/ocsp.go:436:5: skip-guard in ParseRequest	1
 golang.org/x/crypto	ssh/transport.go:380:34: index+1 in readVersion	1
 golang.org/x/exp	cmd/gorelease/path.go:24:14: index+1 in hasPathPrefix	1
 golang.org/x/exp	slog/text_handler.go:154:40: index+1 in needsQuoting	1

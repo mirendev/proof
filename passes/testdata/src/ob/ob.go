@@ -79,12 +79,16 @@ func Doubling(xs []int) int {
 	return s
 }
 
-func ByteSteps(bs []byte) int {
+func ByteSteps(bs []byte, es []struct{}) int {
 	constrain.NoPanic()
 	s := 0
-	// A []byte can be as long as the largest int, so i += 2 may wrap.
+	// A []byte is shorter than the largest allocation, so i += 2 can't wrap.
 	for i := 0; i < len(bs); i += 2 {
-		s += int(bs[i]) // want `index is in range`
+		s += int(bs[i])
+	}
+	// A slice of empty structs can be as long as the largest int.
+	for i := 0; i < len(es); i += 2 {
+		_ = es[i] // want `index is in range`
 	}
 	return s
 }
@@ -582,12 +586,13 @@ func BloomProbeUncapped(filter []uint64, h uint64) bool {
 	if len(filter) == 0 {
 		return true
 	}
-	n := uint64(len(filter)) * 64
+	// Under the largest allocation, len(filter) * 64 fits, but this wraps.
+	n := uint64(len(filter)) * (1 << 20)
 	if n == 0 {
 		return true
 	}
 	b := h % n
-	return filter[b/64] != 0 // want `NoPanic: cannot prove the index is in range`
+	return filter[b/(1<<20)] != 0 // want `NoPanic: cannot prove the index is in range`
 }
 
 // Shrinking a slice or string by at least 1 byte per iteration terminates.
@@ -899,4 +904,34 @@ func RangeGenericSlice[S ~[]E, E any](s S) E {
 func BadGenericSlice[S ~[]E, E any](s S) E {
 	constrain.NoPanic()
 	return s[0] // want `NoPanic: cannot prove the index is in range`
+}
+
+// A mask or a shift bounds a table index.
+func Masks(t [16]int, u [32]int, x uint8, y int, z int8) int {
+	constrain.NoPanic()
+	s := t[x&0xF] + t[x>>4] + u[x>>3]
+	s += t[y&15]   // a nonnegative mask bounds a negative value too
+	s += t[x&0x10] // want `NoPanic: cannot prove the index is in range`
+	s += t[x>>3]   // want `NoPanic: cannot prove the index is in range`
+	s += t[z>>4]   // want `NoPanic: cannot prove the index is in range`
+	return s
+}
+
+// A length is below the largest allocation, so i++ after i <= len(s) can't
+// wrap. A slice of empty structs takes no memory, so its length can reach
+// MaxInt.
+func UpTo(s string, e []struct{}) int {
+	constrain.NoPanic()
+	n := 0
+	for i := 0; i <= len(s); i++ {
+		if i < len(s) {
+			n += int(s[i])
+		}
+	}
+	for i := 0; i <= len(e); i++ {
+		if i < len(e) {
+			_ = e[i] // want `NoPanic: cannot prove the index is in range`
+		}
+	}
+	return n
 }
