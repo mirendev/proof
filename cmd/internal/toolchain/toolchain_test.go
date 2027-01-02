@@ -20,8 +20,8 @@ func TestCheckVersion(t *testing.T) {
 		{"older patch allowed", "go1.27.0", "go1.27.5", ""},
 		{"newer binary", "go1.27.5", "go1.26.4", ""},
 		{"older binary", "go1.26.4", "go1.27.5", "GOTOOLCHAIN=go1.27.5"},
-		{"devel newer binary", "devel go1.28-abc1234 Thu Jan 1", "go1.27.5", ""},
-		{"devel active toolchain", "go1.27.5", "devel go1.28-abc1234 Thu Jan 1", "GOTOOLCHAIN=go1.28.0 "},
+		{"devel newer binary", "go1.28-devel_abc1234", "go1.27.5", ""},
+		{"devel active toolchain", "go1.27.5", "go1.28-devel_abc1234", "GOTOOLCHAIN=go1.28.0 "},
 		{"custom suffix", "go1.27.5-X:boringcrypto", "go1.27.5", ""},
 		{"unknown skipped", "custom-dev", "go1.27.5", ""},
 	}

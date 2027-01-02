@@ -57,17 +57,12 @@ func queryGoEnv(dir string) (goroot, goversion string, err error) {
 }
 
 func checkVersion(binaryVer, toolchainVer string) error {
-	clean := func(v string) string {
-		v, _, _ = strings.Cut(strings.TrimPrefix(strings.TrimSpace(v), "devel "), " ")
-		return v
-	}
-	binLang := version.Lang(clean(binaryVer))
-	tcVer := clean(toolchainVer)
-	tcLang := version.Lang(tcVer)
+	binLang := version.Lang(binaryVer)
+	tcLang := version.Lang(toolchainVer)
 	if binLang == "" || tcLang == "" || version.Compare(binLang, tcLang) >= 0 {
 		return nil
 	}
-	hint, _, _ := strings.Cut(tcVer, "-")
+	hint, _, _ := strings.Cut(toolchainVer, "-")
 	if version.Lang(hint) == hint {
 		hint += ".0"
 	}
