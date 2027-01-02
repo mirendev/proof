@@ -71,39 +71,45 @@ type Report struct {
 // Collect builds the report from a graph that ran contract.Analyzer,
 // effects.Analyzer and needs.Analyzer over the root packages.
 func Collect(g *checker.Graph) *Report {
-	var c collector
+	var r Report
 	for _, act := range g.Roots {
-		c.add(act.Package, act.Result)
+		r.addRoot(act.Package, act.Result)
+		if cres, ok := act.Result.(*contract.Result); ok {
+			r.addContractExports(act.Package.Fset, cres)
+		}
 	}
-	c.r.Problems = checkConstrain(rootPackages(g))
-	return c.finish()
+	r.Problems = checkConstrain(rootPackages(g))
+	return r.finish()
 }
 
-type collector struct {
-	r       Report
-	seen    map[string]bool
-	ownOnly bool
+func trustedItem(fset *token.FileSet, fn *types.Func, reason string) Item {
+	return Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), reason)}
 }
 
-func (c *collector) add(pkg *packages.Package, result any) {
-	if c.seen == nil {
-		c.seen = map[string]bool{}
+func refinementItem(fset *token.FileSet, tn *types.TypeName, pred string) Item {
+	return Item{fset.Position(tn.Pos()), tn.Pkg().Path() + "." + tn.Name() + ": " + pred}
+}
+
+func (r *Report) addContractExports(fset *token.FileSet, res *contract.Result) {
+	// Contracts and Types include every dependency's, read from facts.
+	for fn, ct := range res.Contracts {
+		if ct.Trusted != "" {
+			r.Trusted = append(r.Trusted, trustedItem(fset, fn, ct.Trusted))
+		}
 	}
+	for tn, tc := range res.Types {
+		if tc.Where != nil {
+			r.Refinements = append(r.Refinements, refinementItem(fset, tn, tc.Where.Pred.Src))
+		}
+	}
+}
+
+func (r *Report) addRoot(pkg *packages.Package, result any) {
 	fset := pkg.Fset
 	switch res := result.(type) {
 	case *contract.Result:
-		if !c.ownOnly {
-			// Contracts include every dependency's, read from facts.
-			for fn, ct := range res.Contracts {
-				if ct.Trusted == "" || c.seen[fn.FullName()] {
-					continue
-				}
-				c.seen[fn.FullName()] = true
-				c.r.Trusted = append(c.r.Trusted, Item{fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)})
-			}
-		}
 		for m, pos := range res.Foreign {
-			c.r.Foreign = append(c.r.Foreign, Item{fset.Position(pos), fmt.Sprintf("%s: %v", m.FullName(), res.Contracts[m].Effects)})
+			r.Foreign = append(r.Foreign, Item{fset.Position(pos), fmt.Sprintf("%s: %v", m.FullName(), res.Contracts[m].Effects)})
 		}
 		// The first use of each standard library function with Ensures.
 		first := map[*types.Func]token.Pos{}
@@ -143,32 +149,21 @@ func (c *collector) add(pkg *packages.Package, result any) {
 					claims = append(claims, "calls "+sig.Params().At(i).Name()+" only during the call")
 				}
 			}
-			c.r.StdEnsures = append(c.r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
-		}
-		if !c.ownOnly {
-			// Types include every dependency's, read from facts.
-			for tn, tc := range res.Types {
-				name := tn.Pkg().Path() + "." + tn.Name()
-				if tc.Where == nil || c.seen[name] {
-					continue
-				}
-				c.seen[name] = true
-				c.r.Refinements = append(c.r.Refinements, Item{fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
-			}
+			r.StdEnsures = append(r.StdEnsures, Item{fset.Position(pos), fn.FullName() + " " + strings.Join(claims, ", and ")})
 		}
 		for call, a := range res.Assumes {
-			c.r.Assumes = append(c.r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
+			r.Assumes = append(r.Assumes, Item{fset.Position(call.Pos()), a.Pred.Src})
 		}
 	case *needs.Result:
 		for _, site := range res.Sites {
-			c.r.Capabilities = append(c.r.Capabilities, Item{fset.Position(site.Pos), site.String()})
+			r.Capabilities = append(r.Capabilities, Item{fset.Position(site.Pos), site.String()})
 		}
 	case *effects.Result:
 		for _, tc := range res.TrustedCalls {
-			c.r.TrustedCalls = append(c.r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
+			r.TrustedCalls = append(r.TrustedCalls, Item{fset.Position(tc.Pos), fmt.Sprintf("%s is taken to be %s", tc.Callee, tc.Effects)})
 		}
 		for _, ic := range res.InferredCalls {
-			c.r.Inferred = append(c.r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
+			r.Inferred = append(r.Inferred, Item{fset.Position(ic.Pos), fmt.Sprintf("%s keeps %s by its body, not a contract", ic.Callee, ic.Effects)})
 		}
 		for _, rc := range res.Recursive {
 			text := rc.Fn.FullName() + " can call itself"
@@ -179,30 +174,34 @@ func (c *collector) add(pkg *packages.Package, result any) {
 				}
 				text += " through " + strings.Join(names, ", ")
 			}
-			c.r.Recursive = append(c.r.Recursive, Item{fset.Position(rc.Pos), text})
+			r.Recursive = append(r.Recursive, Item{fset.Position(rc.Pos), text})
 		}
 	}
 }
 
-func (c *collector) finish() *Report {
-	r := &c.r
-	for _, items := range []*[]Item{&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred, &r.StdEnsures, &r.Recursive, &r.Refinements, &r.Foreign, &r.Capabilities, &r.Problems} {
+func (r *Report) sections() []*[]Item {
+	return []*[]Item{
+		&r.Trusted, &r.Assumes, &r.TrustedCalls, &r.Inferred,
+		&r.StdEnsures, &r.Recursive, &r.Refinements, &r.Foreign,
+		&r.Capabilities, &r.Problems,
+	}
+}
+
+func (r *Report) merge(o *Report) {
+	dst, src := r.sections(), o.sections()
+	for i := range dst {
+		*dst[i] = append(*dst[i], *src[i]...)
+	}
+}
+
+func (r *Report) finish() *Report {
+	for _, items := range r.sections() {
 		slices.SortFunc(*items, compareItems)
 	}
 	eq := func(a, b Item) bool { return compareItems(a, b) == 0 }
 	r.Trusted = slices.CompactFunc(r.Trusted, eq)
 	r.Refinements = slices.CompactFunc(r.Refinements, eq)
 	return r
-}
-
-func (r *Report) appendRoot(o *Report) {
-	r.Assumes = append(r.Assumes, o.Assumes...)
-	r.TrustedCalls = append(r.TrustedCalls, o.TrustedCalls...)
-	r.Inferred = append(r.Inferred, o.Inferred...)
-	r.StdEnsures = append(r.StdEnsures, o.StdEnsures...)
-	r.Recursive = append(r.Recursive, o.Recursive...)
-	r.Foreign = append(r.Foreign, o.Foreign...)
-	r.Capabilities = append(r.Capabilities, o.Capabilities...)
 }
 
 func compareItems(a, b Item) int {

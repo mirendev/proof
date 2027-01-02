@@ -36,10 +36,12 @@ type cachedFact struct {
 
 type diskEntry struct {
 	Facts         []cachedFact
+	Problems      []Item
+	Refinements   []Item
+	MethodTrusted []Item // own Trusted methods (visible transitively)
+	DirectTrusted []Item // own exported package-level Trusted funcs (included if root or direct dep)
 	HasRoot       bool
-	Report        Report // root sections (when HasRoot), plus Problems, Refinements, and method Trusted
-	DirectTrusted []Item // exported package-level Trusted funcs (included if root or direct dep)
-	LocalTrusted  []Item // unexported package-level Trusted funcs (included if root)
+	Root          Report // root-only sections + own unexported Trusted (valid iff HasRoot)
 }
 
 type diskCache struct {

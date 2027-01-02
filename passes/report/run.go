@@ -390,54 +390,50 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		cache.trim()
 	}
 
-	var col collector
+	var r Report
 	for id, e := range entries {
-		col.r.Problems = append(col.r.Problems, e.Report.Problems...)
-		col.r.Refinements = append(col.r.Refinements, e.Report.Refinements...)
-		col.r.Trusted = append(col.r.Trusted, e.Report.Trusted...)
+		r.Problems = append(r.Problems, e.Problems...)
+		r.Refinements = append(r.Refinements, e.Refinements...)
+		r.Trusted = append(r.Trusted, e.MethodTrusted...)
 		if isRoot[id] || isDirectOfRoot[id] {
-			col.r.Trusted = append(col.r.Trusted, e.DirectTrusted...)
+			r.Trusted = append(r.Trusted, e.DirectTrusted...)
 		}
 		if isRoot[id] {
-			col.r.appendRoot(&e.Report)
-			col.r.Trusted = append(col.r.Trusted, e.LocalTrusted...)
+			r.merge(&e.Root)
 		}
 	}
-	return col.finish(), hits.Load(), misses.Load(), nil
+	return r.finish(), hits.Load(), misses.Load(), nil
 }
 
 func buildEntry(p *packages.Package, u *pkgUnit, isRoot bool, results map[*analysis.Analyzer]any, facts []cachedFact) *diskEntry {
 	entry := &diskEntry{Facts: facts}
 	if isRoot {
-		localCol := collector{ownOnly: true}
-		for _, a := range reportAnalyzers {
-			localCol.add(p, results[a])
-		}
 		entry.HasRoot = true
-		entry.Report = localCol.r
+		for _, a := range reportAnalyzers {
+			entry.Root.addRoot(p, results[a])
+		}
 	}
 	if p.PkgPath == constrainPath {
-		entry.Report.Problems = checkConstrainFiles(u.fset, u.files)
+		entry.Problems = checkConstrainFiles(u.fset, u.files)
 	}
 	if cres, ok := results[contract.Analyzer].(*contract.Result); ok {
 		for fn, ct := range cres.Contracts {
 			if ct.Trusted == "" || fn.Pkg() != u.pkg {
 				continue
 			}
-			it := Item{u.fset.Position(fn.Pos()), fmt.Sprintf("%s: %q", fn.FullName(), ct.Trusted)}
+			it := trustedItem(u.fset, fn, ct.Trusted)
 			switch {
 			case fn.Signature().Recv() != nil:
-				entry.Report.Trusted = append(entry.Report.Trusted, it)
+				entry.MethodTrusted = append(entry.MethodTrusted, it)
 			case fn.Exported():
 				entry.DirectTrusted = append(entry.DirectTrusted, it)
-			default:
-				entry.LocalTrusted = append(entry.LocalTrusted, it)
+			case isRoot:
+				entry.Root.Trusted = append(entry.Root.Trusted, it)
 			}
 		}
 		for tn, tc := range cres.Types {
 			if tc.Where != nil && tn.Pkg() == u.pkg {
-				name := tn.Pkg().Path() + "." + tn.Name()
-				entry.Report.Refinements = append(entry.Report.Refinements, Item{u.fset.Position(tn.Pos()), name + ": " + tc.Where.Pred.Src})
+				entry.Refinements = append(entry.Refinements, refinementItem(u.fset, tn, tc.Where.Pred.Src))
 			}
 		}
 	}
