@@ -140,15 +140,8 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		if isRoot[id] {
 			order = rootOrder
 		}
-		if p.Errors == nil && (p.Name == "" || p.PkgPath == "" || p.Types == nil || p.Fset == nil || p.TypesSizes == nil ||
-			(isRoot[id] && (p.Syntax == nil || p.TypesInfo == nil)) ||
-			(!isRoot[id] && p.Syntax == nil && p.PkgPath != "unsafe" && (len(p.CompiledGoFiles) == 0 || p.ExportFile == ""))) {
-			return fmt.Errorf("packages must be loaded with report.LoadMode or packages.LoadAllSyntax")
-		}
-		for _, a := range order {
-			if p.IllTyped && !a.RunDespiteErrors {
-				return fmt.Errorf("%s@%s: analysis skipped due to errors in package", a.Name, p.PkgPath)
-			}
+		if err := validatePkg(p, isRoot[id], order); err != nil {
+			return err
 		}
 		defer func() {
 			p.Syntax = nil
@@ -191,159 +184,11 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		if err != nil {
 			return fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
-
-		byTypes := map[*types.Package]int{}
-		typesByID := map[int]*types.Package{}
-		var trans []int
-		seen := map[int]bool{}
-		var walk func(int)
-		walk = func(cur int) {
-			for depID := range directImports[cur] {
-				if seen[depID] {
-					continue
-				}
-				seen[depID] = true
-				if tp := u.depTypes(all[depID]); tp != nil {
-					byTypes[tp] = depID
-					typesByID[depID] = tp
-					if tp.Scope().Len() > 0 && len(entries[depID].Facts) > 0 {
-						trans = append(trans, depID)
-					}
-				}
-				walk(depID)
-			}
+		deps := collectDepFacts(id, u, all, directImports, entries)
+		results, rawFacts, err := analyzePkg(p, u, order, deps)
+		if err != nil {
+			return err
 		}
-		walk(id)
-
-		decoded := map[int]map[objectFactKey]analysis.Fact{}
-		factsFor := func(depID int) map[objectFactKey]analysis.Fact {
-			if m, ok := decoded[depID]; ok {
-				return m
-			}
-			m := resolveFacts(entries[depID].Facts, typesByID[depID])
-			decoded[depID] = m
-			return m
-		}
-
-		mod := &analysis.Module{}
-		if p.Module != nil {
-			mod = toAnalysisModule(p.Module)
-		}
-		results := make(map[*analysis.Analyzer]any, len(order))
-		var (
-			enc      objectpath.Encoder
-			rawFacts []cachedFact
-		)
-
-		for _, a := range order {
-			inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
-			for _, req := range a.Requires {
-				inputs[req] = results[req]
-			}
-			factFilter := make(map[reflect.Type]bool, len(a.FactTypes))
-			for _, f := range a.FactTypes {
-				factFilter[factType(f)] = true
-			}
-			localObj := map[objectFactKey]analysis.Fact{}
-
-			pass := &analysis.Pass{
-				Analyzer:     a,
-				Fset:         u.fset,
-				Files:        u.files,
-				OtherFiles:   p.OtherFiles,
-				IgnoredFiles: p.IgnoredFiles,
-				Pkg:          u.pkg,
-				TypesInfo:    u.info,
-				TypesSizes:   p.TypesSizes,
-				TypeErrors:   p.TypeErrors,
-				Module:       mod,
-				ResultOf:     inputs,
-				Report:       func(analysis.Diagnostic) {},
-				ReadFile:     os.ReadFile,
-				ImportObjectFact: func(obj types.Object, ptr analysis.Fact) bool {
-					if obj == nil {
-						panic("nil object")
-					}
-					typ := factType(ptr)
-					if !factFilter[typ] {
-						return false
-					}
-					var m map[objectFactKey]analysis.Fact
-					if obj.Pkg() == u.pkg {
-						m = localObj
-					} else {
-						depID, ok := byTypes[obj.Pkg()]
-						if !ok {
-							return false
-						}
-						var scope *types.Package
-						if directImports[id][depID] {
-							scope = obj.Pkg()
-						}
-						if !exportedFrom(obj, scope) {
-							return false
-						}
-						m = factsFor(depID)
-					}
-					if v, ok := m[objectFactKey{obj, typ}]; ok {
-						reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
-						return true
-					}
-					return false
-				},
-				ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
-					if obj.Pkg() != u.pkg {
-						panic(fmt.Sprintf("internal error: in analysis %s of package %s: cannot export fact on object from %v", a, p.PkgPath, obj.Pkg()))
-					}
-					localObj[objectFactKey{obj, factType(fact)}] = fact
-				},
-				AllObjectFacts: func() []analysis.ObjectFact {
-					if len(factFilter) == 0 {
-						return nil
-					}
-					var out []analysis.ObjectFact
-					for k, v := range localObj {
-						out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
-					}
-					for _, depID := range trans {
-						direct := directImports[id][depID]
-						for k, v := range factsFor(depID) {
-							if factFilter[k.typ] && (direct || exportedFrom(k.obj, nil)) {
-								out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
-							}
-						}
-					}
-					return out
-				},
-				ImportPackageFact: func(pkg *types.Package, _ analysis.Fact) bool {
-					if pkg == nil {
-						panic("nil package")
-					}
-					return false
-				},
-				ExportPackageFact: func(analysis.Fact) {
-					panic("report: package facts are not supported")
-				},
-				AllPackageFacts: func() []analysis.PackageFact { return nil },
-			}
-
-			res, err := a.Run(pass)
-			pass.ExportObjectFact = nil
-			pass.ExportPackageFact = nil
-			if err != nil {
-				return fmt.Errorf("%s@%s: %w", a.Name, p.PkgPath, err)
-			}
-			results[a] = res
-
-			for k, v := range localObj {
-				if exportedFrom(k.obj, u.pkg) {
-					if path, err := enc.For(k.obj); err == nil {
-						rawFacts = append(rawFacts, cachedFact{Object: path, Fact: v})
-					}
-				}
-			}
-		}
-
 		entry := buildEntry(p, u, isRoot[id], results, rawFacts)
 		entries[id] = entry
 		if key != "" {
@@ -419,6 +264,190 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		}
 	}
 	return r.finish(), hits.Load(), misses.Load(), nil
+}
+
+func validatePkg(p *packages.Package, isRoot bool, order []*analysis.Analyzer) error {
+	if p.IllTyped || len(p.Errors) > 0 {
+		for _, a := range order {
+			if !a.RunDespiteErrors {
+				return fmt.Errorf("%s@%s: analysis skipped due to errors in package", a.Name, p.PkgPath)
+			}
+		}
+	}
+	if p.Name == "" || p.PkgPath == "" || p.Types == nil || p.Fset == nil || p.TypesSizes == nil ||
+		(isRoot && (p.Syntax == nil || p.TypesInfo == nil)) ||
+		(!isRoot && p.Syntax == nil && p.PkgPath != "unsafe" && (len(p.CompiledGoFiles) == 0 || p.ExportFile == "")) {
+		return fmt.Errorf("packages must be loaded with report.LoadMode or packages.LoadAllSyntax")
+	}
+	return nil
+}
+
+type depFactSet struct {
+	tpkg   *types.Package
+	direct bool
+	raw    []cachedFact
+	facts  map[objectFactKey]analysis.Fact
+	loaded bool
+}
+
+func (d *depFactSet) resolve() map[objectFactKey]analysis.Fact {
+	if d.loaded {
+		return d.facts
+	}
+	d.loaded = true
+	out := make(map[objectFactKey]analysis.Fact, len(d.raw))
+	for _, cf := range d.raw {
+		if obj, err := objectpath.Object(d.tpkg, cf.Object); err == nil && obj != nil {
+			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
+		}
+	}
+	d.facts = out
+	return out
+}
+
+func collectDepFacts(id int, u *pkgUnit, all []*packages.Package, directImports []map[int]bool, entries []*diskEntry) map[*types.Package]*depFactSet {
+	deps := map[*types.Package]*depFactSet{}
+	seen := map[int]bool{}
+	var walk func(int)
+	walk = func(cur int) {
+		for depID := range directImports[cur] {
+			if seen[depID] {
+				continue
+			}
+			seen[depID] = true
+			if tp := u.depTypes(all[depID]); tp != nil && tp.Scope().Len() > 0 && len(entries[depID].Facts) > 0 {
+				deps[tp] = &depFactSet{
+					tpkg:   tp,
+					direct: directImports[id][depID],
+					raw:    entries[depID].Facts,
+				}
+			}
+			walk(depID)
+		}
+	}
+	walk(id)
+	return deps
+}
+
+func analyzePkg(p *packages.Package, u *pkgUnit, order []*analysis.Analyzer, deps map[*types.Package]*depFactSet) (map[*analysis.Analyzer]any, []cachedFact, error) {
+	mod := &analysis.Module{}
+	if p.Module != nil {
+		mod = toAnalysisModule(p.Module)
+	}
+	results := make(map[*analysis.Analyzer]any, len(order))
+	var (
+		enc      objectpath.Encoder
+		rawFacts []cachedFact
+	)
+
+	for _, a := range order {
+		inputs := make(map[*analysis.Analyzer]any, len(a.Requires))
+		for _, req := range a.Requires {
+			inputs[req] = results[req]
+		}
+		factFilter := make(map[reflect.Type]bool, len(a.FactTypes))
+		for _, f := range a.FactTypes {
+			factFilter[factType(f)] = true
+		}
+		localObj := map[objectFactKey]analysis.Fact{}
+
+		pass := &analysis.Pass{
+			Analyzer:     a,
+			Fset:         u.fset,
+			Files:        u.files,
+			OtherFiles:   p.OtherFiles,
+			IgnoredFiles: p.IgnoredFiles,
+			Pkg:          u.pkg,
+			TypesInfo:    u.info,
+			TypesSizes:   p.TypesSizes,
+			TypeErrors:   p.TypeErrors,
+			Module:       mod,
+			ResultOf:     inputs,
+			Report:       func(analysis.Diagnostic) {},
+			ReadFile:     os.ReadFile,
+			ImportObjectFact: func(obj types.Object, ptr analysis.Fact) bool {
+				if obj == nil {
+					panic("nil object")
+				}
+				typ := factType(ptr)
+				if !factFilter[typ] {
+					return false
+				}
+				var m map[objectFactKey]analysis.Fact
+				if obj.Pkg() == u.pkg {
+					m = localObj
+				} else {
+					d := deps[obj.Pkg()]
+					if d == nil {
+						return false
+					}
+					var scope *types.Package
+					if d.direct {
+						scope = obj.Pkg()
+					}
+					if !exportedFrom(obj, scope) {
+						return false
+					}
+					m = d.resolve()
+				}
+				if v, ok := m[objectFactKey{obj, typ}]; ok {
+					reflect.ValueOf(ptr).Elem().Set(reflect.ValueOf(v).Elem())
+					return true
+				}
+				return false
+			},
+			ExportObjectFact: func(obj types.Object, fact analysis.Fact) {
+				if obj.Pkg() != u.pkg {
+					panic(fmt.Sprintf("internal error: in analysis %s of package %s: cannot export fact on object from %v", a, p.PkgPath, obj.Pkg()))
+				}
+				localObj[objectFactKey{obj, factType(fact)}] = fact
+			},
+			AllObjectFacts: func() []analysis.ObjectFact {
+				if len(factFilter) == 0 {
+					return nil
+				}
+				var out []analysis.ObjectFact
+				for k, v := range localObj {
+					out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
+				}
+				for _, d := range deps {
+					for k, v := range d.resolve() {
+						if factFilter[k.typ] && (d.direct || exportedFrom(k.obj, nil)) {
+							out = append(out, analysis.ObjectFact{Object: k.obj, Fact: v})
+						}
+					}
+				}
+				return out
+			},
+			ImportPackageFact: func(pkg *types.Package, _ analysis.Fact) bool {
+				if pkg == nil {
+					panic("nil package")
+				}
+				return false
+			},
+			ExportPackageFact: func(analysis.Fact) {
+				panic("report: package facts are not supported")
+			},
+			AllPackageFacts: func() []analysis.PackageFact { return nil },
+		}
+
+		res, err := a.Run(pass)
+		pass.ExportObjectFact = nil
+		pass.ExportPackageFact = nil
+		if err != nil {
+			return nil, nil, fmt.Errorf("%s@%s: %w", a.Name, p.PkgPath, err)
+		}
+		results[a] = res
+
+		for k, v := range localObj {
+			if exportedFrom(k.obj, u.pkg) {
+				if path, err := enc.For(k.obj); err == nil {
+					rawFacts = append(rawFacts, cachedFact{Object: path, Fact: v})
+				}
+			}
+		}
+	}
+	return results, rawFacts, nil
 }
 
 func buildEntry(p *packages.Package, u *pkgUnit, isRoot bool, results map[*analysis.Analyzer]any, facts []cachedFact) *diskEntry {
@@ -500,19 +529,6 @@ func factType(fact analysis.Fact) reflect.Type {
 		panic(fmt.Sprintf("invalid Fact type: got %T, want pointer", fact))
 	}
 	return t
-}
-
-func resolveFacts(facts []cachedFact, tpkg *types.Package) map[objectFactKey]analysis.Fact {
-	if len(facts) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
-		return nil
-	}
-	out := make(map[objectFactKey]analysis.Fact, len(facts))
-	for _, cf := range facts {
-		if obj, err := objectpath.Object(tpkg, cf.Object); err == nil && obj != nil {
-			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
-		}
-	}
-	return out
 }
 
 type importerFunc func(path string) (*types.Package, error)
