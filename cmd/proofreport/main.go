@@ -26,7 +26,7 @@ func main() {
 }
 
 func run(dir string, patterns []string, stdout, stderr io.Writer) int {
-	pkgs, err := toolchain.Load(&packages.Config{Dir: dir, Mode: packages.LoadAllSyntax}, patterns...)
+	pkgs, err := toolchain.Load(dir, packages.LoadAllSyntax, patterns...)
 	if err != nil {
 		fmt.Fprintln(stderr, "proofreport:", err)
 		return 1

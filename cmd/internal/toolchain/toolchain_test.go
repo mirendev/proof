@@ -1,7 +1,6 @@
 package toolchain
 
 import (
-	"context"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -139,44 +138,6 @@ func TestCheckVersion(t *testing.T) {
 	}
 }
 
-func TestEnvHelpers(t *testing.T) {
-	sep := string(os.PathListSeparator)
-
-	env := []string{"GOROOT=/first", "PATH=/a" + sep + "/b", "GOROOT=/second"}
-	if got, ok := envValue(env, "GOROOT"); !ok || got != "/second" {
-		t.Fatalf("envValue(GOROOT) = %q, %v; want /second, true", got, ok)
-	}
-
-	env = setEnv(env, "GOROOT", "/third")
-	if got, ok := envValue(env, "GOROOT"); !ok || got != "/third" {
-		t.Fatalf("after setEnv, GOROOT = %q, %v; want /third, true", got, ok)
-	}
-	count := 0
-	for _, kv := range env {
-		if strings.HasPrefix(kv, "GOROOT=") {
-			count++
-		}
-	}
-	if count != 1 {
-		t.Fatalf("expected 1 GOROOT entry after setEnv, got %d: %v", count, env)
-	}
-
-	env = prependPath(env, "/go/bin")
-	if got, _ := envValue(env, "PATH"); got != "/go/bin"+sep+"/a"+sep+"/b" {
-		t.Fatalf("prependPath = %q, want %q", got, "/go/bin"+sep+"/a"+sep+"/b")
-	}
-
-	env = prependPath(env, "/go/bin")
-	if got, _ := envValue(env, "PATH"); got != "/go/bin"+sep+"/a"+sep+"/b" {
-		t.Fatalf("second prependPath = %q, want no duplicate", got)
-	}
-
-	empty := prependPath([]string{"FOO=bar"}, "/go/bin")
-	if got, _ := envValue(empty, "PATH"); got != "/go/bin" {
-		t.Fatalf("prependPath on unset PATH = %q, want /go/bin", got)
-	}
-}
-
 // TestLoadWithOlderAmbientGo simulates a multi-version Go setup (GOTOOLCHAIN=auto /
 // mise / asdf) where the ambient "go" on PATH is older than go.mod: when called
 // with GO111MODULE=off (as go/packages does to probe context.ReleaseTags), the
@@ -219,7 +180,7 @@ func TestLoadWithOlderAmbientGo(t *testing.T) {
 
 	// toolchain.Load resolves GOROOT and puts GOROOT/bin first on PATH, so
 	// packages.Load never calls the stale ambient go and loads stdlib cleanly.
-	pkgs, err := Load(&packages.Config{Dir: proj, Mode: packages.LoadAllSyntax}, "./...")
+	pkgs, err := Load(proj, packages.LoadAllSyntax, "./...")
 	if err != nil {
 		t.Fatalf("toolchain.Load failed: %v", err)
 	}
@@ -238,80 +199,70 @@ func TestLoadWithOlderAmbientGo(t *testing.T) {
 	}
 }
 
-func TestResolveRespectsExplicitGOROOT(t *testing.T) {
+func TestLoadStaleGOROOTAndTooOldBinary(t *testing.T) {
+	dir := t.TempDir()
+	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n\ngo 1.99.0\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(dir, "p.go"), []byte("package m\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("GOTOOLCHAIN", "local")
+	if _, err := Load(dir, packages.NeedName, "./..."); err == nil {
+		t.Fatalf("expected error for go 1.99.0 module")
+	} else if !strings.Contains(err.Error(), "older than go 1.99.0 in go.mod") || !strings.Contains(err.Error(), "GOTOOLCHAIN=go1.99.0") {
+		t.Errorf("unexpected error: %v", err)
+	}
+
+	if runtime.GOOS == "windows" {
+		return
+	}
 	realGo, err := exec.LookPath("go")
 	if err != nil {
 		t.Fatal(err)
 	}
-	realGorootOut, err := exec.Command(realGo, "env", "GOROOT").Output()
+	out, err := exec.Command(realGo, "env", "GOROOT").Output()
 	if err != nil {
 		t.Fatal(err)
 	}
-	realGoroot := strings.TrimSpace(string(realGorootOut))
+	realGoroot := strings.TrimSpace(string(out))
 
-	dir := t.TempDir()
-	if err := os.WriteFile(filepath.Join(dir, "go.mod"), []byte("module m\n\ngo 1.27.5\n"), 0o644); err != nil {
+	// Stale GOROOT (as exported by asdf-golang or shell profiles) must be
+	// overridden when go env switches to the module's toolchain.
+	staleDir := t.TempDir()
+	staleHit := filepath.Join(staleDir, "stale-hit")
+	binDir := filepath.Join(staleDir, "bin")
+	if err := os.MkdirAll(binDir, 0o755); err != nil {
 		t.Fatal(err)
 	}
-
-	// When GOROOT is explicitly set, resolve must not overwrite GOROOT or PATH.
-	base := setEnv(os.Environ(), "GOROOT", realGoroot)
-	base = setEnv(base, "PATH", filepath.Dir(realGo))
-	got, err := resolve(context.Background(), dir, base, runtime.Version())
-	if err != nil {
-		t.Fatalf("resolve with explicit GOROOT failed: %v", err)
+	q := func(s string) string { return "'" + strings.ReplaceAll(s, "'", "'\"'\"'") + "'" }
+	script := "#!/bin/sh\n" +
+		"if [ \"$GO111MODULE\" = \"off\" ] && [ \"$1\" = \"list\" ]; then\n" +
+		"  touch " + q(staleHit) + "\n" +
+		"  echo '[go1.1 go1.25]'\n" +
+		"  exit 0\n" +
+		"fi\n" +
+		"GOROOT=" + q(realGoroot) + " exec " + q(realGo) + " \"$@\"\n"
+	if err := os.WriteFile(filepath.Join(binDir, "go"), []byte(script), 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := envValue(got, "GOROOT"); v != realGoroot {
-		t.Errorf("GOROOT = %q, want %q", v, realGoroot)
+	proj := filepath.Join(staleDir, "proj")
+	if err := os.MkdirAll(proj, 0o755); err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := envValue(got, "PATH"); v != filepath.Dir(realGo) {
-		t.Errorf("PATH was modified despite explicit GOROOT: got %q, want %q", v, filepath.Dir(realGo))
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte("module proj\n\ngo 1.27.5\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-
-	// When GOROOT is unset, resolve sets GOROOT and prepends GOROOT/bin to PATH.
-	unsetBase := setEnv(os.Environ(), "GOROOT", "")
-	unsetBase = setEnv(unsetBase, "PATH", "/unrelated/bin"+string(os.PathListSeparator)+filepath.Dir(realGo))
-	got2, err := resolve(context.Background(), dir, unsetBase, runtime.Version())
-	if err != nil {
-		t.Fatalf("resolve with unset GOROOT failed: %v", err)
+	if err := os.WriteFile(filepath.Join(proj, "p.go"), []byte("package proj\n"), 0o644); err != nil {
+		t.Fatal(err)
 	}
-	if v, _ := envValue(got2, "GOROOT"); v != realGoroot {
-		t.Errorf("resolved GOROOT = %q, want %q", v, realGoroot)
+	t.Setenv("GOTOOLCHAIN", "auto")
+	t.Setenv("GOROOT", "/stale/go1.25")
+	t.Setenv("PATH", binDir+string(os.PathListSeparator)+os.Getenv("PATH"))
+	if _, err := Load(proj, packages.NeedName, "./..."); err != nil {
+		t.Fatalf("Load with stale GOROOT failed: %v", err)
 	}
-	wantPrefix := filepath.Join(realGoroot, "bin") + string(os.PathListSeparator)
-	if v, _ := envValue(got2, "PATH"); !strings.HasPrefix(v, wantPrefix) {
-		t.Errorf("resolved PATH = %q, want prefix %q", v, wantPrefix)
-	}
-
-	// When a stale GOROOT (e.g. from asdf or shell dotfiles) differs from the
-	// toolchain selected by go env, resolve updates GOROOT and prepends its bin.
-	if runtime.GOOS != "windows" {
-		switchBin := filepath.Join(t.TempDir(), "bin")
-		if err := os.MkdirAll(switchBin, 0o755); err != nil {
-			t.Fatal(err)
-		}
-		script := "#!/bin/sh\nGOROOT='" + strings.ReplaceAll(realGoroot, "'", "'\"'\"'") + "' exec '" + strings.ReplaceAll(realGo, "'", "'\"'\"'") + "' \"$@\"\n"
-		if err := os.WriteFile(filepath.Join(switchBin, "go"), []byte(script), 0o755); err != nil {
-			t.Fatal(err)
-		}
-		staleBase := setEnv(os.Environ(), "GOROOT", "/stale/go1.25")
-		staleBase = setEnv(staleBase, "PATH", switchBin+string(os.PathListSeparator)+filepath.Dir(realGo))
-		gotStale, err := resolve(context.Background(), dir, staleBase, runtime.Version())
-		if err != nil {
-			t.Fatalf("resolve with stale GOROOT failed: %v", err)
-		}
-		if v, _ := envValue(gotStale, "GOROOT"); v != realGoroot {
-			t.Errorf("stale GOROOT = %q, want %q", v, realGoroot)
-		}
-		if v, _ := envValue(gotStale, "PATH"); !strings.HasPrefix(v, wantPrefix) {
-			t.Errorf("stale PATH = %q, want prefix %q", v, wantPrefix)
-		}
-	}
-
-	// When the binary is older than go.mod, resolve fails with a clear message.
-	if _, err := resolve(context.Background(), dir, unsetBase, "go1.26.4"); err == nil {
-		t.Fatalf("expected error for older binary version")
-	} else if !strings.Contains(err.Error(), "built with go1.26.4") || !strings.Contains(err.Error(), "reinstall") {
-		t.Errorf("unexpected error message: %v", err)
+	if _, err := os.Stat(staleHit); !os.IsNotExist(err) {
+		t.Errorf("Load with stale GOROOT still invoked stale go with GO111MODULE=off")
 	}
 }
