@@ -7,6 +7,8 @@ import (
 	"path/filepath"
 	"strings"
 	"testing"
+
+	"miren.dev/proof/cmd/internal/toolchain/toolchaintest"
 )
 
 // Test generates the tests of testdata in a module of its own and runs
@@ -101,5 +103,45 @@ func Test(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(dir, "bad", fileName)); !os.IsNotExist(err) {
 		t.Errorf("bad's tests outlive its contracts: %v", err)
+	}
+}
+
+func TestOlderAmbientGo(t *testing.T) {
+	if testing.Short() {
+		t.Skip("loads standard library packages")
+	}
+	staleHit := toolchaintest.FakeOlderGo(t)
+
+	root, err := filepath.Abs("../..")
+	if err != nil {
+		t.Fatal(err)
+	}
+	sum, err := os.ReadFile(filepath.Join(root, "example", "go.sum"))
+	if err != nil {
+		t.Fatal(err)
+	}
+
+	proj := t.TempDir()
+	gomod := "module proj\n\ngo 1.27.5\n\nrequire miren.dev/proof v0.0.0\n\nreplace miren.dev/proof => " + root + "\n"
+	if err := os.WriteFile(filepath.Join(proj, "go.mod"), []byte(gomod), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(proj, "go.sum"), sum, 0o644); err != nil {
+		t.Fatal(err)
+	}
+	src := "package proj\n\nimport (\n\t\"os\"\n\n\t\"miren.dev/proof/constrain\"\n)\n\nfunc NonNeg(n int) int {\n\tconstrain.Ensures(func(r int) bool { return r >= 0 })\n\tif n < 0 {\n\t\treturn -n\n\t}\n\treturn n\n}\n\nfunc UseOS() error { _, err := os.Getwd(); return err }\n"
+	if err := os.WriteFile(filepath.Join(proj, "p.go"), []byte(src), 0o644); err != nil {
+		t.Fatal(err)
+	}
+
+	var log bytes.Buffer
+	if err := run(proj, []string{"./..."}, &log); err != nil {
+		t.Fatalf("proofgen failed under older ambient go: %v", err)
+	}
+	if !strings.Contains(log.String(), "wrote proof_fuzz_test.go: 1 fuzz tests") {
+		t.Errorf("unexpected proofgen output:\n%s", log.String())
+	}
+	if _, err := os.Stat(staleHit); !os.IsNotExist(err) {
+		t.Errorf("proofgen invoked stale ambient go with GO111MODULE=off")
 	}
 }

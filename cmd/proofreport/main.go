@@ -8,10 +8,12 @@ package main
 
 import (
 	"fmt"
+	"io"
 	"os"
 
 	"golang.org/x/tools/go/packages"
 
+	"miren.dev/proof/cmd/internal/toolchain"
 	"miren.dev/proof/passes/report"
 )
 
@@ -20,22 +22,30 @@ func main() {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, patterns...)
+	os.Exit(run("", patterns, os.Stdout, os.Stderr))
+}
+
+func run(dir string, patterns []string, stdout, stderr io.Writer) int {
+	pkgs, err := toolchain.Load(&packages.Config{Dir: dir, Mode: packages.LoadAllSyntax}, patterns...)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "proofreport:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "proofreport:", err)
+		return 1
 	}
 	if packages.PrintErrors(pkgs) > 0 {
-		os.Exit(1)
+		return 1
 	}
 	r, err := report.Run(pkgs)
 	if err != nil {
-		fmt.Fprintln(os.Stderr, "proofreport:", err)
-		os.Exit(1)
+		fmt.Fprintln(stderr, "proofreport:", err)
+		return 1
 	}
-	dir, _ := os.Getwd()
-	r.Write(os.Stdout, dir)
+	cwd := dir
+	if cwd == "" {
+		cwd, _ = os.Getwd()
+	}
+	r.Write(stdout, cwd)
 	if len(r.Problems) > 0 {
-		os.Exit(1)
+		return 1
 	}
+	return 0
 }
