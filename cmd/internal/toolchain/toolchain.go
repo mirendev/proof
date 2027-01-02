@@ -84,7 +84,7 @@ func resolve(ctx context.Context, dir string, baseEnv []string, binaryVer string
 	if err := checkVersion(binaryVer, info); err != nil {
 		return nil, err
 	}
-	if goroot, _ := envValue(baseEnv, "GOROOT"); goroot == "" && info.GOROOT != "" {
+	if goroot, _ := envValue(baseEnv, "GOROOT"); info.GOROOT != "" && (goroot == "" || filepath.Clean(goroot) != filepath.Clean(info.GOROOT)) {
 		env := setEnv(baseEnv, "GOROOT", info.GOROOT)
 		return prependPath(env, filepath.Join(info.GOROOT, "bin")), nil
 	}

@@ -283,6 +283,31 @@ func TestResolveRespectsExplicitGOROOT(t *testing.T) {
 		t.Errorf("resolved PATH = %q, want prefix %q", v, wantPrefix)
 	}
 
+	// When a stale GOROOT (e.g. from asdf or shell dotfiles) differs from the
+	// toolchain selected by go env, resolve updates GOROOT and prepends its bin.
+	if runtime.GOOS != "windows" {
+		switchBin := filepath.Join(t.TempDir(), "bin")
+		if err := os.MkdirAll(switchBin, 0o755); err != nil {
+			t.Fatal(err)
+		}
+		script := "#!/bin/sh\nGOROOT='" + strings.ReplaceAll(realGoroot, "'", "'\"'\"'") + "' exec '" + strings.ReplaceAll(realGo, "'", "'\"'\"'") + "' \"$@\"\n"
+		if err := os.WriteFile(filepath.Join(switchBin, "go"), []byte(script), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		staleBase := setEnv(os.Environ(), "GOROOT", "/stale/go1.25")
+		staleBase = setEnv(staleBase, "PATH", switchBin+string(os.PathListSeparator)+filepath.Dir(realGo))
+		gotStale, err := resolve(context.Background(), dir, staleBase, runtime.Version())
+		if err != nil {
+			t.Fatalf("resolve with stale GOROOT failed: %v", err)
+		}
+		if v, _ := envValue(gotStale, "GOROOT"); v != realGoroot {
+			t.Errorf("stale GOROOT = %q, want %q", v, realGoroot)
+		}
+		if v, _ := envValue(gotStale, "PATH"); !strings.HasPrefix(v, wantPrefix) {
+			t.Errorf("stale PATH = %q, want prefix %q", v, wantPrefix)
+		}
+	}
+
 	// When the binary is older than go.mod, resolve fails with a clear message.
 	if _, err := resolve(context.Background(), dir, unsetBase, "go1.26.4"); err == nil {
 		t.Fatalf("expected error for older binary version")
