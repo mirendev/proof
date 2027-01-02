@@ -160,18 +160,38 @@ type solved struct {
 	// mods holds the congruences of the facts, carried to every term that
 	// the facts make a constant away from one.
 	mods []congruence
+
+	// What certificates need: the graph's edges, which arcs index, the
+	// ones that congruences rounded, and the facts and types that the
+	// checker justifies the others by.
+	edges   []diff
+	rounded []bool
+	terms   []term
+	f       facts
+	sizes   types.Sizes
+	refine  func(types.Type) *contract.Refinement
+	// cycle is a negative cycle, as edge indexes, when the graph has one.
+	cycle []int
+	// proofs holds, for each rounded edge, why the rounding holds, and
+	// modContra why remainders contradict each other. They are kept only
+	// with Certify.
+	proofs    map[int]*roundProof
+	modContra *modContradiction
 }
 
 type arc struct {
 	to int
 	w  int64
+	e  int // the index of the edge in solved.edges
 }
 
 // paths holds the shortest path weight from one source to each node it
-// reaches.
+// reaches, and the edge that last shortened the path to each, plus one.
 type paths struct {
-	d   []int64
-	has []bool
+	d    []int64
+	has  []bool
+	pred []int
+	last int // the node whose path repeated one, when there is a negative cycle
 }
 
 // solve closes the facts, plus the type bounds of every term they or extra
@@ -179,7 +199,7 @@ type paths struct {
 // bounds too, unless the term is a value that the code makes, which has to
 // prove them first.
 func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinement, extra ...term) *solved {
-	s := &solved{idx: map[term]int{}}
+	s := &solved{idx: map[term]int{}, f: f, sizes: sizes, refine: refine}
 	var terms []term
 	node := func(t term) {
 		if _, ok := s.idx[t]; !ok {
@@ -231,7 +251,7 @@ func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinem
 			}
 		}
 	}
-	s.build(terms, edges)
+	s.build(terms, edges, nil)
 	if len(f.mods) > 0 && !s.infeasible {
 		s.congruences(terms, f.mods)
 	}
@@ -241,18 +261,24 @@ func solve(f facts, sizes types.Sizes, refine func(types.Type) *contract.Refinem
 // build makes the graph of the edges and finds whether it has a negative
 // cycle, which makes the facts infeasible. Paths from a virtual source with
 // an arc of weight 0 to every node reach every cycle.
-func (s *solved) build(terms []term, edges []diff) {
+// rounded marks the edges that congruences derived.
+func (s *solved) build(terms []term, edges []diff, rounded []bool) {
 	s.adj = make([][]arc, len(terms))
 	s.paths = map[int]*paths{}
-	for _, e := range edges {
+	s.terms, s.edges, s.rounded = terms, edges, rounded
+	for k, e := range edges {
 		i := s.idx[e.y]
-		s.adj[i] = append(s.adj[i], arc{s.idx[e.x], e.c})
+		s.adj[i] = append(s.adj[i], arc{s.idx[e.x], e.c, k})
 	}
 	all := make([]int, len(terms))
 	for i := range all {
 		all[i] = i
 	}
-	_, s.infeasible = s.shortest(all)
+	var p *paths
+	p, s.infeasible = s.shortest(all)
+	if s.infeasible && Certify {
+		s.cycle = s.findCycle(p)
+	}
 }
 
 // maxCongruences bounds the congruences that solve carries between terms.
@@ -267,6 +293,17 @@ func (s *solved) congruences(terms []term, mods []congruence) {
 	for range 4 {
 		s.mods = nil
 		seen := map[congruence]bool{}
+		// why holds, with Certify, the proof of each derived congruence.
+		why := map[congruence]*modProof{}
+		prove := func(c congruence, u term, k int64) *modProof {
+			if !Certify {
+				return nil
+			}
+			if m, ok := s.modProofOf(c, u, k); ok {
+				return &m
+			}
+			return nil
+		}
 		for _, c := range mods {
 			for _, u := range terms {
 				if len(s.mods) >= maxCongruences {
@@ -278,6 +315,11 @@ func (s *solved) congruences(terms []term, mods []congruence) {
 				}
 				if u == zero {
 					if residue(c.r+k, c.m) != 0 {
+						// Record the proof first: once the facts are
+						// infeasible, every bound is.
+						if m := prove(c, u, k); m != nil {
+							s.modContra = &modContradiction{a: *m}
+						}
 						s.infeasible = true // a constant with the wrong remainder
 						return
 					}
@@ -287,6 +329,7 @@ func (s *solved) congruences(terms []term, mods []congruence) {
 				if !seen[d] {
 					seen[d] = true
 					s.mods = append(s.mods, d)
+					why[d] = prove(c, u, k)
 				}
 			}
 		}
@@ -296,34 +339,60 @@ func (s *solved) congruences(terms []term, mods []congruence) {
 			for _, d := range s.mods[i+1:] {
 				if c.t == d.t && (c.r-d.r)%gcd(c.m, d.m) != 0 {
 					s.infeasible = true
+					if why[c] != nil && why[d] != nil {
+						s.modContra = &modContradiction{a: *why[c], b: why[d]}
+					}
 					return
 				}
 			}
 		}
 		var extra []diff
+		var extraProofs []*roundProof
+		// round records the proof of a rounded bound, once its base path
+		// is known.
+		round := func(c congruence, upper bool, w int64) *roundProof {
+			if !Certify || why[c] == nil {
+				return nil
+			}
+			x, y := c.t, zero
+			if !upper {
+				x, y = zero, c.t
+			}
+			base, bw, ok := s.chainOf(x, y)
+			if !ok || bw != w {
+				return nil
+			}
+			return &roundProof{upper, base, w, *why[c]}
+		}
 		for _, c := range s.mods {
 			if hi, ok := s.bound(c.t, zero); ok && hi > math.MinInt64+c.m {
 				if r := hi - residue(hi-c.r, c.m); r < hi {
 					extra = append(extra, diff{c.t, zero, r})
+					extraProofs = append(extraProofs, round(c, true, hi))
 				}
 			}
 			if nlo, ok := s.bound(zero, c.t); ok && nlo > math.MinInt64+c.m && nlo < math.MaxInt64-c.m {
 				// t >= -nlo; round -nlo up to the residue.
 				if r := nlo - residue(c.r+nlo, c.m); r < nlo {
 					extra = append(extra, diff{zero, c.t, r})
+					extraProofs = append(extraProofs, round(c, false, nlo))
 				}
 			}
 		}
 		if len(extra) == 0 {
 			return
 		}
-		var edges []diff
-		for i, arcs := range s.adj {
-			for _, e := range arcs {
-				edges = append(edges, diff{terms[e.to], terms[i], e.w})
+		rounded := append(slices.Clone(s.rounded), make([]bool, len(s.edges)-len(s.rounded))...)
+		for k := range extra {
+			if extraProofs[k] != nil {
+				if s.proofs == nil {
+					s.proofs = map[int]*roundProof{}
+				}
+				s.proofs[len(rounded)] = extraProofs[k]
 			}
+			rounded = append(rounded, true)
 		}
-		s.build(terms, append(edges, extra...))
+		s.build(terms, append(slices.Clone(s.edges), extra...), rounded)
 		if s.infeasible {
 			return
 		}
@@ -380,7 +449,7 @@ func gcd(a, b int64) int64 {
 // has as many arcs as there are nodes, so it repeats one.
 func (s *solved) shortest(sources []int) (*paths, bool) {
 	n := len(s.adj)
-	p := &paths{d: make([]int64, n), has: make([]bool, n)}
+	p := &paths{d: make([]int64, n), has: make([]bool, n), pred: make([]int, n)}
 	queued := make([]bool, n)
 	arcs := make([]int, n)
 	queue := slices.Clone(sources)
@@ -396,8 +465,9 @@ func (s *solved) shortest(sources []int) (*paths, bool) {
 			if !ok || p.has[e.to] && w >= p.d[e.to] {
 				continue
 			}
-			p.d[e.to], p.has[e.to] = w, true
+			p.d[e.to], p.has[e.to], p.pred[e.to] = w, true, e.e+1
 			if arcs[e.to] = arcs[u] + 1; arcs[e.to] >= n {
+				p.last = e.to
 				return p, true
 			}
 			if !queued[e.to] {
@@ -470,6 +540,9 @@ func sized(t types.Type) bool {
 // bound returns the tightest c such that x - y <= c.
 func (s *solved) bound(x, y term) (int64, bool) {
 	if s.infeasible {
+		if Certify {
+			s.certifyInfeasible()
+		}
 		return math.MinInt64, true
 	}
 	if x == y {
@@ -488,6 +561,9 @@ func (s *solved) bound(x, y term) (int64, bool) {
 	}
 	if !p.has[j] {
 		return 0, false
+	}
+	if Certify {
+		s.certifyBound(p, i, j)
 	}
 	return p.d[j], true
 }

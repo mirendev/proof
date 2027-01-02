@@ -29,6 +29,30 @@ func TestUnneeded(t *testing.T) {
 	analysistest.Run(t, dir(), obligations.Analyzer, "unneeded")
 }
 
+// TestCertificates checks every bound and contradiction the prover finds,
+// in the test packages and their dependencies, with the certificate checker.
+func TestCertificates(t *testing.T) {
+	if testing.Short() {
+		t.Skip("runs the analyzer again")
+	}
+	prove.Certify = true
+	defer func() { prove.Certify = false }()
+	unproved(t, "certified")
+	prove.Certs.Lock()
+	defer prove.Certs.Unlock()
+	t.Logf("%d certificates checked, %d of them contradictions the search missed; %d answers without one", prove.Certs.Checked, prove.Certs.Contradictions, prove.Certs.Uncovered)
+	if prove.Certs.Uncovered > 0 {
+		t.Errorf("%d answers have no certificate", prove.Certs.Uncovered)
+	}
+	for i, f := range prove.Certs.Failed {
+		if i == 10 {
+			t.Errorf("and %d more", len(prove.Certs.Failed)-10)
+			break
+		}
+		t.Error(f)
+	}
+}
+
 // TestLimits checks that the prover's limits only weaken it: with more cases
 // split and more passes over loops, every obligation that proved still
 // proves. A limit that made it prove less would mean that dropping facts, or
