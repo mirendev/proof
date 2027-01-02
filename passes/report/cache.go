@@ -27,7 +27,7 @@ import (
 	"miren.dev/proof/passes/contract"
 )
 
-const cacheFormatVersion = "proofreport-cache-v3"
+const cacheFormatVersion = "proofreport-cache-v1"
 
 type cachedFact struct {
 	Object objectpath.Path
