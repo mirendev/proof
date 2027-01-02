@@ -52,7 +52,10 @@ func collectExpected(t *testing.T, gopath string, patterns ...string) string {
 
 func TestLoadModeColdAndWarmMatchCollect(t *testing.T) {
 	t.Setenv("GOCACHE", t.TempDir())
-	testdata, _ := filepath.Abs("../testdata")
+	testdata, err := filepath.Abs("../testdata")
+	if err != nil {
+		t.Fatal(err)
+	}
 	patterns := []string{"a", "ob", "cb", "rec", "refineuse", "needspkg", "lkforeign"}
 	want := collectExpected(t, testdata, patterns...)
 
@@ -82,7 +85,9 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 	t.Setenv("GOCACHE", gocache)
 	write := func(rel, src string) {
 		p := filepath.Join(gopath, "src", rel)
-		_ = os.MkdirAll(filepath.Dir(p), 0o755)
+		if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+			t.Fatal(err)
+		}
 		if err := os.WriteFile(p, []byte(src), 0o644); err != nil {
 			t.Fatal(err)
 		}
@@ -127,18 +132,25 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 		t.Fatalf("constrain warm: err=%v misses=%d problems=%v", err, m, r)
 	}
 
-	// LoadSyntax without NeedExportFile returns the clear mode error.
+	// LoadSyntax without NeedExportFile returns the clear mode error; packages with Errors fail cleanly.
 	if _, err := Run(loadTestPkgs(t, gopath, packages.LoadSyntax, "app")); err == nil || !strings.Contains(err.Error(), "report.LoadMode") {
 		t.Fatalf("LoadSyntax without NeedExportFile: got %v", err)
 	}
+	if _, err := Run([]*packages.Package{{PkgPath: "broken", Errors: []packages.Error{{Msg: "load failed"}}}}); err == nil {
+		t.Fatal("package with Errors and nil Types unexpectedly succeeded")
+	}
 
 	// Corrupt cache entries degrade cleanly to misses.
-	_ = filepath.WalkDir(filepath.Join(gocache, "proofreport"), func(p string, d fs.DirEntry, err error) error {
+	corrupted := 0
+	if err := filepath.WalkDir(filepath.Join(gocache, "proofreport"), func(p string, d fs.DirEntry, err error) error {
 		if err == nil && !d.IsDir() && filepath.Base(p) != "trim" {
+			corrupted++
 			return os.WriteFile(p, []byte("corrupt"), 0o644)
 		}
 		return err
-	})
+	}); err != nil || corrupted == 0 {
+		t.Fatalf("corrupt setup: err=%v corrupted=%d", err, corrupted)
+	}
 	if r, h, _, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || h != 0 || len(r.Problems) != 1 {
 		t.Fatalf("corrupt recovery: err=%v hits=%d", err, h)
 	}
@@ -150,8 +162,12 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 	c.put(freshKey, &diskEntry{})
 	stalePath, freshPath := filepath.Join(c.dir, staleKey[:2], staleKey), filepath.Join(c.dir, freshKey[:2], freshKey)
 	old := time.Now().Add(-6 * 24 * time.Hour)
-	_ = os.Chtimes(stalePath, old, old)
-	_ = os.Remove(filepath.Join(c.dir, "trim"))
+	if err := os.Chtimes(stalePath, old, old); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.Remove(filepath.Join(c.dir, "trim")); err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
 	c.trim()
 	if _, err := os.Stat(stalePath); !os.IsNotExist(err) {
 		t.Fatalf("stale entry not trimmed: %v", err)
