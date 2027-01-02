@@ -1,17 +1,21 @@
 package report
 
 import (
+	"encoding/gob"
 	"fmt"
 	"go/ast"
+	"go/parser"
 	"go/token"
 	"go/types"
 	"os"
 	"reflect"
 	"runtime"
+	"strings"
 	"sync"
 	"sync/atomic"
 
 	"golang.org/x/tools/go/analysis"
+	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/objectpath"
 
@@ -26,13 +30,29 @@ type objectFactKey struct {
 }
 
 type pkgUnit struct {
-	fset  *token.FileSet
-	files []*ast.File
-	pkg   *types.Package
-	info  *types.Info
+	fset    *token.FileSet
+	files   []*ast.File
+	pkg     *types.Package
+	info    *types.Info
+	imports map[string]*types.Package // non-nil when loaded via loadUnit from CompiledGoFiles
+}
+
+func (u *pkgUnit) depTypes(dep *packages.Package) *types.Package {
+	if u.imports != nil {
+		return u.imports[dep.PkgPath]
+	}
+	return dep.Types
 }
 
 var reportAnalyzers = []*analysis.Analyzer{contract.Analyzer, effects.Analyzer, needs.Analyzer}
+
+func init() {
+	for _, a := range topoAnalyzers(reportAnalyzers) {
+		for _, f := range a.FactTypes {
+			gob.Register(f)
+		}
+	}
+}
 
 // Run analyzes pkgs and returns their report. Unlike checker.Analyze, it
 // analyzes packages bottom-up with bounded concurrency, caches per-package
@@ -135,6 +155,11 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 			p.TypesInfo = nil
 		}()
 
+		if p.PkgPath == "unsafe" && !isRoot[id] {
+			entries[id] = &diskEntry{}
+			return nil
+		}
+
 		var key string
 		if cache != nil {
 			cacheable := true
@@ -153,10 +178,6 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 				uncacheable[id] = true
 			}
 		}
-		if p.PkgPath == "unsafe" && !isRoot[id] {
-			entries[id] = &diskEntry{}
-			return nil
-		}
 		if key != "" {
 			if cached, ok := cache.get(key); ok && (!isRoot[id] || cached.HasRoot) {
 				hits.Add(1)
@@ -166,14 +187,9 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		}
 		misses.Add(1)
 
-		u := &pkgUnit{fset: p.Fset, files: p.Syntax, pkg: p.Types, info: p.TypesInfo}
-		pkgOf := func(dep *packages.Package) *types.Package { return dep.Types }
-		if p.Syntax == nil {
-			localImports, err := typecheckFromSource(p, u)
-			if err != nil {
-				return fmt.Errorf("%s: %w", p.PkgPath, err)
-			}
-			pkgOf = func(dep *packages.Package) *types.Package { return localImports[dep.PkgPath] }
+		u, err := loadUnit(p)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p.PkgPath, err)
 		}
 
 		byTypes := map[*types.Package]int{}
@@ -187,7 +203,7 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 					continue
 				}
 				seen[depID] = true
-				if tp := pkgOf(all[depID]); tp != nil {
+				if tp := u.depTypes(all[depID]); tp != nil {
 					byTypes[tp] = depID
 					typesByID[depID] = tp
 					if tp.Scope().Len() > 0 && len(entries[depID].Facts) > 0 {
@@ -484,6 +500,89 @@ func factType(fact analysis.Fact) reflect.Type {
 		panic(fmt.Sprintf("invalid Fact type: got %T, want pointer", fact))
 	}
 	return t
+}
+
+func resolveFacts(facts []cachedFact, tpkg *types.Package) map[objectFactKey]analysis.Fact {
+	if len(facts) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
+		return nil
+	}
+	out := make(map[objectFactKey]analysis.Fact, len(facts))
+	for _, cf := range facts {
+		if obj, err := objectpath.Object(tpkg, cf.Object); err == nil && obj != nil {
+			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
+		}
+	}
+	return out
+}
+
+type importerFunc func(path string) (*types.Package, error)
+
+func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
+
+// loadUnit returns the typed syntax for p, parsing and type-checking
+// p.CompiledGoFiles in an isolated FileSet and package map when p.Syntax was
+// omitted under report.LoadMode.
+func loadUnit(p *packages.Package) (*pkgUnit, error) {
+	if p.Syntax != nil {
+		return &pkgUnit{fset: p.Fset, files: p.Syntax, pkg: p.Types, info: p.TypesInfo}, nil
+	}
+	fset := token.NewFileSet()
+	files := make([]*ast.File, 0, len(p.CompiledGoFiles))
+	for _, filename := range p.CompiledGoFiles {
+		f, err := parser.ParseFile(fset, filename, nil, parser.AllErrors|parser.ParseComments)
+		if err != nil {
+			return nil, err
+		}
+		files = append(files, f)
+	}
+
+	imports := make(map[string]*types.Package, len(p.Imports))
+	importer := importerFunc(func(importPath string) (*types.Package, error) {
+		if importPath == "unsafe" {
+			return types.Unsafe, nil
+		}
+		dep, ok := p.Imports[importPath]
+		if !ok {
+			return nil, fmt.Errorf("can't resolve import %q in %s", importPath, p.PkgPath)
+		}
+		if tpkg, ok := imports[dep.PkgPath]; ok && tpkg.Complete() {
+			return tpkg, nil
+		}
+		if dep.ExportFile == "" {
+			return nil, fmt.Errorf("missing export data for %s (imported by %s)", dep.PkgPath, p.PkgPath)
+		}
+		ef, err := os.Open(dep.ExportFile)
+		if err != nil {
+			return nil, err
+		}
+		defer ef.Close()
+		r, err := gcexportdata.NewReader(ef)
+		if err != nil {
+			return nil, fmt.Errorf("reading %s: %w", dep.ExportFile, err)
+		}
+		return gcexportdata.Read(r, fset, imports, dep.PkgPath)
+	})
+
+	var goVersion string
+	if p.Module != nil && p.Module.GoVersion != "" {
+		goVersion = "go" + strings.TrimPrefix(p.Module.GoVersion, "go")
+	}
+	tc := &types.Config{Importer: importer, Sizes: p.TypesSizes, GoVersion: goVersion}
+	info := &types.Info{
+		Types:        make(map[ast.Expr]types.TypeAndValue),
+		Defs:         make(map[*ast.Ident]types.Object),
+		Uses:         make(map[*ast.Ident]types.Object),
+		Implicits:    make(map[ast.Node]types.Object),
+		Instances:    make(map[*ast.Ident]types.Instance),
+		Scopes:       make(map[ast.Node]*types.Scope),
+		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
+		FileVersions: make(map[*ast.File]string),
+	}
+	pkg := types.NewPackage(p.PkgPath, p.Name)
+	if err := types.NewChecker(tc, fset, pkg, info).Files(files); err != nil {
+		return nil, err
+	}
+	return &pkgUnit{fset: fset, files: files, pkg: pkg, info: info, imports: imports}, nil
 }
 
 func toAnalysisModule(m *packages.Module) *analysis.Module {

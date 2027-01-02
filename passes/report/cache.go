@@ -5,9 +5,6 @@ import (
 	"encoding/gob"
 	"encoding/hex"
 	"fmt"
-	"go/ast"
-	"go/parser"
-	"go/token"
 	"go/types"
 	"io"
 	"io/fs"
@@ -15,12 +12,10 @@ import (
 	"os"
 	"path/filepath"
 	"slices"
-	"strings"
 	"sync"
 	"time"
 
 	"golang.org/x/tools/go/analysis"
-	"golang.org/x/tools/go/gcexportdata"
 	"golang.org/x/tools/go/packages"
 	"golang.org/x/tools/go/types/objectpath"
 
@@ -56,14 +51,6 @@ var exeHash = sync.OnceValues(func() ([32]byte, bool) {
 	}
 	return hashFile(exe)
 })
-
-func init() {
-	for _, a := range topoAnalyzers(reportAnalyzers) {
-		for _, f := range a.FactTypes {
-			gob.Register(f)
-		}
-	}
-}
 
 func openDiskCache() *diskCache {
 	dir := os.Getenv("GOCACHE")
@@ -110,12 +97,14 @@ func (c *diskCache) get(key string) (*diskEntry, bool) {
 	if err != nil {
 		return nil, false
 	}
-	defer f.Close()
 	var entry diskEntry
-	if gob.NewDecoder(f).Decode(&entry) != nil {
+	err = gob.NewDecoder(f).Decode(&entry)
+	info, statErr := f.Stat()
+	f.Close()
+	if err != nil {
 		return nil, false
 	}
-	if info, err := f.Stat(); err == nil && time.Since(info.ModTime()) >= time.Hour {
+	if statErr == nil && time.Since(info.ModTime()) >= time.Hour {
 		now := time.Now()
 		_ = os.Chtimes(p, now, now)
 	}
@@ -180,9 +169,6 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 	if p.IllTyped || len(p.Errors) > 0 {
 		return [32]byte{}, false
 	}
-	if p.PkgPath == "unsafe" {
-		return sha256.Sum256([]byte("unsafe")), true
-	}
 	var goVer string
 	if p.Module != nil {
 		goVer = p.Module.GoVersion
@@ -202,83 +188,4 @@ func packageHash(p *packages.Package) ([32]byte, bool) {
 	var sum [32]byte
 	h.Sum(sum[:0])
 	return sum, true
-}
-
-func resolveFacts(facts []cachedFact, tpkg *types.Package) map[objectFactKey]analysis.Fact {
-	if len(facts) == 0 || tpkg == nil || tpkg.Scope().Len() == 0 {
-		return nil
-	}
-	out := make(map[objectFactKey]analysis.Fact, len(facts))
-	for _, cf := range facts {
-		if obj, err := objectpath.Object(tpkg, cf.Object); err == nil && obj != nil {
-			out[objectFactKey{obj, factType(cf.Fact)}] = cf.Fact
-		}
-	}
-	return out
-}
-
-type importerFunc func(path string) (*types.Package, error)
-
-func (f importerFunc) Import(path string) (*types.Package, error) { return f(path) }
-
-// typecheckFromSource parses p.CompiledGoFiles and type-checks p into u in an
-// isolated FileSet and package map, loading direct imports from ExportFile.
-func typecheckFromSource(p *packages.Package, u *pkgUnit) (map[string]*types.Package, error) {
-	u.fset = token.NewFileSet()
-	u.files = make([]*ast.File, 0, len(p.CompiledGoFiles))
-	for _, filename := range p.CompiledGoFiles {
-		f, err := parser.ParseFile(u.fset, filename, nil, parser.AllErrors|parser.ParseComments)
-		if err != nil {
-			return nil, err
-		}
-		u.files = append(u.files, f)
-	}
-
-	imports := make(map[string]*types.Package, len(p.Imports))
-	importer := importerFunc(func(importPath string) (*types.Package, error) {
-		if importPath == "unsafe" {
-			return types.Unsafe, nil
-		}
-		dep, ok := p.Imports[importPath]
-		if !ok {
-			return nil, fmt.Errorf("can't resolve import %q in %s", importPath, p.PkgPath)
-		}
-		if tpkg, ok := imports[dep.PkgPath]; ok && tpkg.Complete() {
-			return tpkg, nil
-		}
-		if dep.ExportFile == "" {
-			return nil, fmt.Errorf("missing export data for %s (imported by %s)", dep.PkgPath, p.PkgPath)
-		}
-		ef, err := os.Open(dep.ExportFile)
-		if err != nil {
-			return nil, err
-		}
-		defer ef.Close()
-		r, err := gcexportdata.NewReader(ef)
-		if err != nil {
-			return nil, fmt.Errorf("reading %s: %w", dep.ExportFile, err)
-		}
-		return gcexportdata.Read(r, u.fset, imports, dep.PkgPath)
-	})
-
-	var goVersion string
-	if p.Module != nil && p.Module.GoVersion != "" {
-		goVersion = "go" + strings.TrimPrefix(p.Module.GoVersion, "go")
-	}
-	tc := &types.Config{Importer: importer, Sizes: p.TypesSizes, GoVersion: goVersion}
-	u.info = &types.Info{
-		Types:        make(map[ast.Expr]types.TypeAndValue),
-		Defs:         make(map[*ast.Ident]types.Object),
-		Uses:         make(map[*ast.Ident]types.Object),
-		Implicits:    make(map[ast.Node]types.Object),
-		Instances:    make(map[*ast.Ident]types.Instance),
-		Scopes:       make(map[ast.Node]*types.Scope),
-		Selections:   make(map[*ast.SelectorExpr]*types.Selection),
-		FileVersions: make(map[*ast.File]string),
-	}
-	u.pkg = types.NewPackage(p.PkgPath, p.Name)
-	if err := types.NewChecker(tc, u.fset, u.pkg, u.info).Files(u.files); err != nil {
-		return nil, err
-	}
-	return imports, nil
 }
