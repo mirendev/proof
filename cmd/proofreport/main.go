@@ -20,7 +20,7 @@ func main() {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, patterns...)
+	pkgs, err := packages.Load(&packages.Config{Mode: report.LoadMode}, patterns...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proofreport:", err)
 		os.Exit(1)
