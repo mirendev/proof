@@ -30,22 +30,13 @@ func Load(dir string, mode packages.LoadMode, patterns ...string) ([]*packages.P
 		return nil, err
 	}
 	if cur := os.Getenv("GOROOT"); goroot != "" && (cur == "" || filepath.Clean(cur) != filepath.Clean(goroot)) {
-		newPath := filepath.Join(goroot, "bin")
-		origPath, hadPath := os.LookupEnv("PATH")
-		if origPath != "" {
-			newPath += string(os.PathListSeparator) + origPath
-		}
-		cfg.Env = append(os.Environ(), "GOROOT="+goroot, "PATH="+newPath)
+		origPath := os.Getenv("PATH")
+		newPath := filepath.Join(goroot, "bin") + string(os.PathListSeparator) + origPath
 		if err := os.Setenv("PATH", newPath); err != nil {
 			return nil, err
 		}
-		defer func() {
-			if hadPath {
-				_ = os.Setenv("PATH", origPath)
-			} else {
-				_ = os.Unsetenv("PATH")
-			}
-		}()
+		defer os.Setenv("PATH", origPath)
+		cfg.Env = append(os.Environ(), "GOROOT="+goroot)
 	}
 	return packages.Load(cfg, patterns...)
 }
