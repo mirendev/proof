@@ -12,6 +12,7 @@ import (
 
 	"golang.org/x/tools/go/packages"
 
+	"miren.dev/proof/cmd/internal/toolchain"
 	"miren.dev/proof/passes/report"
 )
 
@@ -20,7 +21,7 @@ func main() {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	pkgs, err := packages.Load(&packages.Config{Mode: packages.LoadAllSyntax}, patterns...)
+	pkgs, err := toolchain.Load("", packages.LoadAllSyntax, patterns...)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, "proofreport:", err)
 		os.Exit(1)
