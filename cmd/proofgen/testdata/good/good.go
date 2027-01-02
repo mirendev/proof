@@ -259,3 +259,84 @@ func (k Key) Check(m Mode, other Key) error {
 	}
 	return nil
 }
+
+// Generate declares side-effecting capabilities, so proofgen skips it.
+func Generate(version int, namespace, name string) (string, error) {
+	constrain.Needs(constrain.Clock, constrain.Random, constrain.Net, constrain.Proc)
+	constrain.Ensures(func(_ string, err error) bool { return err != nil || (1 <= version && version <= 7) })
+	return "", ErrMissing
+}
+
+// PureNeeds declares an empty Needs(), so proofgen still tests it.
+func PureNeeds(x int) int {
+	constrain.Needs()
+	constrain.Ensures(func(r int) bool { return r <= 10 })
+	return min(x, 10)
+}
+
+type DiskStore struct{ n int }
+
+func NewDiskStore(path string) *DiskStore {
+	constrain.Needs(constrain.Fs)
+	return &DiskStore{n: 1}
+}
+
+func MakeDiskStore(chan int) *DiskStore { return &DiskStore{} }
+
+func (d *DiskStore) Count() int {
+	constrain.Ensures(func(n int) bool { return n >= 0 })
+	return d.n
+}
+
+var (
+	dynCap  = constrain.Fs
+	capList = []constrain.Capability{constrain.Net}
+)
+
+func MultiNeeds(x int) int {
+	constrain.Needs(constrain.Fs)
+	constrain.Needs(constrain.Net | constrain.Env)
+	constrain.Ensures(func(r int) bool { return r >= 0 })
+	return x
+}
+
+func DynNeeds(x int) int {
+	constrain.Needs(dynCap)
+	constrain.Ensures(func(r int) bool { return r >= 0 })
+	return x
+}
+
+func SpreadNeeds(x int) int {
+	constrain.Needs(capList...)
+	constrain.Ensures(func(r int) bool { return r >= 0 })
+	return x
+}
+
+func BadBitNeeds(x int) int {
+	constrain.Needs(constrain.Capability(64))
+	constrain.Ensures(func(r int) bool { return r >= 0 })
+	return x
+}
+
+type Cache struct{ n int }
+
+// NewCache and Flush declare Fs, so proofgen uses OpenCache and Bump instead;
+// calling either impure one would break Size's Ensures.
+func NewCache(path string) *Cache {
+	constrain.Needs(constrain.Fs)
+	return &Cache{n: -1}
+}
+
+func OpenCache() *Cache { return &Cache{} }
+
+func (c *Cache) Flush(path string) {
+	constrain.Needs(constrain.Fs)
+	c.n = -1
+}
+
+func (c *Cache) Bump() { c.n++ }
+
+func (c *Cache) Size() int {
+	constrain.Ensures(func(n int) bool { return n >= 0 })
+	return c.n
+}
