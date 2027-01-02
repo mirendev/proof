@@ -50,7 +50,6 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 		return nil, 0, 0, err
 	}
 	rootOrder := topoAnalyzers(reportAnalyzers)
-	registerFactTypes(rootOrder)
 	var factRoots []*analysis.Analyzer
 	for _, a := range rootOrder {
 		if len(a.FactTypes) > 0 {
@@ -393,17 +392,15 @@ func runReport(pkgs []*packages.Package) (*Report, int64, int64, error) {
 
 	var col collector
 	for id, e := range entries {
-		if isRoot[id] {
-			col.r.append(&e.Report)
+		col.r.Problems = append(col.r.Problems, e.Report.Problems...)
+		col.r.Refinements = append(col.r.Refinements, e.Report.Refinements...)
+		col.r.Trusted = append(col.r.Trusted, e.Report.Trusted...)
+		if isRoot[id] || isDirectOfRoot[id] {
 			col.r.Trusted = append(col.r.Trusted, e.DirectTrusted...)
+		}
+		if isRoot[id] {
+			col.r.appendRoot(&e.Report)
 			col.r.Trusted = append(col.r.Trusted, e.LocalTrusted...)
-		} else {
-			col.r.Problems = append(col.r.Problems, e.Report.Problems...)
-			col.r.Refinements = append(col.r.Refinements, e.Report.Refinements...)
-			col.r.Trusted = append(col.r.Trusted, e.Report.Trusted...)
-			if isDirectOfRoot[id] {
-				col.r.Trusted = append(col.r.Trusted, e.DirectTrusted...)
-			}
 		}
 	}
 	return col.finish(), hits.Load(), misses.Load(), nil

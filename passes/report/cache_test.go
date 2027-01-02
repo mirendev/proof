@@ -114,9 +114,8 @@ func TestCacheInvalidationVisibilityTrimAndModes(t *testing.T) {
 
 	// Editing dep invalidates dep, mid, and app while leaving constrain cached.
 	write("dep/dep.go", "package dep\nfunc Safe(x int) int { panic(\"boom\") }\n")
-	r3, h3, m3, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app"))
-	if err != nil || h3 == 0 || m3 != 3 || len(r3.Inferred) != 0 {
-		t.Fatalf("dep edit: err=%v hits=%d misses=%d inferred=%v", err, h3, m3, r3.Inferred)
+	if r3, h3, m3, err := runReport(loadTestPkgs(t, gopath, LoadMode, "app")); err != nil || h3 == 0 || m3 != 3 || len(r3.Inferred) != 0 {
+		t.Fatalf("dep edit: err=%v hits=%d misses=%d report=%v", err, h3, m3, r3)
 	}
 
 	// Non-empty constrain body detected on both cold and warm runs.

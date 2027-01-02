@@ -47,25 +47,20 @@ type diskCache struct {
 	toolSum [32]byte
 }
 
-var (
-	registerFactsOnce sync.Once
-	exeHash           = sync.OnceValues(func() ([32]byte, bool) {
-		exe, err := os.Executable()
-		if err != nil {
-			return [32]byte{}, false
-		}
-		return hashFile(exe)
-	})
-)
+var exeHash = sync.OnceValues(func() ([32]byte, bool) {
+	exe, err := os.Executable()
+	if err != nil {
+		return [32]byte{}, false
+	}
+	return hashFile(exe)
+})
 
-func registerFactTypes(analyzers []*analysis.Analyzer) {
-	registerFactsOnce.Do(func() {
-		for _, a := range analyzers {
-			for _, f := range a.FactTypes {
-				gob.Register(f)
-			}
+func init() {
+	for _, a := range topoAnalyzers(reportAnalyzers) {
+		for _, f := range a.FactTypes {
+			gob.Register(f)
 		}
-	})
+	}
 }
 
 func openDiskCache() *diskCache {

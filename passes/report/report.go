@@ -195,17 +195,14 @@ func (c *collector) finish() *Report {
 	return r
 }
 
-func (r *Report) append(o *Report) {
-	r.Trusted = append(r.Trusted, o.Trusted...)
+func (r *Report) appendRoot(o *Report) {
 	r.Assumes = append(r.Assumes, o.Assumes...)
 	r.TrustedCalls = append(r.TrustedCalls, o.TrustedCalls...)
 	r.Inferred = append(r.Inferred, o.Inferred...)
 	r.StdEnsures = append(r.StdEnsures, o.StdEnsures...)
 	r.Recursive = append(r.Recursive, o.Recursive...)
-	r.Refinements = append(r.Refinements, o.Refinements...)
 	r.Foreign = append(r.Foreign, o.Foreign...)
 	r.Capabilities = append(r.Capabilities, o.Capabilities...)
-	r.Problems = append(r.Problems, o.Problems...)
 }
 
 func compareItems(a, b Item) int {
