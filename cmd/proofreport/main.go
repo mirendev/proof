@@ -8,7 +8,6 @@ package main
 
 import (
 	"fmt"
-	"io"
 	"os"
 
 	"golang.org/x/tools/go/packages"
@@ -22,30 +21,22 @@ func main() {
 	if len(patterns) == 0 {
 		patterns = []string{"./..."}
 	}
-	os.Exit(run("", patterns, os.Stdout, os.Stderr))
-}
-
-func run(dir string, patterns []string, stdout, stderr io.Writer) int {
-	pkgs, err := toolchain.Load(dir, packages.LoadAllSyntax, patterns...)
+	pkgs, err := toolchain.Load("", packages.LoadAllSyntax, patterns...)
 	if err != nil {
-		fmt.Fprintln(stderr, "proofreport:", err)
-		return 1
+		fmt.Fprintln(os.Stderr, "proofreport:", err)
+		os.Exit(1)
 	}
 	if packages.PrintErrors(pkgs) > 0 {
-		return 1
+		os.Exit(1)
 	}
 	r, err := report.Run(pkgs)
 	if err != nil {
-		fmt.Fprintln(stderr, "proofreport:", err)
-		return 1
+		fmt.Fprintln(os.Stderr, "proofreport:", err)
+		os.Exit(1)
 	}
-	cwd := dir
-	if cwd == "" {
-		cwd, _ = os.Getwd()
-	}
-	r.Write(stdout, cwd)
+	dir, _ := os.Getwd()
+	r.Write(os.Stdout, dir)
 	if len(r.Problems) > 0 {
-		return 1
+		os.Exit(1)
 	}
-	return 0
 }
