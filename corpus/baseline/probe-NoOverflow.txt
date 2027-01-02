@@ -69,11 +69,10 @@ github.com/google/uuid	obligations	NoOverflow: cannot prove this addition doesn'
 github.com/google/uuid	obligations	NoOverflow: cannot prove this conversion to X keeps its value	3
 github.com/google/uuid	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	9
 github.com/google/uuid	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	11
-github.com/google/uuid	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	1
 github.com/google/uuid	obligations	NoOverflow: cannot prove this multiplication doesn't overflow uintN	1
 github.com/google/uuid	obligations	NoOverflow: cannot prove this shift doesn't overflow byte	1
 github.com/google/uuid	obligations	NoOverflow: cannot prove this shift doesn't overflow int	1
-github.com/google/uuid	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	2
+github.com/google/uuid	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	1
 github.com/google/uuid	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	1
 github.com/google/uuid	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	1
 github.com/gorilla/websocket	obligations	NoOverflow: cannot prove this addition doesn't overflow int	25
@@ -89,8 +88,8 @@ github.com/gorilla/websocket	obligations	NoOverflow: cannot prove this subtracti
 github.com/gorilla/websocket	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	1
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow X	21
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	48
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow int	1559
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	994
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow int	1554
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	987
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	70
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	546
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to X keeps its value	6
@@ -98,8 +97,8 @@ github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversi
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to int keeps its value	50
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	230
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to uint keeps its value	69
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	1309
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	12
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	1310
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	10
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this multiplication doesn't overflow X	1
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this multiplication doesn't overflow byte	1
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	119
@@ -115,12 +114,12 @@ github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift do
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift doesn't overflow int	50
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	18
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift doesn't overflow uint	1
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	338
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	337
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow byte	9
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	767
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	766
 github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	619
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	84
-github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	244
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	72
+github.com/klauspost/compress	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	234
 github.com/mattn/go-colorable	obligations	NoOverflow: cannot prove this addition doesn't overflow int	3
 github.com/mattn/go-isatty	obligations	NoOverflow: cannot prove this conversion to int keeps its value	1
 github.com/munnerz/goautoneg	obligations	NoOverflow: cannot prove this addition doesn't overflow int	2
@@ -206,7 +205,7 @@ github.com/x448/float16	obligations	NoOverflow: cannot prove this shift doesn't 
 github.com/x448/float16	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	4
 github.com/x448/float16	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	4
 go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	1
-go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this addition doesn't overflow int	108
+go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this addition doesn't overflow int	106
 go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	3
 go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	2
 go.opentelemetry.io/otel	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	2
@@ -241,13 +240,13 @@ go.uber.org/zap	obligations	NoOverflow: cannot prove this subtraction doesn't ov
 go.uber.org/zap	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	1
 go.uber.org/zap	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	1
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	4
-go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this addition doesn't overflow int	181
+go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this addition doesn't overflow int	176
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	3
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	13
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	23
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	1
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	1
-go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	3
+go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	2
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	3
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this shift doesn't overflow int	2
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this shift doesn't overflow rune	3
@@ -256,7 +255,7 @@ go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this subtraction doesn't
 go.yaml.in/yaml/v3	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	2
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow X	5
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	15
-golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow int	201
+golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow int	200
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	6
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	1
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	619
@@ -267,7 +266,7 @@ golang.org/x/crypto	obligations	NoOverflow: cannot prove this conversion to uint
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	172
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	2
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow X	4
-golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	63
+golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	64
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	1
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow uint	1
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this multiplication doesn't overflow uintN	58
@@ -283,7 +282,7 @@ golang.org/x/crypto	obligations	NoOverflow: cannot prove this subtraction doesn'
 golang.org/x/crypto	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	108
 golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow X	14
 golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	2
-golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow int	120
+golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow int	115
 golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	2
 golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	36
 golang.org/x/exp	obligations	NoOverflow: cannot prove this addition doesn't overflow, because its type is a type parameter	5
@@ -307,14 +306,14 @@ golang.org/x/exp	obligations	NoOverflow: cannot prove this shift doesn't overflo
 golang.org/x/exp	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	2
 golang.org/x/exp	obligations	NoOverflow: cannot prove this shift doesn't overflow uintptr	3
 golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	3
-golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	48
+golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	45
 golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	3
 golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	2
 golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	1
 golang.org/x/exp	obligations	NoOverflow: cannot prove this subtraction doesn't overflow, because its type is a type parameter	7
 golang.org/x/mod	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	8
 golang.org/x/mod	obligations	NoOverflow: cannot prove this addition doesn't overflow int	37
-golang.org/x/mod	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	67
+golang.org/x/mod	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	66
 golang.org/x/mod	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	1
 golang.org/x/mod	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	2
 golang.org/x/mod	obligations	NoOverflow: cannot prove this conversion to int keeps its value	2
@@ -335,7 +334,7 @@ golang.org/x/mod	obligations	NoOverflow: cannot prove this subtraction doesn't o
 golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow X	54
 golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	3
 golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow int	376
-golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	90
+golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	89
 golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	47
 golang.org/x/net	obligations	NoOverflow: cannot prove this addition doesn't overflow, because its type is a type parameter	1
 golang.org/x/net	obligations	NoOverflow: cannot prove this conversion to X keeps its value	17
@@ -382,14 +381,14 @@ golang.org/x/sync	obligations	NoOverflow: cannot prove this conversion to byte k
 golang.org/x/sync	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	1
 golang.org/x/sync	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	2
 golang.org/x/sync	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	6
-golang.org/x/sys	obligations	NoOverflow: cannot prove this addition doesn't overflow int	27
+golang.org/x/sys	obligations	NoOverflow: cannot prove this addition doesn't overflow int	26
 golang.org/x/sys	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	7
 golang.org/x/sys	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	4
 golang.org/x/sys	obligations	NoOverflow: cannot prove this addition doesn't overflow uintptr	12
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to X keeps its value	5
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	10
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to int keeps its value	130
-golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	20
+golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	17
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to uint keeps its value	2
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	24
 golang.org/x/sys	obligations	NoOverflow: cannot prove this conversion to uintptr keeps its value	346
@@ -412,7 +411,7 @@ golang.org/x/term	obligations	NoOverflow: cannot prove this multiplication doesn
 golang.org/x/term	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	18
 golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow X	21
 golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	23
-golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow int	513
+golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow int	506
 golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	34
 golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	17
 golang.org/x/text	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	8
@@ -440,7 +439,7 @@ golang.org/x/text	obligations	NoOverflow: cannot prove this shift doesn't overfl
 golang.org/x/text	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	21
 golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	2
 golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow byte	13
-golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	111
+golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	110
 golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	19
 golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	10
 golang.org/x/text	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	6
@@ -453,7 +452,7 @@ golang.org/x/time	obligations	NoOverflow: cannot prove this multiplication doesn
 golang.org/x/time	obligations	NoOverflow: cannot prove this negation doesn't overflow int	1
 golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow X	72
 golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	4
-golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow int	719
+golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow int	717
 golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	74
 golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	2
 golang.org/x/tools	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	98
@@ -489,16 +488,16 @@ golang.org/x/tools	obligations	NoOverflow: cannot prove this shift doesn't overf
 golang.org/x/tools	obligations	NoOverflow: cannot prove this shift doesn't overflow uintptr	1
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	25
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow byte	3
-golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	245
-golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	35
+golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	244
+golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	34
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	3
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	8
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	22
 golang.org/x/tools	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintptr	2
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow X	14
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	1
-google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow int	374
-google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	72
+google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow int	370
+google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	70
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	2
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	5
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	72
@@ -512,7 +511,7 @@ google.golang.org/grpc	obligations	NoOverflow: cannot prove this division isn't 
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	6
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this division isn't the minimum intN divided by -N	1
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this multiplication doesn't overflow X	31
-google.golang.org/grpc	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	36
+google.golang.org/grpc	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	34
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	10
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this multiplication doesn't overflow uintN	5
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this negation doesn't overflow intN	3
@@ -520,7 +519,7 @@ google.golang.org/grpc	obligations	NoOverflow: cannot prove this shift doesn't o
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	2
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	2
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	13
-google.golang.org/grpc	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	91
+google.golang.org/grpc	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	90
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	43
 google.golang.org/grpc	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	28
 google.golang.org/protobuf	obligations	NoOverflow: cannot prove this addition doesn't overflow X	5
@@ -550,13 +549,13 @@ google.golang.org/protobuf	obligations	NoOverflow: cannot prove this subtraction
 google.golang.org/protobuf	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	10
 google.golang.org/protobuf	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintptr	4
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	4
-gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this addition doesn't overflow int	181
+gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this addition doesn't overflow int	176
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	3
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	13
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	23
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	1
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this division isn't the minimum int divided by -N	1
-gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	3
+gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	2
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	3
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this shift doesn't overflow int	2
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this shift doesn't overflow rune	3
@@ -565,21 +564,21 @@ gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this subtraction doesn't o
 gopkg.in/yaml.v3	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	2
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow X	618
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow byte	106
-std	obligations	NoOverflow: cannot prove this addition doesn't overflow int	4924
+std	obligations	NoOverflow: cannot prove this addition doesn't overflow int	4864
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow intN	1259
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow rune	34
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow uint	176
-std	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	2151
+std	obligations	NoOverflow: cannot prove this addition doesn't overflow uintN	2145
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow uintptr	738
 std	obligations	NoOverflow: cannot prove this addition doesn't overflow, because its type is a type parameter	7
 std	obligations	NoOverflow: cannot prove this conversion keeps its value, because a type parameter is involved	9
 std	obligations	NoOverflow: cannot prove this conversion to X keeps its value	264
 std	obligations	NoOverflow: cannot prove this conversion to byte keeps its value	722
 std	obligations	NoOverflow: cannot prove this conversion to int keeps its value	417
-std	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	669
+std	obligations	NoOverflow: cannot prove this conversion to intN keeps its value	668
 std	obligations	NoOverflow: cannot prove this conversion to rune keeps its value	34
 std	obligations	NoOverflow: cannot prove this conversion to uint keeps its value	250
-std	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	2113
+std	obligations	NoOverflow: cannot prove this conversion to uintN keeps its value	2114
 std	obligations	NoOverflow: cannot prove this conversion to uintptr keeps its value	462
 std	obligations	NoOverflow: cannot prove this division doesn't overflow, because its type is a type parameter	2
 std	obligations	NoOverflow: cannot prove this division isn't the minimum X divided by -N	1
@@ -587,7 +586,7 @@ std	obligations	NoOverflow: cannot prove this division isn't the minimum int div
 std	obligations	NoOverflow: cannot prove this division isn't the minimum intN divided by -N	21
 std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow X	123
 std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow byte	14
-std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	951
+std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow int	950
 std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow intN	150
 std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow rune	7
 std	obligations	NoOverflow: cannot prove this multiplication doesn't overflow uint	43
@@ -603,17 +602,17 @@ std	obligations	NoOverflow: cannot prove this negation doesn't overflow, because
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow X	46
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow byte	53
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow int	122
-std	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	64
+std	obligations	NoOverflow: cannot prove this shift doesn't overflow intN	63
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow rune	5
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow uint	27
-std	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	598
+std	obligations	NoOverflow: cannot prove this shift doesn't overflow uintN	596
 std	obligations	NoOverflow: cannot prove this shift doesn't overflow uintptr	128
 std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow X	130
 std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow byte	65
-std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	1545
-std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	775
+std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow int	1536
+std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow intN	769
 std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow rune	23
-std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	154
-std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	460
+std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uint	146
+std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintN	458
 std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow uintptr	399
 std	obligations	NoOverflow: cannot prove this subtraction doesn't overflow, because its type is a type parameter	3
